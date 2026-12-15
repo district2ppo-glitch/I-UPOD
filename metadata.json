@@ -1,0 +1,6 @@
+{
+  "name": "PMOC Nexus - Pre-Marriage Orientation & Counseling Municipal Database",
+  "description": "Comprehensive multi-tenant Pre-Marriage Orientation and Counseling (PMOC) platform for municipalities. Features session scheduling, couple progress tracking, dynamic intake questionnaire builder, accredited counselor directory, printable certificates, and real-time analytical dashboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

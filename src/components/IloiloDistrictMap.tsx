@@ -1,0 +1,795 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ILOILO_MAP_LGUS, ILOILO_MAP_VIEWBOX, IloiloMapLgu } from '../data/iloiloMapPaths';
+import { Municipality, User } from '../types';
+import { Search, ArrowLeft } from 'lucide-react';
+
+export function normalizeIloiloLguName(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/^municipality\s+of\s+/i, '')
+    .replace(/^city\s+of\s+/i, '')
+    .replace(/\s+city$/i, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export const ILOILO_DISTRICT_LIST = [
+  'All Districts',
+  '1st Congressional District',
+  '2nd Congressional District',
+  '3rd Congressional District',
+  '4th Congressional District',
+  '5th Congressional District',
+] as const;
+
+interface DistrictPalette {
+  short: string;
+  baseFill: string;
+  activeFill: string;
+  hoverFill: string;
+  selectedFill: string;
+  stroke: string;
+  dotColor: string;
+}
+
+export const DISTRICT_PALETTES: Record<string, DistrictPalette> = {
+  '1st Congressional District': {
+    short: '1st District',
+    baseFill: '#67e8f9',
+    activeFill: '#22d3ee',
+    hoverFill: '#06b6d4',
+    selectedFill: '#0e7490',
+    stroke: '#155e75',
+    dotColor: '#0e7490',
+  },
+  '2nd Congressional District': {
+    short: '2nd District',
+    baseFill: '#93c5fd',
+    activeFill: '#60a5fa',
+    hoverFill: '#3b82f6',
+    selectedFill: '#1d4ed8',
+    stroke: '#1e40af',
+    dotColor: '#1d4ed8',
+  },
+  '3rd Congressional District': {
+    short: '3rd District',
+    baseFill: '#c4b5fd',
+    activeFill: '#a78bfa',
+    hoverFill: '#8b5cf6',
+    selectedFill: '#6d28d9',
+    stroke: '#5b21b6',
+    dotColor: '#6d28d9',
+  },
+  '4th Congressional District': {
+    short: '4th District',
+    baseFill: '#fcd34d',
+    activeFill: '#fbbf24',
+    hoverFill: '#f59e0b',
+    selectedFill: '#b45309',
+    stroke: '#92400e',
+    dotColor: '#b45309',
+  },
+  '5th Congressional District': {
+    short: '5th District',
+    baseFill: '#86efac',
+    activeFill: '#4ade80',
+    hoverFill: '#22c55e',
+    selectedFill: '#15803d',
+    stroke: '#166534',
+    dotColor: '#15803d',
+  },
+};
+
+interface MunicipalColorSwatch {
+  fill: string;
+  hover: string;
+  selected: string;
+  stroke: string;
+}
+
+const MUNICIPAL_ZOOM_PALETTE: MunicipalColorSwatch[] = [
+  { fill: '#7dd3fc', hover: '#38bdf8', selected: '#0284c7', stroke: '#0369a1' }, // Sky
+  { fill: '#fdba74', hover: '#fb923c', selected: '#ea580c', stroke: '#9a3412' }, // Apricot
+  { fill: '#6ee7b7', hover: '#34d399', selected: '#059669', stroke: '#065f46' }, // Mint
+  { fill: '#c4b5fd', hover: '#a78bfa', selected: '#7c3aed', stroke: '#5b21b6' }, // Lavender
+  { fill: '#fda4af', hover: '#fb7185', selected: '#e11d48', stroke: '#9f1239' }, // Coral Rose
+  { fill: '#fde047', hover: '#facc15', selected: '#ca8a04', stroke: '#854d0e' }, // Sunlit Gold
+  { fill: '#5eead4', hover: '#2dd4bf', selected: '#0d9488', stroke: '#115e59' }, // Aqua Teal
+  { fill: '#bef264', hover: '#a3e635', selected: '#65a30d', stroke: '#3f6212' }, // Meadow Lime
+  { fill: '#a5b4fc', hover: '#818cf8', selected: '#4f46e5', stroke: '#3730a3' }, // Periwinkle
+  { fill: '#f0abfc', hover: '#e879f9', selected: '#c026d3', stroke: '#86198f' }, // Orchid Pink
+  { fill: '#fcd34d', hover: '#f59e0b', selected: '#b45309', stroke: '#78350f' }, // Warm Ochre
+];
+
+const MUNICIPAL_PALETTE_BY_PSGC: Record<string, MunicipalColorSwatch> = (() => {
+  const byDistrict = new Map<string, IloiloMapLgu[]>();
+  for (const lgu of ILOILO_MAP_LGUS) {
+    if (!lgu.isProvinceLgu) continue;
+    const list = byDistrict.get(lgu.district) || [];
+    list.push(lgu);
+    byDistrict.set(lgu.district, list);
+  }
+  const map: Record<string, MunicipalColorSwatch> = {};
+  for (const list of byDistrict.values()) {
+    list.forEach((lgu, idx) => {
+      map[lgu.psgc] = MUNICIPAL_ZOOM_PALETTE[idx % MUNICIPAL_ZOOM_PALETTE.length];
+    });
+  }
+  return map;
+})();
+
+function computePathBounds(paths: string[]): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const coordRe = /(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g;
+  for (const p of paths) {
+    let match: RegExpExecArray | null;
+    coordRe.lastIndex = 0;
+    while ((match = coordRe.exec(p)) !== null) {
+      const x = parseFloat(match[1]);
+      const y = parseFloat(match[2]);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+const PROVINCE_TIGHT_VIEWBOX = (() => {
+  const targets = ILOILO_MAP_LGUS.filter((l) => l.isProvinceLgu);
+  const bounds = computePathBounds(targets.map((t) => t.path));
+  if (!bounds) return ILOILO_MAP_VIEWBOX;
+  const width = bounds.maxX - bounds.minX;
+  const height = bounds.maxY - bounds.minY;
+  const padX = Math.max(8, width * 0.03);
+  const padY = Math.max(8, height * 0.03);
+  return `${(bounds.minX - padX).toFixed(1)} ${(bounds.minY - padY).toFixed(1)} ${(width + padX * 2).toFixed(1)} ${(height + padY * 2).toFixed(1)}`;
+})();
+
+function computeDistrictViewBox(districtFilter: string): string {
+  if (districtFilter === 'All Districts') return PROVINCE_TIGHT_VIEWBOX;
+
+  const targets = ILOILO_MAP_LGUS.filter(
+    (l) => l.isProvinceLgu && l.district === districtFilter
+  );
+  if (targets.length === 0) return PROVINCE_TIGHT_VIEWBOX;
+
+  const bounds = computePathBounds(targets.map((t) => t.path));
+  if (!bounds) return PROVINCE_TIGHT_VIEWBOX;
+
+  const width = bounds.maxX - bounds.minX;
+  const height = bounds.maxY - bounds.minY;
+  const padX = Math.max(6, width * 0.035);
+  const padY = Math.max(6, height * 0.035);
+
+  return `${(bounds.minX - padX).toFixed(1)} ${(bounds.minY - padY).toFixed(1)} ${(width + padX * 2).toFixed(1)} ${(height + padY * 2).toFixed(1)}`;
+}
+
+function computeMunicipalityViewBox(lgu: IloiloMapLgu): string {
+  const bounds = computePathBounds([lgu.path]);
+  if (!bounds) return computeDistrictViewBox(lgu.district);
+
+  const width = Math.max(14, bounds.maxX - bounds.minX);
+  const height = Math.max(14, bounds.maxY - bounds.minY);
+  const padX = Math.max(6, width * 0.09);
+  const padY = Math.max(6, height * 0.09);
+
+  return `${(bounds.minX - padX).toFixed(1)} ${(bounds.minY - padY).toFixed(1)} ${(width + padX * 2).toFixed(1)} ${(height + padY * 2).toFixed(1)}`;
+}
+
+function parseViewBox(vb: string): [number, number, number, number] {
+  const parts = vb.trim().split(/\s+/).map(Number);
+  if (parts.length === 4 && parts.every(Number.isFinite)) {
+    return [parts[0], parts[1], parts[2], parts[3]];
+  }
+  return [0, 0, 800, 720];
+}
+
+function useAnimatedViewBox(targetViewBox: string, durationMs = 420): string {
+  const [rendered, setRendered] = useState(targetViewBox);
+  const currentRef = useRef<[number, number, number, number]>(parseViewBox(targetViewBox));
+
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const to = parseViewBox(targetViewBox);
+    if (prefersReduced) {
+      currentRef.current = to;
+      setRendered(targetViewBox);
+      return;
+    }
+
+    const from = currentRef.current;
+    if (
+      Math.abs(from[0] - to[0]) < 0.15 &&
+      Math.abs(from[1] - to[1]) < 0.15 &&
+      Math.abs(from[2] - to[2]) < 0.15 &&
+      Math.abs(from[3] - to[3]) < 0.15
+    ) {
+      currentRef.current = to;
+      setRendered(targetViewBox);
+      return;
+    }
+
+    let rafId = 0;
+    const start = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - start;
+      const t = Math.min(1, elapsed / durationMs);
+      // Smooth quintic ease-in-out / ease-out settle
+      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const next: [number, number, number, number] = [
+        from[0] + (to[0] - from[0]) * ease,
+        from[1] + (to[1] - from[1]) * ease,
+        from[2] + (to[2] - from[2]) * ease,
+        from[3] + (to[3] - from[3]) * ease,
+      ];
+      currentRef.current = next;
+      setRendered(
+        `${next[0].toFixed(1)} ${next[1].toFixed(1)} ${next[2].toFixed(1)} ${next[3].toFixed(1)}`
+      );
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [targetViewBox, durationMs]);
+
+  return rendered;
+}
+
+interface IloiloDistrictMapProps {
+  municipalities: Municipality[];
+  users: User[];
+  selectedLguPsgc: string | null;
+  onSelectLgu: (lgu: IloiloMapLgu) => void;
+  onClearSelectedLgu?: () => void;
+  selectedDistrictScope?: string;
+  onSelectDistrictScope?: (district: string) => void;
+  onSelectProvinceScope?: () => void;
+  lockedDistrict?: string | null;
+  statsByMuniId?: Record<string, { couples: number; conflicts: number; certificates: number }>;
+  sizeVariant?: 'login' | 'stats';
+  twoStepMapMode?: boolean;
+  topLeftOverlay?: React.ReactNode;
+  bottomRightOverlay?: React.ReactNode;
+}
+
+export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
+  municipalities,
+  users,
+  selectedLguPsgc,
+  onSelectLgu,
+  onClearSelectedLgu,
+  selectedDistrictScope,
+  onSelectDistrictScope,
+  onSelectProvinceScope,
+  lockedDistrict = null,
+  statsByMuniId,
+  sizeVariant = 'login',
+  twoStepMapMode = true,
+  topLeftOverlay,
+  bottomRightOverlay,
+}) => {
+  const [internalDistrictFilter, setInternalDistrictFilter] = useState<string>(
+    lockedDistrict || 'All Districts'
+  );
+  const [hoveredLgu, setHoveredLgu] = useState<IloiloMapLgu | null>(null);
+  const [searchText, setSearchText] = useState('');
+
+  useEffect(() => {
+    if (lockedDistrict) {
+      setInternalDistrictFilter(lockedDistrict);
+    } else if (selectedDistrictScope) {
+      setInternalDistrictFilter(selectedDistrictScope);
+    }
+  }, [lockedDistrict, selectedDistrictScope]);
+
+  const districtFilter = lockedDistrict || selectedDistrictScope || internalDistrictFilter;
+
+  const handleDistrictChange = (dist: string) => {
+    if (lockedDistrict && dist !== lockedDistrict) return;
+    setInternalDistrictFilter(dist);
+    onClearSelectedLgu?.();
+    onSelectDistrictScope?.(dist);
+  };
+
+  const activeMuniByKey = useMemo(() => {
+    const map = new Map<string, Municipality>();
+    for (const m of municipalities) {
+      map.set(normalizeIloiloLguName(m.name), m);
+    }
+    return map;
+  }, [municipalities]);
+
+  const staffCountByMuniId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of users) {
+      if (
+        (u.role === 'municipal_encoder' || u.role === 'municipal_assistant') &&
+        u.status === 'Active'
+      ) {
+        counts.set(u.municipalityId, (counts.get(u.municipalityId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [users]);
+
+  const provinceLgus = useMemo(
+    () => ILOILO_MAP_LGUS.filter((l) => l.isProvinceLgu),
+    []
+  );
+
+  const selectedLguObj = useMemo(
+    () => provinceLgus.find((l) => l.psgc === selectedLguPsgc) || null,
+    [provinceLgus, selectedLguPsgc]
+  );
+
+  const isProvinceOverview =
+    twoStepMapMode && districtFilter === 'All Districts' && !selectedLguObj;
+
+  const targetViewBox = useMemo(() => {
+    if (selectedLguObj) {
+      return computeMunicipalityViewBox(selectedLguObj);
+    }
+    return computeDistrictViewBox(districtFilter);
+  }, [selectedLguObj, districtFilter]);
+
+  const animatedViewBox = useAnimatedViewBox(targetViewBox, 420);
+
+  const filteredListForQuickJump = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return provinceLgus.filter((l) => {
+      if (lockedDistrict && l.district !== lockedDistrict) return false;
+      const matchDistrict =
+        districtFilter === 'All Districts' || l.district === districtFilter;
+      const matchQuery =
+        !q ||
+        l.name.toLowerCase().includes(q) ||
+        l.district.toLowerCase().includes(q);
+      return matchDistrict && matchQuery;
+    });
+  }, [provinceLgus, districtFilter, searchText, lockedDistrict]);
+
+  const inspectedLgu = hoveredLgu || selectedLguObj || null;
+  const inspectedMuni = inspectedLgu
+    ? activeMuniByKey.get(normalizeIloiloLguName(inspectedLgu.name))
+    : undefined;
+  const inspectedStaffCount = inspectedMuni
+    ? staffCountByMuniId.get(inspectedMuni.id) || 0
+    : 0;
+  const inspectedStats =
+    inspectedMuni && statsByMuniId ? statsByMuniId[inspectedMuni.id] : undefined;
+
+  const mapHeightClass =
+    sizeVariant === 'login'
+      ? 'h-[520px] sm:h-[620px] lg:h-[calc(100vh-14.5rem)] lg:min-h-[540px] lg:max-h-[720px]'
+      : 'h-[460px] sm:h-[560px] lg:h-[620px]';
+
+  const handleLguPolygonClick = (lgu: IloiloMapLgu) => {
+    const isOutsideLocked = Boolean(lockedDistrict) && lgu.district !== lockedDistrict;
+    if (isOutsideLocked) return;
+
+    // Step 0 (Province Overview): Clicking any area zooms smoothly into its Congressional District
+    if (isProvinceOverview) {
+      handleDistrictChange(lgu.district);
+      return;
+    }
+
+    // Step 2 (Municipality Zoomed):
+    // - Clicking the same municipality zooms back out to its District
+    // - Clicking another municipality is strictly limited to the active District
+    if (selectedLguObj) {
+      if (lgu.psgc === selectedLguObj.psgc) {
+        onClearSelectedLgu?.();
+        return;
+      }
+      if (lgu.district === districtFilter) {
+        onSelectLgu(lgu);
+      }
+      return;
+    }
+
+    // Step 1 (District Zoomed):
+    // - Clicking a surrounding district transitions smoothly to that district
+    // - Clicking a municipality inside the current district zooms in to that municipality
+    if (lgu.district !== districtFilter) {
+      handleDistrictChange(lgu.district);
+      return;
+    }
+
+    onSelectLgu(lgu);
+  };
+
+  const handleBackgroundClick = () => {
+    if (selectedLguObj) {
+      onClearSelectedLgu?.();
+      return;
+    }
+    if (!lockedDistrict && districtFilter !== 'All Districts') {
+      handleDistrictChange('All Districts');
+      return;
+    }
+    if (!lockedDistrict && districtFilter === 'All Districts') {
+      onSelectProvinceScope?.();
+    }
+  };
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="bg-white border border-slate-200 rounded-2xl shadow-xs"
+    >
+      {/* Label-Free Full-Bleed Interactive SVG Map Stage */}
+      <div className="bg-[#eef6fb] rounded-t-2xl">
+        <div className="relative">
+          <div className="rounded-t-2xl overflow-hidden">
+            <svg
+              viewBox={animatedViewBox}
+              preserveAspectRatio="xMidYMid meet"
+              className={`w-full ${mapHeightClass} select-none block`}
+              role="img"
+              aria-label="Interactive Province of Iloilo District and Municipality Map"
+            >
+            {/* Clicking outside the Iloilo landmass zooms back out or opens Province Login */}
+            <rect
+              x="-5000"
+              y="-5000"
+              width="10000"
+              height="10000"
+              fill="#eef6fb"
+              onClick={handleBackgroundClick}
+              style={{
+                cursor: selectedLguObj
+                  ? 'zoom-out'
+                  : !lockedDistrict && (districtFilter !== 'All Districts' || onSelectProvinceScope)
+                  ? 'pointer'
+                  : 'default',
+              }}
+            >
+              {!selectedLguObj && !lockedDistrict && onSelectProvinceScope && (
+                <title>Click outside the map for Province Login</title>
+              )}
+            </rect>
+
+          {ILOILO_MAP_LGUS.map((lgu) => {
+            const isReferenceHuc = !lgu.isProvinceLgu;
+            const palette = DISTRICT_PALETTES[lgu.district];
+            const matchedMuni = activeMuniByKey.get(normalizeIloiloLguName(lgu.name));
+            const isActivated = Boolean(matchedMuni);
+            const isSelected = selectedLguPsgc === lgu.psgc;
+
+            const isOutsideLockedDistrict =
+              Boolean(lockedDistrict) && lgu.isProvinceLgu && lgu.district !== lockedDistrict;
+
+            // At municipality zoom level, only municipalities inside the active district can be clicked
+            const isOutsideCurrentDistrictInMuniZoom =
+              Boolean(selectedLguObj) &&
+              lgu.isProvinceLgu &&
+              lgu.district !== districtFilter;
+
+            const isBlocked = isOutsideLockedDistrict || isOutsideCurrentDistrictInMuniZoom;
+
+            const isHovered = !isBlocked && (
+              isProvinceOverview
+                ? hoveredLgu?.district === lgu.district
+                : !selectedLguObj && hoveredLgu && hoveredLgu.district !== districtFilter
+                ? hoveredLgu.district === lgu.district && lgu.district === hoveredLgu.district
+                : hoveredLgu?.psgc === lgu.psgc
+            );
+
+            const isDimmed =
+              isOutsideLockedDistrict ||
+              (selectedLguObj
+                ? lgu.psgc !== selectedLguObj.psgc && lgu.isProvinceLgu
+                : districtFilter !== 'All Districts' &&
+                  lgu.district !== districtFilter &&
+                  lgu.isProvinceLgu);
+
+            if (isReferenceHuc) {
+              return (
+                <g key={lgu.psgc}>
+                  <path
+                    d={lgu.path}
+                    fill="#e2e8f0"
+                    stroke="#cbd5e1"
+                    strokeWidth={districtFilter === 'All Districts' ? 0.9 : 0.45}
+                  />
+                  <text
+                    x={lgu.labelX}
+                    y={lgu.labelY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={districtFilter === 'All Districts' ? 6.5 : 4.2}
+                    fontWeight={600}
+                    fill="#64748b"
+                    className="pointer-events-none"
+                  >
+                    Iloilo City
+                  </text>
+                </g>
+              );
+            }
+
+            const muniSwatch = MUNICIPAL_PALETTE_BY_PSGC[lgu.psgc];
+            const useIndividualMuniColors =
+              !isProvinceOverview && lgu.district === districtFilter && Boolean(muniSwatch);
+
+            let fill = palette ? palette.baseFill : '#f8fafc';
+            let strokeColor = palette?.stroke || '#475569';
+
+            if (isOutsideLockedDistrict || isOutsideCurrentDistrictInMuniZoom) {
+              fill = '#e2e8f0';
+              strokeColor = '#cbd5e1';
+            } else if (useIndividualMuniColors && muniSwatch) {
+              strokeColor = isSelected ? '#0f172a' : muniSwatch.stroke;
+              if (isSelected) {
+                fill = muniSwatch.selected;
+              } else if (isHovered) {
+                fill = muniSwatch.hover;
+              } else {
+                fill = muniSwatch.fill;
+              }
+            } else if (isSelected && palette) {
+              fill = palette.selectedFill;
+              strokeColor = '#0f172a';
+            } else if (isHovered && palette) {
+              fill = palette.hoverFill;
+            } else if (isActivated && palette) {
+              fill = palette.activeFill;
+            }
+
+            const strokeWidth = isSelected
+              ? 0.55
+              : isHovered && !isBlocked
+              ? districtFilter === 'All Districts'
+                ? 1.5
+                : 0.75
+              : selectedLguObj
+              ? 0.4
+              : districtFilter === 'All Districts'
+              ? 0.9
+              : 0.55;
+
+            const showLabel =
+              !isOutsideLockedDistrict &&
+              (isSelected
+                ? true
+                : selectedLguObj
+                ? lgu.district === districtFilter
+                : districtFilter !== 'All Districts'
+                ? lgu.district === districtFilter
+                : isActivated || hoveredLgu?.psgc === lgu.psgc);
+
+            const fontSize = selectedLguObj
+              ? 3.2
+              : districtFilter === 'All Districts'
+              ? 7.8
+              : 5.2;
+
+            const lguOpacity = isOutsideLockedDistrict || isOutsideCurrentDistrictInMuniZoom
+              ? 0.28
+              : selectedLguObj
+              ? isSelected
+                ? 1
+                : 0.78
+              : isDimmed
+              ? isHovered
+                ? 0.7
+                : 0.36
+              : 1;
+
+            return (
+              <g
+                key={lgu.psgc}
+                data-lgu-psgc={lgu.psgc}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleLguPolygonClick(lgu);
+                }}
+                onMouseEnter={() => {
+                  if (!isBlocked) {
+                    setHoveredLgu(lgu);
+                  }
+                }}
+                onMouseLeave={() =>
+                  setHoveredLgu((prev) => (prev?.psgc === lgu.psgc ? null : prev))
+                }
+                style={{
+                  opacity: lguOpacity,
+                  cursor: isBlocked
+                    ? 'default'
+                    : isSelected
+                    ? 'zoom-out'
+                    : 'pointer',
+                  transition: 'opacity 220ms ease, fill 160ms ease',
+                }}
+              >
+                <title>
+                  {isSelected
+                    ? `${lgu.name} (Click again to zoom out)`
+                    : isProvinceOverview
+                    ? `${lgu.district} (${lgu.name})`
+                    : `${lgu.name} · ${lgu.district}`}
+                </title>
+                <path
+                  d={lgu.path}
+                  fill={fill}
+                  stroke={strokeColor}
+                  strokeWidth={strokeWidth}
+                  strokeLinejoin="round"
+                />
+                {isActivated && !isSelected && !isBlocked && (
+                  <circle
+                    cx={lgu.labelX}
+                    cy={lgu.labelY - (showLabel ? (selectedLguObj ? 3.5 : 6) : 0)}
+                    r={selectedLguObj ? 1.1 : districtFilter === 'All Districts' ? 2.6 : 1.7}
+                    fill="#0f172a"
+                    className="pointer-events-none"
+                  />
+                )}
+                {showLabel && (
+                  <text
+                    x={lgu.labelX}
+                    y={lgu.labelY + (isActivated && !isSelected ? (selectedLguObj ? 2 : 3.5) : 0)}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={fontSize}
+                    fontWeight={isSelected || isActivated ? 700 : 600}
+                    fill={isSelected ? '#ffffff' : '#0f172a'}
+                    stroke={isSelected ? 'none' : '#ffffff'}
+                    strokeWidth={isSelected ? 0 : selectedLguObj ? 0.8 : 1.3}
+                    paintOrder="stroke"
+                    className="pointer-events-none"
+                  >
+                    {lgu.name.replace(/^City of /, '')}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+            </svg>
+          </div>
+
+          {topLeftOverlay && (
+            <div
+              className="absolute top-3 left-3 z-30 max-w-[calc(100%-1.5rem)] sm:w-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {topLeftOverlay}
+            </div>
+          )}
+
+          {bottomRightOverlay && (
+            <div
+              className={`absolute bottom-3 right-3 z-20 max-w-[calc(100%-1.5rem)] sm:w-[324px] ${
+                topLeftOverlay ? 'hidden sm:block' : ''
+              }`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {bottomRightOverlay}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Map Status & Zoom Controls */}
+        <div className="bg-white/95 border-t border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            {inspectedLgu ? (
+              <span className="font-semibold text-slate-800">
+                {isProvinceOverview
+                  ? `${inspectedLgu.district}`
+                  : `${inspectedLgu.name} · ${DISTRICT_PALETTES[inspectedLgu.district]?.short || inspectedLgu.district}`}
+                {inspectedStats ? (
+                  <span className="text-sky-800 font-mono-tabular ml-2">
+                    ({inspectedStats.couples} couples · {inspectedStats.certificates} certs)
+                  </span>
+                ) : inspectedMuni ? (
+                  <span className="text-emerald-700 ml-2">
+                    Active ({inspectedStaffCount}{' '}
+                    {inspectedStaffCount === 1 ? 'account' : 'accounts'})
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              <>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-slate-900 inline-block" />
+                  <span>Activated LGU ({municipalities.length})</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-sky-100 border border-sky-700 inline-block" />
+                  <span>43 LGUs · Region VI</span>
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {selectedLguObj && (
+              <button
+                type="button"
+                onClick={() => onClearSelectedLgu?.()}
+                className="px-2.5 py-1 text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-md flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                <span>Zoom Out to District</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Search / Accessible LGU Picker Strip */}
+      <div className="p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl space-y-2.5">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Find municipality by name (e.g., Pavia, Miagao, Passi, Estancia)..."
+            className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+          />
+        </div>
+
+        {(searchText.trim() || municipalities.length > 0) && (
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+            {filteredListForQuickJump
+              .filter((l) => {
+                if (searchText.trim()) return true;
+                return activeMuniByKey.has(normalizeIloiloLguName(l.name));
+              })
+              .map((lgu) => {
+                const isSelected = lgu.psgc === selectedLguPsgc;
+                const isActive = activeMuniByKey.has(normalizeIloiloLguName(lgu.name));
+                return (
+                  <button
+                    key={lgu.psgc}
+                    type="button"
+                    onClick={() => {
+                      if (isSelected) {
+                        onClearSelectedLgu?.();
+                        return;
+                      }
+                      if (lgu.district !== districtFilter) {
+                        setInternalDistrictFilter(lgu.district);
+                        onSelectDistrictScope?.(lgu.district);
+                      }
+                      onSelectLgu(lgu);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : isActive
+                        ? 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
+                        : 'bg-slate-100 text-slate-500 border-slate-200 hover:text-slate-800'
+                    }`}
+                  >
+                    {lgu.name.replace(/^City of /, '')}
+                  </button>
+                );
+              })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,263 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    color: #0f172a;
+    background-color: #f8fafc;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-serif-display {
+  font-family: 'Playfair Display', Georgia, serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Full-Workspace Palette Theming (copies the active fluid color everywhere)
+   Strictly excludes .certificate-print-area so printed certificates stay paper-true
+   ============================================================================ */
+.iupod-themed-shell {
+  background-color: var(--theme-page-bg, #dbeafe);
+  background-image:
+    radial-gradient(ellipse 90% 48% at 15% 0%, var(--theme-page-glow, rgba(6, 182, 212, 0.24)), transparent 70%),
+    radial-gradient(ellipse 75% 42% at 88% 100%, var(--theme-page-glow, rgba(6, 182, 212, 0.18)), transparent 72%);
+  color: var(--theme-text-primary, #0f172a);
+  transition: background-color 320ms ease, color 220ms ease;
+}
+
+/* Top bar & Footer */
+.iupod-themed-shell header.no-print {
+  background-color: var(--theme-header-bg, #e0f2fe);
+  border-bottom-color: var(--theme-border-strong, #7dd3fc);
+}
+
+.iupod-themed-shell footer.no-print {
+  background-color: var(--theme-footer-bg, #e0f2fe);
+  border-top-color: var(--theme-border-strong, #7dd3fc);
+  color: var(--theme-text-muted, #0369a1);
+}
+
+/* Primary & Secondary Surfaces (Cards, Tables, Inputs, Modals, Panels) */
+.iupod-themed-shell .bg-white:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-white\/95:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--theme-surface, #f0f9ff);
+}
+
+.iupod-themed-shell .bg-slate-50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/40:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/60:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--theme-surface-alt, #e0f2fe);
+}
+
+.iupod-themed-shell .hover\:bg-slate-50:not(.certificate-print-area):not(.certificate-print-area *):hover,
+.iupod-themed-shell .hover\:bg-slate-50\/60:not(.certificate-print-area):not(.certificate-print-area *):hover,
+.iupod-themed-shell .hover\:bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  background-color: var(--theme-surface-hover, #bae6fd);
+}
+
+/* Palette Borders & Dividers */
+.iupod-themed-shell .border-slate-100:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-slate-200:not(.certificate-print-area):not(.certificate-print-area *) {
+  border-color: var(--theme-border, #bae6fd);
+}
+
+.iupod-themed-shell .border-slate-300:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-slate-400:not(.certificate-print-area):not(.certificate-print-area *) {
+  border-color: var(--theme-border-strong, #7dd3fc);
+}
+
+.iupod-themed-shell .divide-slate-100:not(.certificate-print-area):not(.certificate-print-area *) > :not(:last-child),
+.iupod-themed-shell .divide-slate-200:not(.certificate-print-area):not(.certificate-print-area *) > :not(:last-child) {
+  border-color: var(--theme-border, #bae6fd);
+}
+
+/* Palette Typography Ink */
+.iupod-themed-shell .text-slate-900:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-slate-800:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .hover\:text-slate-900:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  color: var(--theme-text-primary, #082f49);
+}
+
+.iupod-themed-shell .text-slate-700:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-slate-600:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .hover\:text-slate-700:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  color: var(--theme-text-secondary, #0c4a6e);
+}
+
+.iupod-themed-shell .text-slate-500:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-slate-400:not(.certificate-print-area):not(.certificate-print-area *) {
+  color: var(--theme-text-muted, #0369a1);
+}
+
+/* Primary Action Buttons, Active Chips & Accent Highlights */
+.iupod-themed-shell .bg-slate-900:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-sky-700:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--theme-accent, #0369a1);
+}
+
+.iupod-themed-shell .hover\:bg-slate-800:not(.certificate-print-area):not(.certificate-print-area *):hover,
+.iupod-themed-shell .hover\:bg-sky-800:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  background-color: var(--theme-accent-hover, #075985);
+}
+
+.iupod-themed-shell .border-slate-900:not(.certificate-print-area):not(.certificate-print-area *) {
+  border-color: var(--theme-accent, #0369a1);
+}
+
+.iupod-themed-shell .text-sky-700:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-sky-800:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-sky-900:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .text-sky-950:not(.certificate-print-area):not(.certificate-print-area *) {
+  color: var(--theme-accent-text, #0369a1);
+}
+
+.iupod-themed-shell .bg-sky-50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-sky-50\/50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-sky-50\/60:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-sky-100:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--theme-accent-soft, #cffafe);
+}
+
+.iupod-themed-shell .border-sky-200:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-sky-300:not(.certificate-print-area):not(.certificate-print-area *) {
+  border-color: var(--theme-accent-border, #7dd3fc);
+}
+
+.iupod-themed-shell .accent-slate-900:not(.certificate-print-area):not(.certificate-print-area *) {
+  accent-color: var(--theme-accent, #0369a1);
+}
+
+/* Form Controls */
+.iupod-themed-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not(.certificate-print-area *),
+.iupod-themed-shell select:not(.certificate-print-area *),
+.iupod-themed-shell textarea:not(.certificate-print-area *) {
+  background-color: var(--theme-surface, #f0f9ff);
+  color: var(--theme-text-primary, #082f49);
+  border-color: var(--theme-border-strong, #7dd3fc);
+}
+
+.iupod-themed-shell input::placeholder,
+.iupod-themed-shell textarea::placeholder {
+  color: var(--theme-text-muted, #0369a1);
+  opacity: 0.65;
+}
+
+.iupod-themed-shell input:focus,
+.iupod-themed-shell select:focus,
+.iupod-themed-shell textarea:focus {
+  outline-color: var(--theme-accent, #0369a1);
+  border-color: var(--theme-accent, #0369a1);
+  --tw-ring-color: var(--theme-accent, #0369a1);
+}
+
+/* Dark Mode (Midnight Obsidian) Semantic Card/Badge Contrast */
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/60:not(.certificate-print-area *) {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-emerald-200:not(.certificate-print-area *) {
+  border-color: rgba(52, 211, 153, 0.35);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-700:not(.certificate-print-area *) {
+  color: #6ee7b7;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/40:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/60:not(.certificate-print-area *) {
+  background-color: rgba(244, 63, 94, 0.15);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-rose-200:not(.certificate-print-area *) {
+  border-color: rgba(251, 113, 133, 0.35);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-rose-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-rose-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-rose-700:not(.certificate-print-area *) {
+  color: #fda4af;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/60:not(.certificate-print-area *) {
+  background-color: rgba(245, 158, 11, 0.15);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-amber-200:not(.certificate-print-area *) {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-950:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-700:not(.certificate-print-area *) {
+  color: #fde68a;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .certificate-print-area {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 24px !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    z-index: 999999 !important;
+    page-break-inside: avoid !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+/* ============================================================================
+   Login Page Almanac Marquee
+   ============================================================================ */
+@keyframes iupod-marquee-scroll {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.iupod-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: iupod-marquee-scroll 42s linear infinite;
+}
+
+.iupod-marquee-wrap:hover .iupod-marquee-track,
+.iupod-marquee-wrap:focus-within .iupod-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iupod-marquee-wrap {
+    overflow-x: auto;
+  }
+  .iupod-marquee-track {
+    animation: none;
+  }
+}
+
