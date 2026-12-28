@@ -1,11 +1,11 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   mapMunicipalityFromRow,
   mapUserFromRow,
   normalizeSandboxConfig,
   toPublicStaffScopeMarker,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
 
 export async function GET(): Promise<Response> {
   const startedAt = performance.now();

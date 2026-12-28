@@ -1,4 +1,4 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   buildCoupleRowPayload,
   isMunicipalityInSandboxConfig,
@@ -8,9 +8,9 @@ import {
   mapSessionFromRow,
   normalizeSandboxConfig,
   redactCoupleForPublicIntake,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
-import { doAnswersMatch, evaluatePartnerDiscrepancies } from '../../src/utils/pmocUtils';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
+import { doAnswersMatch, evaluatePartnerDiscrepancies } from '../../src/utils/pmocUtils.js';
 import type { CoupleRecord, FormQuestionField } from '../../src/types';
 
 function normalizePersonName(val?: string): string {

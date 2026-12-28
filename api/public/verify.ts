@@ -1,12 +1,12 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   mapCounselorFromRow,
   mapCoupleFromRow,
   mapMunicipalityFromRow,
   mapSessionFromRow,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
-import { verifyCertificateRecord } from '../../src/utils/certificateVerification';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
+import { verifyCertificateRecord } from '../../src/utils/certificateVerification.js';
 
 export async function GET(request: Request): Promise<Response> {
   const startedAt = performance.now();

@@ -1,12 +1,12 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   SESSION_IDLE_TIMEOUT_MS,
   verifySessionFromRequest,
-} from '../_lib/session';
-import { mapUserFromRow, sanitizeUserForClient } from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
+} from '../_lib/session.js';
+import { mapUserFromRow, sanitizeUserForClient } from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
 
 export async function GET(request: Request): Promise<Response> {
   const admin = getSupabaseAdmin();

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { User, UserRole } from '../../src/types';
-import { getSupabaseServiceKey } from './supabaseAdmin';
+import { getSupabaseServiceKey } from './supabaseAdmin.js';
 
 export const SESSION_COOKIE_NAME = 'iupod_session';
 export const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // 12 hours absolute lifetime

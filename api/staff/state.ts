@@ -1,9 +1,9 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   verifySessionFromRequest,
-} from '../_lib/session';
+} from '../_lib/session.js';
 import {
   mapCounselorFromRow,
   mapCoupleFromRow,
@@ -16,14 +16,14 @@ import {
   normalizeDelegationConfig,
   normalizeSandboxConfig,
   sanitizeUserForClient,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
 import {
   isValidEncoderAssistantVault,
   isValidStaffCredentialVault,
   type EncoderAssistantVault,
-} from '../../src/utils/credentialVaultUtils';
-import { getUserVisibleMunicipalities } from '../../src/utils/staffScopeUtils';
+} from '../../src/utils/credentialVaultUtils.js';
+import { getUserVisibleMunicipalities } from '../../src/utils/staffScopeUtils.js';
 
 export async function GET(request: Request): Promise<Response> {
   const startedAt = performance.now();

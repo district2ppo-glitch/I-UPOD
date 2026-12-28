@@ -1,20 +1,20 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   verifySessionFromRequest,
-} from '../_lib/session';
+} from '../_lib/session.js';
 import {
   buildCoupleRowPayload,
   DEFAULT_RECOMMENDED_SANDBOX_DAYS,
   mapCoupleFromRow,
   mapUserFromRow,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
 import {
   isValidEncoderAssistantVault,
   isValidStaffCredentialVault,
-} from '../../src/utils/credentialVaultUtils';
+} from '../../src/utils/credentialVaultUtils.js';
 import type { CoupleRecord, User } from '../../src/types';
 
 function requireRoles(user: User, allowed: User['role'][]): string | null {

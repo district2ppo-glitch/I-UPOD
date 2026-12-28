@@ -1,23 +1,23 @@
-import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
   buildSessionCookieHeader,
   createNewSessionPayload,
   hashPasswordServer,
   verifyPasswordServer,
   verifySessionFromRequest,
-} from '../_lib/session';
+} from '../_lib/session.js';
 import {
   mapMunicipalityFromRow,
   mapUserFromRow,
   sanitizeUserForClient,
-} from '../_lib/mappers';
-import { emitMetric } from '../_lib/metrics';
+} from '../_lib/mappers.js';
+import { emitMetric } from '../_lib/metrics.js';
 import {
   userCanSignInAtDistrict,
   userCanSignInAtMunicipality,
   userCanSignInAtProvince,
   userDirectlyAssignedToMunicipality,
-} from '../../src/utils/staffScopeUtils';
+} from '../../src/utils/staffScopeUtils.js';
 import type { User } from '../../src/types';
 
 export async function POST(request: Request): Promise<Response> {
