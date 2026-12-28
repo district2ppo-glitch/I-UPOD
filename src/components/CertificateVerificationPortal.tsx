@@ -3,11 +3,13 @@ import { useIUPOD } from '../context/IUPODContext';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { isSafeImageUrl } from '../utils/pmocUtils';
 import {
+  CertificateVerificationResult,
   formatVerificationDate,
   formatVerificationDateTime,
   getCertificateTypeLabel,
   verifyCertificateRecord,
 } from '../utils/certificateVerification';
+import { verifyCertificateRemote } from '../lib/supabaseService';
 import {
   AlertCircle,
   ArrowLeft,
@@ -51,6 +53,10 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
   const [activeHash, setActiveHash] = useState<string | null>(initialHash);
   const [searchInput, setSearchInput] = useState(initialQuery);
   const [checkedAt, setCheckedAt] = useState<string>(() => new Date().toISOString());
+  const [remoteResult, setRemoteResult] = useState<CertificateVerificationResult | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState<boolean>(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [useLegacyLocalFallback, setUseLegacyLocalFallback] = useState<boolean>(false);
 
   useEffect(() => {
     setActiveQuery(initialQuery);
@@ -59,7 +65,37 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
     setCheckedAt(new Date().toISOString());
   }, [initialQuery, initialHash]);
 
-  const result = useMemo(
+  const runServerVerification = React.useCallback(async (q: string, h: string | null) => {
+    const cleanQ = q.trim().toUpperCase();
+    if (!cleanQ) {
+      setRemoteResult(null);
+      setRemoteError(null);
+      return;
+    }
+    setRemoteLoading(true);
+    setRemoteError(null);
+    const res = await verifyCertificateRemote(cleanQ, h);
+    if (res.fallbackRequired) {
+      setUseLegacyLocalFallback(true);
+      setRemoteResult(null);
+      setRemoteLoading(false);
+      return;
+    }
+    setUseLegacyLocalFallback(false);
+    if (res.result) {
+      setRemoteResult(res.result);
+    } else if (res.error) {
+      setRemoteError(res.error);
+    }
+    setCheckedAt(new Date().toISOString());
+    setRemoteLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void runServerVerification(activeQuery, activeHash);
+  }, [activeQuery, activeHash, runServerVerification]);
+
+  const localFallbackResult = useMemo(
     () =>
       verifyCertificateRecord({
         query: activeQuery,
@@ -72,6 +108,10 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
     [activeQuery, activeHash, rawCouples, municipalities, rawSessions, counselors]
   );
 
+  const result = useLegacyLocalFallback || !remoteResult ? localFallbackResult : remoteResult;
+  const effectiveLoading = remoteLoading || (useLegacyLocalFallback && loading);
+  const effectiveDbError = remoteError || dbError;
+
   const handleManualLookup = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = searchInput.trim().toUpperCase();
@@ -83,7 +123,11 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
   };
 
   const handleLiveRefresh = async () => {
-    await refreshAll();
+    if (useLegacyLocalFallback) {
+      await refreshAll();
+    } else {
+      await runServerVerification(activeQuery, activeHash);
+    }
     setCheckedAt(new Date().toISOString());
   };
 
@@ -157,11 +201,13 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
               <button
                 type="button"
                 onClick={handleLiveRefresh}
-                disabled={syncing}
+                disabled={effectiveLoading || syncing}
                 title="Refresh live provincial registry"
                 className="px-3 py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${effectiveLoading || syncing ? 'animate-spin' : ''}`}
+                />
                 <span className="hidden sm:inline">Refresh</span>
               </button>
             </div>
@@ -169,13 +215,13 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
         </section>
 
         {/* Database Connectivity Notice */}
-        {dbError && (
+        {effectiveDbError && (
           <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs text-rose-900 flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold">Unable to reach provincial registry</p>
-                <p className="mt-0.5 text-rose-800">{dbError}</p>
+                <p className="mt-0.5 text-rose-800">{effectiveDbError}</p>
               </div>
             </div>
             <button
@@ -189,7 +235,7 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
         )}
 
         {/* Loading State for Direct QR Scans */}
-        {loading ? (
+        {effectiveLoading ? (
           <section className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
             <Loader2 className="w-7 h-7 text-slate-700 animate-spin mx-auto" />
             <p className="text-sm font-semibold text-slate-900">

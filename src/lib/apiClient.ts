@@ -1,0 +1,216 @@
+import type {
+  CoupleRecord,
+  FormQuestionField,
+  FormTemplate,
+  Municipality,
+  PMOCSession,
+  SandboxConfig,
+  User,
+} from '../types';
+import type { CertificateVerificationResult } from '../utils/certificateVerification';
+import type { SupabaseHealthResult } from './supabase';
+
+export type ApiSecurityMode = 'unknown' | 'secured' | 'legacy_fallback';
+
+let currentApiMode: ApiSecurityMode = 'unknown';
+
+export function getApiSecurityMode(): ApiSecurityMode {
+  return currentApiMode;
+}
+
+export class ApiNotConfiguredError extends Error {
+  readonly code = 'API_NOT_CONFIGURED';
+  constructor(message = 'Server API is not configured yet.') {
+    super(message);
+    this.name = 'ApiNotConfiguredError';
+  }
+}
+
+export class UnauthorizedApiError extends Error {
+  readonly code = 'UNAUTHORIZED';
+  constructor(message = 'Session expired. Please sign in again.') {
+    super(message);
+    this.name = 'UnauthorizedApiError';
+  }
+}
+
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers || {}),
+    },
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    // Non-JSON response (e.g., Vite HTML fallback when API route is unavailable)
+    currentApiMode = 'legacy_fallback';
+    throw new ApiNotConfiguredError('API route returned non-JSON response.');
+  }
+
+  const data = await res.json();
+
+  if (res.status === 503 && data?.code === 'API_NOT_CONFIGURED') {
+    currentApiMode = 'legacy_fallback';
+    throw new ApiNotConfiguredError(data?.error);
+  }
+
+  currentApiMode = 'secured';
+
+  if (res.status === 401 && data?.code === 'UNAUTHORIZED') {
+    throw new UnauthorizedApiError(data?.error);
+  }
+
+  return data as T;
+}
+
+export interface PublicBootstrapPayload {
+  success: boolean;
+  data?: {
+    municipalities: Municipality[];
+    hasSuperAdmin: boolean;
+    staffScopeMarkers: User[];
+    sandboxConfig: SandboxConfig;
+    superAdminIconUrl?: string;
+    almanac?: any;
+    almanacSyncedAt?: string;
+  };
+  error?: string;
+}
+
+export async function fetchPublicBootstrapApi(): Promise<PublicBootstrapPayload> {
+  return apiRequest<PublicBootstrapPayload>('/api/public/bootstrap');
+}
+
+export async function fetchSessionApi(): Promise<{
+  authenticated: boolean;
+  user?: User;
+  reason?: string;
+  expiresAt?: number;
+  idleTimeoutMs?: number;
+}> {
+  return apiRequest('/api/auth/session');
+}
+
+export async function logoutApi(): Promise<{ success: boolean }> {
+  return apiRequest('/api/auth/session', { method: 'POST' });
+}
+
+export async function loginIdentifierApi(
+  identifier: string,
+  password: string
+): Promise<{ success: boolean; user?: User; error?: string }> {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'identifier', identifier, password }),
+  });
+}
+
+export async function loginScopeApi(params: {
+  scopeType: 'super_admin' | 'province' | 'district' | 'municipality' | 'any_staff';
+  scopeId: string;
+  password: string;
+}): Promise<{ success: boolean; user?: User; error?: string }> {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'scope', ...params }),
+  });
+}
+
+export async function registerSuperAdminApi(input: {
+  name: string;
+  email: string;
+  designation: string;
+  password: string;
+}): Promise<{ success: boolean; user?: User; error?: string }> {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'register_super_admin', ...input }),
+  });
+}
+
+export async function verifyCurrentPasswordApi(
+  password: string
+): Promise<{ success: boolean; error?: string }> {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'verify_password', password }),
+  });
+}
+
+export async function fetchStaffStateApi(): Promise<{
+  success: boolean;
+  currentUser?: User;
+  data?: any;
+  error?: string;
+}> {
+  return apiRequest('/api/staff/state');
+}
+
+export async function staffMutateApi<T = { error?: string }>(
+  action: string,
+  payload?: any
+): Promise<T> {
+  return apiRequest<T>('/api/staff/mutate', {
+    method: 'POST',
+    body: JSON.stringify({ action, payload }),
+  });
+}
+
+export async function checkSupabaseHealthApi(): Promise<SupabaseHealthResult> {
+  return staffMutateApi<SupabaseHealthResult>('healthCheck');
+}
+
+export async function fetchPublicIntakeBundleApi(registrationNo: string): Promise<{
+  couple: CoupleRecord | null;
+  municipality: Municipality | null;
+  form: FormTemplate | null;
+  session: PMOCSession | null;
+  leadCounselorName?: string;
+  error?: string;
+}> {
+  const q = encodeURIComponent(registrationNo.trim().toUpperCase());
+  return apiRequest(`/api/public/intake?code=${q}`);
+}
+
+export async function fetchPublicMunicipalityApi(municipalityId: string): Promise<{
+  municipality: Municipality | null;
+  error?: string;
+}> {
+  const q = encodeURIComponent(municipalityId);
+  return apiRequest(`/api/public/intake?municipalityId=${q}`);
+}
+
+export async function fetchPublicMunicipalitiesApi(): Promise<{
+  municipalities: Municipality[];
+  error?: string;
+}> {
+  return apiRequest('/api/public/intake?listMunicipalities=1');
+}
+
+export async function publicIntakePostApi<T = any>(
+  action: string,
+  payload: Record<string, any>
+): Promise<T> {
+  return apiRequest<T>('/api/public/intake', {
+    method: 'POST',
+    body: JSON.stringify({ action, ...payload }),
+  });
+}
+
+export async function verifyCertificatePublicApi(
+  query: string,
+  hash?: string | null
+): Promise<CertificateVerificationResult> {
+  const params = new URLSearchParams();
+  params.set('query', query.trim().toUpperCase());
+  if (hash && hash.trim()) {
+    params.set('hash', hash.trim().toUpperCase());
+  }
+  return apiRequest<CertificateVerificationResult>(`/api/public/verify?${params.toString()}`);
+}
+
+export type { FormQuestionField };

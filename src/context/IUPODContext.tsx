@@ -47,6 +47,7 @@ import {
   fetchAllStateFromSupabase,
   fetchLatestEncoderAssistantVaultsRemote,
   fetchLatestStaffCredentialVaultRemote,
+  fetchPublicBootstrapRemote,
   fetchSandboxConfigPublic,
   purgeSandboxRecordsRemote,
   submitPart2AnswersRemote,
@@ -66,6 +67,17 @@ import {
   upsertStaffCredentialVaultRemote,
   upsertUserRemote,
 } from '../lib/supabaseService';
+import {
+  ApiNotConfiguredError,
+  fetchSessionApi,
+  getApiSecurityMode,
+  loginIdentifierApi,
+  loginScopeApi,
+  logoutApi,
+  registerSuperAdminApi,
+  verifyCurrentPasswordApi,
+  type ApiSecurityMode,
+} from '../lib/apiClient';
 import {
   createEncoderAssistantVault,
   createStaffCredentialVault,
@@ -131,6 +143,9 @@ interface IUPODContextValue {
   syncing: boolean;
   dbError: string | null;
   lastSyncedAt: string | null;
+  apiSecurityMode: ApiSecurityMode;
+  idleLogoutNotice: string | null;
+  clearIdleLogoutNotice: () => void;
   refreshAll: () => Promise<void>;
 
   currentUser: User | null;
@@ -524,8 +539,16 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [syncing, setSyncing] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [apiSecurityMode, setApiSecurityMode] = useState<ApiSecurityMode>('unknown');
+  const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
+  const clearIdleLogoutNotice = useCallback(() => setIdleLogoutNotice(null), []);
+  const [bootstrapHasSuperAdmin, setBootstrapHasSuperAdmin] = useState<boolean | null>(null);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const currentUserRef = useRef<User | null>(null);
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
   const [welcomeCueId, setWelcomeCueId] = useState<number>(0);
   const clearWelcomeCue = useCallback(() => setWelcomeCueId(0), []);
   const [activeMunicipalityId, setActiveMunicipalityId] = useState<string>('all');
@@ -604,11 +627,74 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [userThemeId, currentUser?.role]
   );
 
-  const refreshAll = useCallback(async () => {
+  const loadPublicBootstrap = useCallback(async (): Promise<{
+    loaded: boolean;
+    fallbackRequired?: boolean;
+  }> => {
+    const boot = await fetchPublicBootstrapRemote();
+    setApiSecurityMode(getApiSecurityMode());
+    if (boot.success && boot.data) {
+      setMunicipalities(boot.data.municipalities);
+      setUsers(boot.data.staffScopeMarkers);
+      setBootstrapHasSuperAdmin(boot.data.hasSuperAdmin);
+      setCounselors([]);
+      setAllCouples([]);
+      setAllSessions([]);
+      setForms([]);
+      const sc = boot.data.sandboxConfig;
+      setSandboxDistricts(sc?.sandboxDistricts || []);
+      setLiveMunicipalityIds(sc?.liveMunicipalityIds || []);
+      setMunicipalitySandboxSince(sc?.municipalitySandboxSince || {});
+      setLiveRequests(sc?.liveRequests || {});
+      setLiveDecisions(sc?.liveDecisions || {});
+      setRecommendedSandboxDays(
+        typeof sc?.recommendedSandboxDays === 'number'
+          ? sc.recommendedSandboxDays
+          : DEFAULT_RECOMMENDED_SANDBOX_DAYS
+      );
+      setSandboxConfigUpdatedAt(sc?.updatedAt || null);
+      setSandboxConfigUpdatedBy(sc?.updatedBy);
+      setSuperAdminIconUrl(boot.data.superAdminIconUrl);
+      if (boot.data.almanacSyncedAt) {
+        setAlmanacSyncedAt(boot.data.almanacSyncedAt);
+      }
+      setAlmanacVersion((v) => v + 1);
+      setLastSyncedAt(new Date().toLocaleTimeString());
+      return { loaded: true };
+    }
+    if (boot.fallbackRequired) {
+      return { loaded: false, fallbackRequired: true };
+    }
+    setDbError(boot.error || 'Could not load public portal metadata.');
+    return { loaded: false };
+  }, []);
+
+  const refreshAll = useCallback(async (forceStaffFetch = false) => {
     setSyncing(true);
     setDbError(null);
+
+    // When unauthenticated and running in secured API mode, only fetch non-PII public bootstrap
+    if (!forceStaffFetch && !currentUserRef.current && getApiSecurityMode() === 'secured') {
+      await loadPublicBootstrap();
+      setSyncing(false);
+      setLoading(false);
+      return;
+    }
+
     const res = await fetchAllStateFromSupabase();
+    setApiSecurityMode(getApiSecurityMode());
+    if (res.unauthorized) {
+      setCurrentUser(null);
+      await loadPublicBootstrap();
+      setSyncing(false);
+      setLoading(false);
+      return;
+    }
     if (res.success && res.data) {
+      if (res.currentUser) {
+        setCurrentUser(res.currentUser);
+      }
+      setBootstrapHasSuperAdmin(null);
       setMunicipalities(res.data.municipalities);
       setUsers(res.data.users);
       setCounselors(res.data.counselors);
@@ -667,7 +753,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     setSyncing(false);
     setLoading(false);
-  }, []);
+  }, [loadPublicBootstrap]);
 
   const initializeOrUnlockSuperAdminVault = useCallback(
     async (superAdminPassword: string): Promise<boolean> => {
@@ -1029,7 +1115,17 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!currentUser || currentUser.role !== 'super_admin') {
         return { success: false, error: 'Super Admin access required.' };
       }
-      const valid = await verifyPassword(superAdminPassword, currentUser.passwordHash);
+      let valid = false;
+      if (currentUser.passwordHash) {
+        valid = await verifyPassword(superAdminPassword, currentUser.passwordHash);
+      } else {
+        try {
+          const check = await verifyCurrentPasswordApi(superAdminPassword);
+          valid = Boolean(check.success);
+        } catch {
+          valid = false;
+        }
+      }
       if (!valid) {
         return { success: false, error: 'Incorrect Super Admin password.' };
       }
@@ -1047,7 +1143,17 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!currentUser || currentUser.role !== 'municipal_encoder') {
         return { success: false, error: 'Municipal Encoder access required.' };
       }
-      const valid = await verifyPassword(encoderPassword, currentUser.passwordHash);
+      let valid = false;
+      if (currentUser.passwordHash) {
+        valid = await verifyPassword(encoderPassword, currentUser.passwordHash);
+      } else {
+        try {
+          const check = await verifyCurrentPasswordApi(encoderPassword);
+          valid = Boolean(check.success);
+        } catch {
+          valid = false;
+        }
+      }
       if (!valid) {
         return { success: false, error: 'Incorrect Municipal Encoder password.' };
       }
@@ -1072,8 +1178,124 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    let cancelled = false;
+    const init = async () => {
+      // Standalone public phone intake or certificate verification URLs do not need staff state on boot
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const isPublicStandaloneUrl = Boolean(
+        params &&
+          (params.has('intake') ||
+            params.has('walkin') ||
+            params.has('apply') ||
+            params.has('verify'))
+      );
+
+      try {
+        const session = await fetchSessionApi();
+        if (cancelled) return;
+        setApiSecurityMode(getApiSecurityMode());
+        if (session.authenticated && session.user) {
+          setCurrentUser(session.user);
+          await refreshAll(true);
+          return;
+        }
+        if (session.reason === 'idle') {
+          setIdleLogoutNotice(
+            'Your previous staff session was signed out automatically after 60 minutes of inactivity.'
+          );
+        }
+        if (isPublicStandaloneUrl) {
+          setLoading(false);
+          setSyncing(false);
+          return;
+        }
+        const boot = await loadPublicBootstrap();
+        if (!cancelled && boot.fallbackRequired) {
+          await refreshAll(true);
+          return;
+        }
+        if (!cancelled) {
+          setLoading(false);
+          setSyncing(false);
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        if (err instanceof ApiNotConfiguredError) {
+          setApiSecurityMode('legacy_fallback');
+          // In legacy pre-lockdown mode, skip full-DB boot on standalone intake URLs unless verify needs it
+          if (
+            params &&
+            (params.has('intake') || params.has('walkin') || params.has('apply')) &&
+            !params.has('verify')
+          ) {
+            setLoading(false);
+            setSyncing(false);
+            return;
+          }
+          await refreshAll(true);
+          return;
+        }
+        setDbError(err?.message || 'Failed to initialize application.');
+        setLoading(false);
+        setSyncing(false);
+      }
+    };
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPublicBootstrap, refreshAll]);
+
+  // 60-minute rolling inactivity auto-logout (safe for shared municipal hall computers)
+  useEffect(() => {
+    if (!currentUser) return;
+    const IDLE_MS = 60 * 60 * 1000;
+    let lastActivity = Date.now();
+
+    const bumpActivity = () => {
+      lastActivity = Date.now();
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, bumpActivity, { passive: true });
+    }
+
+    const checkId = window.setInterval(() => {
+      if (Date.now() - lastActivity >= IDLE_MS) {
+        void logoutApi().catch(() => {});
+        vaultPrivateKeyRef.current = null;
+        setDecryptedStaffPasswords({});
+        setIsStaffVaultUnlocked(false);
+        encoderVaultPrivateKeyRef.current = null;
+        encoderVaultOwnerIdRef.current = null;
+        setDecryptedAssistantPasswords({});
+        setIsEncoderVaultUnlocked(false);
+        setWelcomeCueId(0);
+        setCurrentUser(null);
+        setActiveMunicipalityId('all');
+        setIdleLogoutNotice(
+          'Signed out automatically after 60 minutes of inactivity to protect municipal records.'
+        );
+        if (getApiSecurityMode() === 'secured') {
+          void loadPublicBootstrap();
+        }
+      }
+    }, 30000);
+
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, bumpActivity);
+      }
+      window.clearInterval(checkId);
+    };
+  }, [currentUser, loadPublicBootstrap]);
 
   // Keep a lightweight 30-second clock ticking so expired warnings/reminders disappear automatically on time
   useEffect(() => {
@@ -1084,8 +1306,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const hasSuperAdmin = useMemo(
-    () => users.some((u) => u.role === 'super_admin'),
-    [users]
+    () => (bootstrapHasSuperAdmin !== null ? bootstrapHasSuperAdmin : users.some((u) => u.role === 'super_admin')),
+    [bootstrapHasSuperAdmin, users]
   );
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -1524,6 +1746,24 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
 
+    try {
+      const apiRes = await registerSuperAdminApi(input);
+      if (!apiRes.success || !apiRes.user) {
+        return { success: false, error: apiRes.error || 'Could not register Super Admin.' };
+      }
+      setIdleLogoutNotice(null);
+      setCurrentUser(apiRes.user);
+      setWelcomeCueId((n) => n + 1);
+      setActiveMunicipalityId('all');
+      await refreshAll(true);
+      await initializeOrUnlockSuperAdminVault(input.password);
+      return { success: true };
+    } catch (err: any) {
+      if (!(err instanceof ApiNotConfiguredError)) {
+        return { success: false, error: err?.message || 'Could not register Super Admin.' };
+      }
+    }
+
     const passwordHash = await hashPassword(input.password);
     const adminUser: User = {
       id: `user_sa_${Date.now()}`,
@@ -1550,6 +1790,58 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const login = async (identifier: string, password: string) => {
+    try {
+      const apiRes = await loginIdentifierApi(identifier, password);
+      if (!apiRes.success || !apiRes.user) {
+        return { success: false, error: apiRes.error || 'Incorrect credentials.' };
+      }
+      const target = apiRes.user;
+      setIdleLogoutNotice(null);
+      setCurrentUser(target);
+      setWelcomeCueId((n) => n + 1);
+      await refreshAll(true);
+      if (target.role === 'super_admin') {
+        encoderVaultPrivateKeyRef.current = null;
+        encoderVaultOwnerIdRef.current = null;
+        setDecryptedAssistantPasswords({});
+        setIsEncoderVaultUnlocked(false);
+        await initializeOrUnlockSuperAdminVault(password);
+      } else if (target.role === 'municipal_encoder') {
+        vaultPrivateKeyRef.current = null;
+        setDecryptedStaffPasswords({});
+        setIsStaffVaultUnlocked(false);
+        await initializeOrUnlockEncoderVault(target, password);
+        if (!staffCredentialVault?.entries?.[target.id]) {
+          void persistStaffPasswordInVault(target.id, password, { targetUser: target });
+        }
+      } else {
+        vaultPrivateKeyRef.current = null;
+        setDecryptedStaffPasswords({});
+        setIsStaffVaultUnlocked(false);
+        encoderVaultPrivateKeyRef.current = null;
+        encoderVaultOwnerIdRef.current = null;
+        setDecryptedAssistantPasswords({});
+        setIsEncoderVaultUnlocked(false);
+        if (
+          !staffCredentialVault?.entries?.[target.id] ||
+          target.role === 'municipal_assistant'
+        ) {
+          void persistStaffPasswordInVault(target.id, password, { targetUser: target });
+        }
+      }
+      const targetVisible = getUserVisibleMunicipalities(target, municipalities);
+      if (target.role === 'municipal_encoder' || target.role === 'municipal_assistant') {
+        setActiveMunicipalityId(targetVisible[0]?.id || UNASSIGNED_SCOPE);
+      } else {
+        setActiveMunicipalityId('all');
+      }
+      return { success: true };
+    } catch (err: any) {
+      if (!(err instanceof ApiNotConfiguredError)) {
+        return { success: false, error: err?.message || 'Sign-in failed.' };
+      }
+    }
+
     const cleanId = identifier.trim().toLowerCase();
     const target = users.find(
       (u) =>
@@ -1615,6 +1907,83 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cleanPass = params.password;
     if (!cleanPass.trim()) {
       return { success: false, error: 'Please enter a password.' };
+    }
+
+    try {
+      const apiRes = await loginScopeApi({
+        scopeType: params.scopeType,
+        scopeId: params.scopeId,
+        password: cleanPass,
+      });
+      if (!apiRes.success || !apiRes.user) {
+        return {
+          success: false,
+          error:
+            apiRes.error ||
+            (params.scopeType === 'super_admin'
+              ? 'Incorrect Super Admin password.'
+              : 'Incorrect password for this scope.'),
+        };
+      }
+      const candidate = apiRes.user;
+      if (params.onSuccessBeforeEnter) {
+        await params.onSuccessBeforeEnter();
+      }
+      setIdleLogoutNotice(null);
+      setCurrentUser(candidate);
+      setWelcomeCueId((n) => n + 1);
+      await refreshAll(true);
+      if (candidate.role === 'super_admin') {
+        encoderVaultPrivateKeyRef.current = null;
+        encoderVaultOwnerIdRef.current = null;
+        setDecryptedAssistantPasswords({});
+        setIsEncoderVaultUnlocked(false);
+        await initializeOrUnlockSuperAdminVault(cleanPass);
+      } else if (candidate.role === 'municipal_encoder') {
+        vaultPrivateKeyRef.current = null;
+        setDecryptedStaffPasswords({});
+        setIsStaffVaultUnlocked(false);
+        await initializeOrUnlockEncoderVault(candidate, cleanPass);
+        if (!staffCredentialVault?.entries?.[candidate.id]) {
+          void persistStaffPasswordInVault(candidate.id, cleanPass, { targetUser: candidate });
+        }
+      } else {
+        vaultPrivateKeyRef.current = null;
+        setDecryptedStaffPasswords({});
+        setIsStaffVaultUnlocked(false);
+        encoderVaultPrivateKeyRef.current = null;
+        encoderVaultOwnerIdRef.current = null;
+        setDecryptedAssistantPasswords({});
+        setIsEncoderVaultUnlocked(false);
+        if (
+          !staffCredentialVault?.entries?.[candidate.id] ||
+          candidate.role === 'municipal_assistant'
+        ) {
+          void persistStaffPasswordInVault(candidate.id, cleanPass, { targetUser: candidate });
+        }
+      }
+      if (params.scopeType === 'municipality') {
+        setActiveMunicipalityId(params.scopeId);
+      } else if (
+        candidate.role === 'municipal_encoder' ||
+        candidate.role === 'municipal_assistant'
+      ) {
+        const candVisible = getUserVisibleMunicipalities(candidate, municipalities);
+        const inClickedDistrict =
+          params.scopeType === 'district'
+            ? candVisible.find((m) => m.district === params.scopeId)
+            : undefined;
+        setActiveMunicipalityId(
+          inClickedDistrict?.id || candVisible[0]?.id || UNASSIGNED_SCOPE
+        );
+      } else {
+        setActiveMunicipalityId('all');
+      }
+      return { success: true };
+    } catch (err: any) {
+      if (!(err instanceof ApiNotConfiguredError)) {
+        return { success: false, error: err?.message || 'Sign-in failed.' };
+      }
     }
 
     const targetMuniForLogin =
@@ -1746,6 +2115,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const logout = () => {
+    void logoutApi().catch(() => {});
     vaultPrivateKeyRef.current = null;
     setDecryptedStaffPasswords({});
     setIsStaffVaultUnlocked(false);
@@ -1756,6 +2126,9 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setWelcomeCueId(0);
     setCurrentUser(null);
     setActiveMunicipalityId('all');
+    if (getApiSecurityMode() === 'secured') {
+      void loadPublicBootstrap();
+    }
   };
 
   const createMunicipality = async (input: {
@@ -5012,6 +5385,9 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         syncing,
         dbError,
         lastSyncedAt,
+        apiSecurityMode,
+        idleLogoutNotice,
+        clearIdleLogoutNotice,
         refreshAll,
         currentUser,
         hasSuperAdmin,

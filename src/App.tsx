@@ -1,30 +1,81 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { AnimatePresence, usePresence, useReducedMotion } from 'motion/react';
 import { IUPODProvider, useIUPOD } from './context/IUPODContext';
-import { AuthPortal } from './components/AuthPortal';
 import { TopNav, AppTab, useVisibleNavItems } from './components/TopNav';
 import { LeftDockNav } from './components/LeftDockNav';
-import { StatisticsDashboard } from './components/StatisticsDashboard';
-import { FormBuilder } from './components/FormBuilder';
-import { CouplesAndResolver } from './components/CouplesAndResolver';
-import { PMOCHub } from './components/PMOCHub';
-import { CertificatesReleased } from './components/CertificatesReleased';
-import { MunicipalScheduler } from './components/MunicipalScheduler';
-import { MunicipalCounselors } from './components/MunicipalCounselors';
-import { CertificateStudio } from './components/CertificateStudio';
-import { SuperAdminConsole, AdminSectionTab } from './components/SuperAdminConsole';
-import { SuperAdminAlmanacTab } from './components/SuperAdminAlmanacTab';
-import { MunicipalAssistantManager } from './components/MunicipalAssistantManager';
-import { StaffAssignmentsConsole } from './components/StaffAssignmentsConsole';
-import { StaffRemindersConsole } from './components/StaffRemindersConsole';
 import { WorkspaceFactsNewsBanner } from './components/WorkspaceFactsNewsBanner';
-import { MobilePhoneIntake } from './components/MobilePhoneIntake';
-import { CertificateVerificationPortal } from './components/CertificateVerificationPortal';
 import { IupodOfficialLogo } from './components/IupodOfficialLogo';
 import {
   LoginCardFlipTransition,
   LogoOriginRect,
 } from './components/LoginCardFlipTransition';
+import type { AdminSectionTab } from './components/SuperAdminConsole';
+
+// Route- & tab-level code splitting so public mobile Phone Intake & QR Certificate Verification
+// load quickly without downloading admin consoles, charts, or unrelated modules upfront.
+const AuthPortal = lazy(() =>
+  import('./components/AuthPortal').then((m) => ({ default: m.AuthPortal }))
+);
+const MobilePhoneIntake = lazy(() =>
+  import('./components/MobilePhoneIntake').then((m) => ({ default: m.MobilePhoneIntake }))
+);
+const CertificateVerificationPortal = lazy(() =>
+  import('./components/CertificateVerificationPortal').then((m) => ({
+    default: m.CertificateVerificationPortal,
+  }))
+);
+const StatisticsDashboard = lazy(() =>
+  import('./components/StatisticsDashboard').then((m) => ({ default: m.StatisticsDashboard }))
+);
+const FormBuilder = lazy(() =>
+  import('./components/FormBuilder').then((m) => ({ default: m.FormBuilder }))
+);
+const CouplesAndResolver = lazy(() =>
+  import('./components/CouplesAndResolver').then((m) => ({ default: m.CouplesAndResolver }))
+);
+const PMOCHub = lazy(() =>
+  import('./components/PMOCHub').then((m) => ({ default: m.PMOCHub }))
+);
+const CertificatesReleased = lazy(() =>
+  import('./components/CertificatesReleased').then((m) => ({ default: m.CertificatesReleased }))
+);
+const MunicipalScheduler = lazy(() =>
+  import('./components/MunicipalScheduler').then((m) => ({ default: m.MunicipalScheduler }))
+);
+const MunicipalCounselors = lazy(() =>
+  import('./components/MunicipalCounselors').then((m) => ({ default: m.MunicipalCounselors }))
+);
+const CertificateStudio = lazy(() =>
+  import('./components/CertificateStudio').then((m) => ({ default: m.CertificateStudio }))
+);
+const SuperAdminConsole = lazy(() =>
+  import('./components/SuperAdminConsole').then((m) => ({ default: m.SuperAdminConsole }))
+);
+const SuperAdminAlmanacTab = lazy(() =>
+  import('./components/SuperAdminAlmanacTab').then((m) => ({ default: m.SuperAdminAlmanacTab }))
+);
+const MunicipalAssistantManager = lazy(() =>
+  import('./components/MunicipalAssistantManager').then((m) => ({
+    default: m.MunicipalAssistantManager,
+  }))
+);
+const StaffAssignmentsConsole = lazy(() =>
+  import('./components/StaffAssignmentsConsole').then((m) => ({
+    default: m.StaffAssignmentsConsole,
+  }))
+);
+const StaffRemindersConsole = lazy(() =>
+  import('./components/StaffRemindersConsole').then((m) => ({
+    default: m.StaffRemindersConsole,
+  }))
+);
+
+const LazyViewFallback: React.FC<{ label?: string }> = ({ label = 'Loading module...' }) => (
+  <div className="min-h-[40vh] flex flex-col items-center justify-center gap-3 p-8 text-slate-600">
+    <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+    <span className="text-sm font-medium">{label}</span>
+  </div>
+);
 import {
   formatAccreditationDate,
   getExpiringCounselorAlerts,
@@ -584,6 +635,8 @@ function MainShell() {
     canManageBannerNotices,
     setWorkspaceMode,
     refreshAll,
+    idleLogoutNotice,
+    clearIdleLogoutNotice,
   } = useIUPOD();
   const prefersReduced = useReducedMotion();
   const systemPrefersDark = useSystemPrefersDark();
@@ -891,23 +944,25 @@ function MainShell() {
 
   if (verifySession) {
     const portal = (
-      <CertificateVerificationPortal
-        initialQuery={verifySession.query}
-        initialHash={verifySession.hash}
-        onQueryChange={(nextQuery, nextHash) => {
-          setVerifySession({ query: nextQuery, hash: nextHash });
-          const nextParams = new URLSearchParams();
-          nextParams.set('verify', nextQuery);
-          if (nextHash) nextParams.set('hash', nextHash);
-          window.history.replaceState({}, '', `${window.location.pathname}?${nextParams.toString()}`);
-        }}
-        onExit={() => {
-          setVerifySession(null);
-          if (window.location.search.includes('verify=')) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
-        }}
-      />
+      <Suspense fallback={<LazyViewFallback label="Loading certificate verification..." />}>
+        <CertificateVerificationPortal
+          initialQuery={verifySession.query}
+          initialHash={verifySession.hash}
+          onQueryChange={(nextQuery, nextHash) => {
+            setVerifySession({ query: nextQuery, hash: nextHash });
+            const nextParams = new URLSearchParams();
+            nextParams.set('verify', nextQuery);
+            if (nextHash) nextParams.set('hash', nextHash);
+            window.history.replaceState({}, '', `${window.location.pathname}?${nextParams.toString()}`);
+          }}
+          onExit={() => {
+            setVerifySession(null);
+            if (window.location.search.includes('verify=')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+        />
+      </Suspense>
     );
     return standaloneDarkTheme ? (
       <div
@@ -924,28 +979,30 @@ function MainShell() {
 
   if (phoneSession) {
     const intake = (
-      <MobilePhoneIntake
-        coupleCode={phoneSession.code}
-        initialParty={phoneSession.party ?? null}
-        walkInMunicipalityId={phoneSession.walkInMunicipalityId}
-        openProvincialApply={Boolean(phoneSession.openProvincialApply)}
-        kioskMode={Boolean(phoneSession.kioskMode)}
-        forceSandboxMode={urlSandboxFlag || Boolean(currentUser && isEffectiveSandboxMode)}
-        onSubmittedCouple={() => {
-          refreshAll();
-        }}
-        onExit={() => {
-          setPhoneSession(null);
-          if (
-            window.location.search.includes('intake=') ||
-            window.location.search.includes('walkin=') ||
-            window.location.search.includes('apply=')
-          ) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
-          refreshAll();
-        }}
-      />
+      <Suspense fallback={<LazyViewFallback label="Loading PMOC phone intake..." />}>
+        <MobilePhoneIntake
+          coupleCode={phoneSession.code}
+          initialParty={phoneSession.party ?? null}
+          walkInMunicipalityId={phoneSession.walkInMunicipalityId}
+          openProvincialApply={Boolean(phoneSession.openProvincialApply)}
+          kioskMode={Boolean(phoneSession.kioskMode)}
+          forceSandboxMode={urlSandboxFlag || Boolean(currentUser && isEffectiveSandboxMode)}
+          onSubmittedCouple={() => {
+            if (currentUser) refreshAll();
+          }}
+          onExit={() => {
+            setPhoneSession(null);
+            if (
+              window.location.search.includes('intake=') ||
+              window.location.search.includes('walkin=') ||
+              window.location.search.includes('apply=')
+            ) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+            if (currentUser) refreshAll();
+          }}
+        />
+      </Suspense>
     );
     return standaloneDarkTheme ? (
       <div
@@ -963,19 +1020,37 @@ function MainShell() {
   const themeVars = buildThemeVars(activeTheme);
 
   const mainView = !currentUser ? (
-    <AuthPortal
-      forceSandboxMode={urlSandboxFlag}
-      onLaunchPhoneIntake={(code, party) => {
-        setPhoneSession({ code, party: party ?? null });
-      }}
-      onLaunchProvincialApply={() => {
-        setPhoneSession({ openProvincialApply: true, party: null });
-      }}
-      onVerifyCertificate={(query) => {
-        openVerificationView(query, null);
-      }}
-      onBeginLogoCardTransition={handleBeginLogoCardTransition}
-    />
+    <>
+      {idleLogoutNotice && (
+        <div className="no-print fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)] bg-amber-50 border border-amber-300 text-amber-950 rounded-xl shadow-lg px-4 py-3 flex items-start gap-3 text-xs">
+          <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <p className="flex-1 font-medium leading-relaxed">{idleLogoutNotice}</p>
+          <button
+            type="button"
+            onClick={clearIdleLogoutNotice}
+            aria-label="Dismiss inactivity notice"
+            className="p-0.5 text-amber-700 hover:text-amber-950 rounded cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      <Suspense fallback={<LazyViewFallback label="Loading i-UPOD portal..." />}>
+        <AuthPortal
+          forceSandboxMode={urlSandboxFlag}
+          onLaunchPhoneIntake={(code, party) => {
+            setPhoneSession({ code, party: party ?? null });
+          }}
+          onLaunchProvincialApply={() => {
+            setPhoneSession({ openProvincialApply: true, party: null });
+          }}
+          onVerifyCertificate={(query) => {
+            openVerificationView(query, null);
+          }}
+          onBeginLogoCardTransition={handleBeginLogoCardTransition}
+        />
+      </Suspense>
+    </>
   ) : (
     <div
       className="iupod-themed-shell min-h-screen flex flex-col"
@@ -1214,87 +1289,89 @@ function MainShell() {
               reducedMotion={Boolean(prefersReduced)}
               skipMountEntrance={Boolean(loginTransition)}
             >
-              {currentTab === 'statistics' && <StatisticsDashboard />}
+              <Suspense fallback={<LazyViewFallback />}>
+                {currentTab === 'statistics' && <StatisticsDashboard />}
 
-              {currentTab === 'form_builder' && isSuperAdmin && (
-                <FormBuilder onGoToCouples={() => handleSelectTab('couples')} />
-              )}
-
-              {currentTab === 'couples' && (
-                <CouplesAndResolver
-                  onOpenPhoneSimulator={(code, party, kioskMode) =>
-                    setPhoneSession({ code, party: party ?? null, kioskMode })
-                  }
-                  onOpenCertificate={(couple) => {
-                    if (!isViewOnly && !isMunicipalAssistant) {
-                      setSelectedCoupleForCert(couple);
-                      setSelectedCertTypeForStudio('orientation');
-                      handleSelectTab('certificates');
-                    }
-                  }}
-                  onGoToPMOCHub={() => handleSelectTab('pmoc_hub')}
-                />
-              )}
-
-              {currentTab === 'pmoc_hub' && (
-                <PMOCHub
-                  onOpenCertificateStudio={
-                    !isViewOnly && !isMunicipalAssistant
-                      ? (couple, certType) => {
-                          setSelectedCoupleForCert(couple);
-                          setSelectedCertTypeForStudio(certType);
-                          handleSelectTab('certificates');
-                        }
-                      : undefined
-                  }
-                  onGoToSchedules={() => handleSelectTab('schedules')}
-                  onGoToCertificatesReleased={() => handleSelectTab('certificates_released')}
-                />
-              )}
-
-              {currentTab === 'certificates_released' && (
-                <CertificatesReleased
-                  onOpenVerifyCertificate={(controlNo, hash) =>
-                    openVerificationView(controlNo, hash)
-                  }
-                />
-              )}
-
-              {currentTab === 'schedules' && <MunicipalScheduler />}
-
-              {currentTab === 'counselors' && !isMunicipalAssistant && <MunicipalCounselors />}
-
-              {currentTab === 'certificates' && !isViewOnly && !isMunicipalAssistant && (
-                <CertificateStudio
-                  selectedCoupleForCert={selectedCoupleForCert}
-                  initialCertType={selectedCertTypeForStudio}
-                  onClearCoupleForCert={() => setSelectedCoupleForCert(null)}
-                  onOpenVerifyCertificate={(controlNo, hash) =>
-                    openVerificationView(controlNo, hash)
-                  }
-                />
-              )}
-
-              {currentTab === 'assistant_access' && isMunicipalEncoder && (
-                <MunicipalAssistantManager />
-              )}
-
-              {currentTab === 'staff_assignments' &&
-                (isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
-                  <StaffAssignmentsConsole />
+                {currentTab === 'form_builder' && isSuperAdmin && (
+                  <FormBuilder onGoToCouples={() => handleSelectTab('couples')} />
                 )}
 
-              {currentTab === 'reminders' && canManageBannerNotices && (
-                <StaffRemindersConsole />
-              )}
+                {currentTab === 'couples' && (
+                  <CouplesAndResolver
+                    onOpenPhoneSimulator={(code, party, kioskMode) =>
+                      setPhoneSession({ code, party: party ?? null, kioskMode })
+                    }
+                    onOpenCertificate={(couple) => {
+                      if (!isViewOnly && !isMunicipalAssistant) {
+                        setSelectedCoupleForCert(couple);
+                        setSelectedCertTypeForStudio('orientation');
+                        handleSelectTab('certificates');
+                      }
+                    }}
+                    onGoToPMOCHub={() => handleSelectTab('pmoc_hub')}
+                  />
+                )}
 
-              {currentTab === 'facts_almanac' && isSuperAdmin && (
-                <SuperAdminAlmanacTab />
-              )}
+                {currentTab === 'pmoc_hub' && (
+                  <PMOCHub
+                    onOpenCertificateStudio={
+                      !isViewOnly && !isMunicipalAssistant
+                        ? (couple, certType) => {
+                            setSelectedCoupleForCert(couple);
+                            setSelectedCertTypeForStudio(certType);
+                            handleSelectTab('certificates');
+                          }
+                        : undefined
+                    }
+                    onGoToSchedules={() => handleSelectTab('schedules')}
+                    onGoToCertificatesReleased={() => handleSelectTab('certificates_released')}
+                  />
+                )}
 
-              {currentTab === 'admin_setup' && isSuperAdmin && (
-                <SuperAdminConsole initialTab={adminInitialTab} />
-              )}
+                {currentTab === 'certificates_released' && (
+                  <CertificatesReleased
+                    onOpenVerifyCertificate={(controlNo, hash) =>
+                      openVerificationView(controlNo, hash)
+                    }
+                  />
+                )}
+
+                {currentTab === 'schedules' && <MunicipalScheduler />}
+
+                {currentTab === 'counselors' && !isMunicipalAssistant && <MunicipalCounselors />}
+
+                {currentTab === 'certificates' && !isViewOnly && !isMunicipalAssistant && (
+                  <CertificateStudio
+                    selectedCoupleForCert={selectedCoupleForCert}
+                    initialCertType={selectedCertTypeForStudio}
+                    onClearCoupleForCert={() => setSelectedCoupleForCert(null)}
+                    onOpenVerifyCertificate={(controlNo, hash) =>
+                      openVerificationView(controlNo, hash)
+                    }
+                  />
+                )}
+
+                {currentTab === 'assistant_access' && isMunicipalEncoder && (
+                  <MunicipalAssistantManager />
+                )}
+
+                {currentTab === 'staff_assignments' &&
+                  (isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
+                    <StaffAssignmentsConsole />
+                  )}
+
+                {currentTab === 'reminders' && canManageBannerNotices && (
+                  <StaffRemindersConsole />
+                )}
+
+                {currentTab === 'facts_almanac' && isSuperAdmin && (
+                  <SuperAdminAlmanacTab />
+                )}
+
+                {currentTab === 'admin_setup' && isSuperAdmin && (
+                  <SuperAdminConsole initialTab={adminInitialTab} />
+                )}
+              </Suspense>
             </TransformerPage>
           </AnimatePresence>
         </main>

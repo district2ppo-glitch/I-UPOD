@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { ApiNotConfiguredError, checkSupabaseHealthApi } from './apiClient';
 
 export const SUPABASE_URL =
   import.meta.env.VITE_SUPABASE_URL || 'https://rhlyuybyvskxrbaturgt.supabase.co';
@@ -23,6 +24,18 @@ export interface SupabaseHealthResult {
 }
 
 export async function checkSupabaseHealth(): Promise<SupabaseHealthResult> {
+  try {
+    return await checkSupabaseHealthApi();
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return {
+        connected: false,
+        latencyMs: 0,
+        message: err?.message || 'Secured API health check failed.',
+      };
+    }
+  }
+
   const start = performance.now();
   try {
     const tables = [
@@ -56,7 +69,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthResult> {
     return {
       connected: true,
       latencyMs,
-      message: `Connected to Supabase (${latencyMs} ms)`,
+      message: `Connected to Supabase (${latencyMs} ms — legacy direct mode; add SUPABASE_SERVICE_ROLE_KEY to lock down)`,
       tableCounts: counts,
     };
   } catch (err: any) {

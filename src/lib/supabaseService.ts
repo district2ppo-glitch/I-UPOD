@@ -1,5 +1,18 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import {
+  ApiNotConfiguredError,
+  fetchPublicBootstrapApi,
+  fetchPublicIntakeBundleApi,
+  fetchPublicMunicipalitiesApi,
+  fetchPublicMunicipalityApi,
+  fetchStaffStateApi,
+  publicIntakePostApi,
+  staffMutateApi,
+  UnauthorizedApiError,
+  verifyCertificatePublicApi,
+} from './apiClient';
+import type { CertificateVerificationResult } from '../utils/certificateVerification';
+import {
   BannerNoticeScopeMode,
   BannerNoticeSeverity,
   BannerNoticeTargetRole,
@@ -193,10 +206,12 @@ function decodeAccreditationDatesFromLegacyEmail(rawEmail: unknown): {
 function mapCounselorFromRow(row: any): Counselor {
   const legacyDates = decodeAccreditationDatesFromLegacyEmail(row.email);
   const accreditationDateGranted =
+    (typeof row.accreditation_date === 'string' && row.accreditation_date.trim()) ||
     (typeof row.accreditation_date_granted === 'string' && row.accreditation_date_granted.trim()) ||
     legacyDates.granted ||
     '';
   const accreditationValidUntil =
+    (typeof row.accreditation_expiry === 'string' && row.accreditation_expiry.trim()) ||
     (typeof row.accreditation_valid_until === 'string' && row.accreditation_valid_until.trim()) ||
     legacyDates.validUntil ||
     '';
@@ -459,11 +474,107 @@ function mapFormFromRow(row: any): FormTemplate | null {
   };
 }
 
+export interface PublicBootstrapState {
+  municipalities: Municipality[];
+  hasSuperAdmin: boolean;
+  staffScopeMarkers: User[];
+  sandboxConfig: SandboxConfig;
+  superAdminIconUrl?: string;
+  almanacSyncedAt?: string;
+}
+
+export async function fetchPublicBootstrapRemote(): Promise<{
+  success: boolean;
+  data?: PublicBootstrapState;
+  fallbackRequired?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetchPublicBootstrapApi();
+    if (res.success && res.data) {
+      if (res.data.almanac) {
+        hydrateAlmanacRepository(res.data.almanac);
+      }
+      return {
+        success: true,
+        data: {
+          municipalities: res.data.municipalities,
+          hasSuperAdmin: res.data.hasSuperAdmin,
+          staffScopeMarkers: res.data.staffScopeMarkers,
+          sandboxConfig: res.data.sandboxConfig,
+          superAdminIconUrl: res.data.superAdminIconUrl,
+          almanacSyncedAt: res.data.almanacSyncedAt,
+        },
+      };
+    }
+    return { success: false, error: res.error || 'Could not load public portal data.' };
+  } catch (err: any) {
+    if (err instanceof ApiNotConfiguredError) {
+      return { success: false, fallbackRequired: true };
+    }
+    return { success: false, error: err?.message || 'Failed to load public portal data.' };
+  }
+}
+
+export async function verifyCertificateRemote(
+  query: string,
+  hash?: string | null
+): Promise<{ result?: CertificateVerificationResult; fallbackRequired?: boolean; error?: string }> {
+  try {
+    const result = await verifyCertificatePublicApi(query, hash);
+    return { result };
+  } catch (err: any) {
+    if (err instanceof ApiNotConfiguredError) {
+      return { fallbackRequired: true };
+    }
+    return { error: err?.message || 'Certificate verification failed.' };
+  }
+}
+
 export async function fetchAllStateFromSupabase(): Promise<{
   success: boolean;
   data?: RemoteState;
+  currentUser?: User;
+  unauthorized?: boolean;
   error?: string;
 }> {
+  try {
+    const res = await fetchStaffStateApi();
+    if (res.success && res.data) {
+      if (res.data.almanac) {
+        hydrateAlmanacRepository(res.data.almanac);
+      }
+      return {
+        success: true,
+        currentUser: res.currentUser,
+        data: {
+          municipalities: res.data.municipalities,
+          users: res.data.users,
+          counselors: res.data.counselors,
+          couples: res.data.couples,
+          sessions: res.data.sessions,
+          forms: res.data.forms,
+          superAdminIconUrl: res.data.superAdminIconUrl,
+          almanacSyncedAt: res.data.almanacSyncedAt,
+          staffCredentialVault: res.data.staffCredentialVault,
+          encoderAssistantVaults: res.data.encoderAssistantVaults,
+          sandboxConfig: res.data.sandboxConfig,
+          delegationConfig: res.data.delegationConfig,
+          bannerNoticesConfig: res.data.bannerNoticesConfig,
+          calendarNotesConfig: res.data.calendarNotesConfig,
+        },
+      };
+    }
+    return { success: false, error: res.error || 'Failed to fetch staff workspace state.' };
+  } catch (err: any) {
+    if (err instanceof UnauthorizedApiError) {
+      return { success: false, unauthorized: true, error: err.message };
+    }
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { success: false, error: err?.message || 'Failed to reach server API.' };
+    }
+  }
+
   if (!isSupabaseConfigured()) {
     return { success: false, error: 'Supabase is not configured.' };
   }
@@ -610,6 +721,20 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
   error?: string;
 }> {
   try {
+    return await fetchPublicIntakeBundleApi(registrationNo);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return {
+        couple: null,
+        municipality: null,
+        form: null,
+        session: null,
+        error: err?.message || 'Failed to load intake form.',
+      };
+    }
+  }
+
+  try {
     const { data: coupleRow, error: cErr } = await supabase
       .from('couples')
       .select('*')
@@ -743,6 +868,18 @@ export async function findPossibleDuplicateCouplesRemote(params: {
   isSandbox?: boolean;
 }): Promise<DuplicateCoupleMatch[]> {
   try {
+    const res = await publicIntakePostApi<{ matches?: DuplicateCoupleMatch[] }>(
+      'findDuplicates',
+      params
+    );
+    return Array.isArray(res?.matches) ? res.matches : [];
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return [];
+    }
+  }
+
+  try {
     const { data, error } = await supabase
       .from('couples')
       .select('id, registration_no, groom, bride, target_wedding_date, status, questionnaire_responses, certificate')
@@ -805,6 +942,14 @@ export async function fetchMunicipalityPublic(municipalityId: string): Promise<{
   error?: string;
 }> {
   try {
+    return await fetchPublicMunicipalityApi(municipalityId);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { municipality: null, error: err?.message || 'Could not load municipality.' };
+    }
+  }
+
+  try {
     const { data, error } = await supabase
       .from('municipalities')
       .select('*')
@@ -822,6 +967,14 @@ export async function fetchPublicMunicipalities(): Promise<{
   municipalities: Municipality[];
   error?: string;
 }> {
+  try {
+    return await fetchPublicMunicipalitiesApi();
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { municipalities: [], error: err?.message || 'Could not load registered municipalities.' };
+    }
+  }
+
   try {
     const { data, error } = await supabase
       .from('municipalities')
@@ -852,6 +1005,17 @@ export async function registerWalkInCoupleRemote(params: {
   targetWeddingDate?: string;
   isSandbox?: boolean;
 }): Promise<{ couple?: CoupleRecord; error?: string }> {
+  try {
+    return await publicIntakePostApi<{ couple?: CoupleRecord; error?: string }>(
+      'registerWalkIn',
+      params
+    );
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Unable to register walk-in couple.' };
+    }
+  }
+
   const { municipality, error: muniErr } = await fetchMunicipalityPublic(params.municipalityId);
   if (muniErr || !municipality) {
     return { error: muniErr || 'Invalid municipality.' };
@@ -907,6 +1071,12 @@ export async function registerWalkInCoupleRemote(params: {
 }
 
 export async function upsertMunicipalityRemote(m: Municipality): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertMunicipality', m);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const printTemplatePayload = m.applicantGuide
     ? { ...m.certificateDesign, _applicantGuide: m.applicantGuide }
     : m.certificateDesign;
@@ -930,11 +1100,23 @@ export async function upsertMunicipalityRemote(m: Municipality): Promise<{ error
 }
 
 export async function deleteMunicipalityRemote(id: string): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('deleteMunicipality', { id });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Delete failed.' };
+  }
+
   const { error } = await supabase.from('municipalities').delete().eq('id', id);
   return error ? { error: error.message } : {};
 }
 
 export async function upsertUserRemote(u: User): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertUser', u);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const { error } = await supabase.from('users').upsert(
     {
       id: u.id,
@@ -955,52 +1137,75 @@ export async function upsertUserRemote(u: User): Promise<{ error?: string }> {
 }
 
 export async function deleteUserRemote(id: string): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('deleteUser', { id });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Delete failed.' };
+  }
+
   const { error } = await supabase.from('users').delete().eq('id', id);
   return error ? { error: error.message } : {};
 }
 
 export async function upsertCounselorRemote(c: Counselor): Promise<{ error?: string }> {
-  const encodedDates = encodeAccreditationDates(
-    c.accreditationDateGranted,
-    c.accreditationValidUntil
-  );
-  const basePayload = {
-    id: c.id,
-    municipality_id: c.municipalityId,
-    name: c.name,
-    title: c.title,
-    department: c.department,
-    accreditation_number: c.accreditationNumber,
-    accreditation_level: c.accreditationLevel,
-    contact: c.contact,
-    email: encodedDates,
-    status: c.status,
-  };
+  try {
+    return await staffMutateApi('upsertCounselor', c);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
 
-  // Try writing dedicated accreditation date columns if present; gracefully fall back to encoded metadata if schema lacks them
-  const withDedicatedCols = await supabase.from('counselors').upsert(
+  const cleanEmail =
+    typeof c.email === 'string' && !c.email.startsWith(ACCRED_META_PREFIX) ? c.email.trim() : '';
+
+  // Write to live accreditation_date / accreditation_expiry columns without overwriting counselor email
+  const withLiveCols = await supabase.from('counselors').upsert(
     {
-      ...basePayload,
-      accreditation_date_granted: c.accreditationDateGranted || null,
-      accreditation_valid_until: c.accreditationValidUntil || null,
+      id: c.id,
+      municipality_id: c.municipalityId,
+      name: c.name,
+      title: c.title,
+      department: c.department,
+      accreditation_number: c.accreditationNumber,
+      accreditation_level: c.accreditationLevel,
+      accreditation_date: c.accreditationDateGranted || null,
+      accreditation_expiry: c.accreditationValidUntil || null,
+      contact: c.contact,
+      email: cleanEmail,
+      status: c.status,
     },
     { onConflict: 'id' }
   );
 
-  if (!withDedicatedCols.error) {
+  if (!withLiveCols.error) {
     return {};
   }
 
-  const msg = withDedicatedCols.error.message || '';
+  const msg = withLiveCols.error.message || '';
   if (
-    msg.includes('accreditation_date_granted') ||
-    msg.includes('accreditation_valid_until') ||
-    withDedicatedCols.error.code === '42703' ||
-    withDedicatedCols.error.code === 'PGRST204'
+    msg.includes('accreditation_date') ||
+    msg.includes('accreditation_expiry') ||
+    withLiveCols.error.code === '42703' ||
+    withLiveCols.error.code === 'PGRST204'
   ) {
-    const fallback = await supabase
-      .from('counselors')
-      .upsert(basePayload, { onConflict: 'id' });
+    const encodedDates = encodeAccreditationDates(
+      c.accreditationDateGranted,
+      c.accreditationValidUntil
+    );
+    const fallback = await supabase.from('counselors').upsert(
+      {
+        id: c.id,
+        municipality_id: c.municipalityId,
+        name: c.name,
+        title: c.title,
+        department: c.department,
+        accreditation_number: c.accreditationNumber,
+        accreditation_level: c.accreditationLevel,
+        contact: c.contact,
+        email: cleanEmail || encodedDates,
+        status: c.status,
+      },
+      { onConflict: 'id' }
+    );
     return fallback.error ? { error: fallback.error.message } : {};
   }
 
@@ -1008,11 +1213,23 @@ export async function upsertCounselorRemote(c: Counselor): Promise<{ error?: str
 }
 
 export async function deleteCounselorRemote(id: string): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('deleteCounselor', { id });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Delete failed.' };
+  }
+
   const { error } = await supabase.from('counselors').delete().eq('id', id);
   return error ? { error: error.message } : {};
 }
 
 export async function upsertCoupleRemote(cp: CoupleRecord): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertCouple', cp);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const primaryCert = cp.orientationCertificate || cp.counselingCertificate || cp.certificate;
   const certificatePayload =
     primaryCert || cp.orientationCertificate || cp.counselingCertificate
@@ -1068,6 +1285,17 @@ export async function submitPartnerAnswersRemote(params: {
   ) => { unresolvedCount: number };
 }): Promise<{ couple?: CoupleRecord; error?: string }> {
   const { coupleId, party, partnerName, partnerAge, answers, fields, evaluateConflicts } = params;
+
+  try {
+    return await publicIntakePostApi<{ couple?: CoupleRecord; error?: string }>(
+      'submitPartnerAnswers',
+      { coupleId, party, partnerName, partnerAge, answers, fields }
+    );
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Submission failed.' };
+    }
+  }
 
   const { data: latestRow, error: fetchErr } = await supabase
     .from('couples')
@@ -1151,6 +1379,18 @@ export async function verifyPart2PinRemote(params: {
   const cleanPin = pin.trim();
   if (!cleanPin) return { valid: false, error: 'Enter your 4-digit office PIN.' };
 
+  try {
+    return await publicIntakePostApi<{ valid: boolean; error?: string }>('verifyPart2Pin', {
+      coupleId,
+      party,
+      pin: cleanPin,
+    });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { valid: false, error: err?.message || 'PIN verification failed.' };
+    }
+  }
+
   const { data: row, error } = await supabase
     .from('couples')
     .select('*')
@@ -1196,6 +1436,25 @@ export async function submitPart2AnswersRemote(params: {
   bypassPinForStaff?: boolean;
 }): Promise<{ couple?: CoupleRecord; error?: string }> {
   const { coupleId, party, pin, answers, via, bypassPinForStaff } = params;
+
+  try {
+    if (bypassPinForStaff) {
+      return await staffMutateApi<{ couple?: CoupleRecord; error?: string }>('submitPart2Staff', {
+        coupleId,
+        party,
+        answers,
+        via,
+      });
+    }
+    return await publicIntakePostApi<{ couple?: CoupleRecord; error?: string }>(
+      'submitPart2Answers',
+      { coupleId, party, pin, answers, via }
+    );
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Part 2 submission failed.' };
+    }
+  }
 
   const { data: latestRow, error: fetchErr } = await supabase
     .from('couples')
@@ -1265,11 +1524,23 @@ export async function submitPart2AnswersRemote(params: {
 }
 
 export async function deleteCoupleRemote(id: string): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('deleteCouple', { id });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Delete failed.' };
+  }
+
   const { error } = await supabase.from('couples').delete().eq('id', id);
   return error ? { error: error.message } : {};
 }
 
 export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertSession', s);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const normalizedCode =
     s.isSandbox && !s.sessionCode.trim().toUpperCase().startsWith('SBX-')
       ? `SBX-${s.sessionCode.trim()}`
@@ -1350,6 +1621,12 @@ export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: str
 }
 
 export async function deleteSessionRemote(id: string): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('deleteSession', { id });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Delete failed.' };
+  }
+
   const { error } = await supabase.from('sessions').delete().eq('id', id);
   return error ? { error: error.message } : {};
 }
@@ -1454,6 +1731,17 @@ export function isMunicipalityInSandboxConfig(
 }
 
 export async function fetchSandboxConfigPublic(): Promise<SandboxConfig> {
+  try {
+    const boot = await fetchPublicBootstrapApi();
+    if (boot.success && boot.data?.sandboxConfig) {
+      return boot.data.sandboxConfig;
+    }
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return normalizeSandboxConfig(null);
+    }
+  }
+
   if (!isSupabaseConfigured()) {
     return normalizeSandboxConfig(null);
   }
@@ -1475,6 +1763,12 @@ export async function fetchSandboxConfigPublic(): Promise<SandboxConfig> {
 export async function upsertSandboxConfigRemote(
   config: SandboxConfig
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertSandboxConfig', config);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = config.updatedAt || new Date().toISOString();
   const payload = {
     isSandboxConfig: true,
@@ -1571,6 +1865,12 @@ export function normalizeDelegationConfig(
 export async function upsertDelegationConfigRemote(
   config: StaffDelegationConfig
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertDelegationConfig', config);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = config.updatedAt || new Date().toISOString();
   const payload = {
     isStaffDelegationConfig: true,
@@ -1720,6 +2020,12 @@ export function normalizeBannerNoticesConfig(
 export async function upsertBannerNoticesConfigRemote(
   config: BannerNoticesConfig
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertBannerNoticesConfig', config);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = config.updatedAt || new Date().toISOString();
   const payload = {
     isBannerNoticesConfig: true,
@@ -1874,6 +2180,12 @@ export function normalizeCalendarNotesConfig(
 export async function upsertCalendarNotesConfigRemote(
   config: CalendarNotesConfig
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertCalendarNotesConfig', config);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = config.updatedAt || new Date().toISOString();
   const payload = {
     isCalendarNotesConfig: true,
@@ -1900,6 +2212,14 @@ export async function purgeSandboxRecordsRemote(params: {
   coupleIds: string[];
   sessionIds: string[];
 }): Promise<{ deletedCouples: number; deletedSessions: number; error?: string }> {
+  try {
+    return await staffMutateApi('purgeSandboxRecords', params);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { deletedCouples: 0, deletedSessions: 0, error: err?.message || 'Purge failed.' };
+    }
+  }
+
   const BATCH_SIZE = 50;
   let deletedCouples = 0;
   let deletedSessions = 0;
@@ -1936,6 +2256,12 @@ export async function purgeSandboxRecordsRemote(params: {
 }
 
 export async function upsertFormTemplateRemote(form: FormTemplate): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertFormTemplate', form);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {
       id: form.id,
@@ -1950,6 +2276,12 @@ export async function upsertFormTemplateRemote(form: FormTemplate): Promise<{ er
 export async function upsertAppBrandingRemote(params: {
   superAdminIconUrl?: string;
 }): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertAppBranding', params);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {
       id: 'app_branding',
@@ -1967,6 +2299,19 @@ export async function upsertAppBrandingRemote(params: {
 export async function upsertAlmanacRepositoryRemote(
   repo: AlmanacRepositoryPayload
 ): Promise<{ updatedAt?: string; error?: string }> {
+  try {
+    const res = await staffMutateApi<{ updatedAt?: string; error?: string }>(
+      'upsertAlmanacRepository',
+      repo
+    );
+    if (!res.error && res.updatedAt) {
+      hydrateAlmanacRepository({ ...repo, updatedAt: res.updatedAt });
+    }
+    return res;
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = new Date().toISOString();
   const payload = {
     isAlmanacRepository: true,
@@ -1989,6 +2334,15 @@ export async function upsertAlmanacRepositoryRemote(
 }
 
 export async function fetchLatestStaffCredentialVaultRemote(): Promise<StaffCredentialVaultPayload | null> {
+  try {
+    const res = await staffMutateApi<{ vault?: StaffCredentialVaultPayload | null }>(
+      'fetchStaffCredentialVault'
+    );
+    return res?.vault && isValidStaffCredentialVault(res.vault) ? res.vault : null;
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return null;
+  }
+
   if (!isSupabaseConfigured()) return null;
   const { data, error } = await supabase
     .from('questionnaire_configs')
@@ -2003,6 +2357,12 @@ export async function fetchLatestStaffCredentialVaultRemote(): Promise<StaffCred
 export async function upsertStaffCredentialVaultRemote(
   vault: StaffCredentialVaultPayload
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertStaffCredentialVault', vault);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = new Date().toISOString();
   const payload: StaffCredentialVaultPayload = {
     ...vault,
@@ -2024,6 +2384,15 @@ export async function upsertStaffCredentialVaultRemote(
 export async function fetchLatestEncoderAssistantVaultsRemote(): Promise<
   Record<string, EncoderAssistantVault>
 > {
+  try {
+    const res = await staffMutateApi<{ vaults?: Record<string, EncoderAssistantVault> }>(
+      'fetchEncoderAssistantVaults'
+    );
+    return res?.vaults && typeof res.vaults === 'object' ? res.vaults : {};
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return {};
+  }
+
   if (!isSupabaseConfigured()) return {};
   const [encRes, masterVault] = await Promise.all([
     supabase
@@ -2056,6 +2425,12 @@ export async function fetchLatestEncoderAssistantVaultsRemote(): Promise<
 export async function upsertEncoderAssistantVaultsRemote(
   vaults: Record<string, EncoderAssistantVault>
 ): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertEncoderAssistantVaults', vaults);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
   const updatedAt = new Date().toISOString();
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {

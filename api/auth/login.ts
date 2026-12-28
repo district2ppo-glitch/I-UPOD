@@ -1,0 +1,311 @@
+import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin';
+import {
+  buildSessionCookieHeader,
+  createNewSessionPayload,
+  hashPasswordServer,
+  verifyPasswordServer,
+  verifySessionFromRequest,
+} from '../_lib/session';
+import {
+  mapMunicipalityFromRow,
+  mapUserFromRow,
+  sanitizeUserForClient,
+} from '../_lib/mappers';
+import { emitMetric } from '../_lib/metrics';
+import {
+  userCanSignInAtDistrict,
+  userCanSignInAtMunicipality,
+  userCanSignInAtProvince,
+  userDirectlyAssignedToMunicipality,
+} from '../../src/utils/staffScopeUtils';
+import type { User } from '../../src/types';
+
+export async function POST(request: Request): Promise<Response> {
+  const startedAt = performance.now();
+  const admin = getSupabaseAdmin();
+  if (!admin) return apiNotConfiguredResponse();
+
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ success: false, error: 'Invalid JSON body.' }, { status: 400 });
+  }
+
+  const mode = String(body?.mode || '');
+
+  try {
+    // 1) Verify current authenticated user's password (used to unlock client-side RSA vault without exposing passwordHash)
+    if (mode === 'verify_password') {
+      const sess = verifySessionFromRequest(request);
+      if (!sess.valid || !sess.payload) {
+        return Response.json(
+          { success: false, error: 'Session expired. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+      const password = String(body?.password || '');
+      if (!password.trim()) {
+        return Response.json({ success: false, error: 'Password is required.' }, { status: 400 });
+      }
+      const { data: userRow, error } = await admin
+        .from('users')
+        .select('*')
+        .eq('id', sess.payload.uid)
+        .maybeSingle();
+      if (error || !userRow) {
+        return Response.json({ success: false, error: 'Account not found.' }, { status: 404 });
+      }
+      const user = mapUserFromRow(userRow);
+      const valid = verifyPasswordServer(password, user.passwordHash);
+      emitMetric('iupod.auth.verify_password', 1, { outcome: valid ? 'valid' : 'invalid' });
+      return Response.json({ success: valid, error: valid ? undefined : 'Incorrect password.' });
+    }
+
+    // 2) First-run Super Admin registration (only permitted when zero super_admin rows exist)
+    if (mode === 'register_super_admin') {
+      const name = String(body?.name || '').trim();
+      const email = String(body?.email || '').trim().toLowerCase();
+      const designation =
+        String(body?.designation || '').trim() || 'Super Admin · Provincial PMOC Coordinator';
+      const password = String(body?.password || '');
+
+      if (!name || !email || password.trim().length < 6) {
+        return Response.json(
+          {
+            success: false,
+            error: 'Provide full name, valid email, and a password of at least 6 characters.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const { count, error: countErr } = await admin
+        .from('users')
+        .select('id', { count: 'exact', head: true })
+        .eq('role', 'super_admin');
+      if (countErr) throw new Error(countErr.message);
+      if ((count ?? 0) > 0) {
+        return Response.json(
+          { success: false, error: 'A Super Admin account already exists.' },
+          { status: 409 }
+        );
+      }
+
+      const now = new Date().toISOString();
+      const passwordHash = hashPasswordServer(password);
+      const adminUser: User = {
+        id: `user_sa_${Date.now()}`,
+        name,
+        email,
+        username: email,
+        role: 'super_admin',
+        municipalityId: 'all',
+        designation,
+        contactNumber: '',
+        passwordHash,
+        status: 'Active',
+        createdAt: now,
+      };
+
+      const { error: insertErr } = await admin.from('users').upsert(
+        {
+          id: adminUser.id,
+          name: adminUser.name,
+          email: adminUser.email,
+          username: adminUser.username,
+          role: adminUser.role,
+          municipality_id: adminUser.municipalityId,
+          designation: adminUser.designation,
+          contact_number: null,
+          password: adminUser.passwordHash,
+          status: adminUser.status,
+          updated_at: now,
+        },
+        { onConflict: 'id' }
+      );
+      if (insertErr) throw new Error(insertErr.message);
+
+      const sessionPayload = createNewSessionPayload(adminUser);
+      emitMetric('iupod.auth.login', 1, { mode, outcome: 'success' });
+      return Response.json(
+        { success: true, user: sanitizeUserForClient(adminUser) },
+        {
+          headers: {
+            'Set-Cookie': buildSessionCookieHeader(request, sessionPayload),
+            'Cache-Control': 'no-store',
+          },
+        }
+      );
+    }
+
+    // 3) Identifier (email/username) + password login
+    if (mode === 'identifier') {
+      const cleanId = String(body?.identifier || '').trim().toLowerCase();
+      const password = String(body?.password || '');
+      if (!cleanId || !password.trim()) {
+        return Response.json(
+          { success: false, error: 'Please enter your email/username and password.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: userRows, error } = await admin.from('users').select('*');
+      if (error) throw new Error(error.message);
+
+      const users = (userRows || []).map(mapUserFromRow);
+      const target = users.find(
+        (u) => u.email.toLowerCase() === cleanId || u.username.toLowerCase() === cleanId
+      );
+      if (!target) {
+        emitMetric('iupod.auth.login', 1, { mode, outcome: 'not_found' });
+        return Response.json(
+          { success: false, error: 'No account found with that email or username.' },
+          { status: 401 }
+        );
+      }
+      if (target.status === 'Suspended') {
+        emitMetric('iupod.auth.login', 1, { mode, outcome: 'suspended' });
+        return Response.json(
+          { success: false, error: 'This account is currently set to Inactive.' },
+          { status: 403 }
+        );
+      }
+      if (!verifyPasswordServer(password, target.passwordHash)) {
+        emitMetric('iupod.auth.login', 1, { mode, outcome: 'invalid_password' });
+        return Response.json({ success: false, error: 'Incorrect password.' }, { status: 401 });
+      }
+
+      const sessionPayload = createNewSessionPayload(target);
+      emitMetric('iupod.auth.login', 1, { mode, role: target.role, outcome: 'success' });
+      return Response.json(
+        { success: true, user: sanitizeUserForClient(target) },
+        {
+          headers: {
+            'Set-Cookie': buildSessionCookieHeader(request, sessionPayload),
+            'Cache-Control': 'no-store',
+          },
+        }
+      );
+    }
+
+    // 4) Scope-driven map login (super_admin | province | district | municipality | any_staff)
+    if (mode === 'scope') {
+      const scopeType = body?.scopeType as
+        | 'super_admin'
+        | 'province'
+        | 'district'
+        | 'municipality'
+        | 'any_staff';
+      const scopeId = String(body?.scopeId || '');
+      const password = String(body?.password || '');
+
+      if (!password.trim()) {
+        return Response.json({ success: false, error: 'Please enter a password.' }, { status: 400 });
+      }
+
+      const [usersRes, munisRes] = await Promise.all([
+        admin.from('users').select('*'),
+        scopeType === 'municipality'
+          ? admin.from('municipalities').select('*').eq('id', scopeId).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (usersRes.error) throw new Error(usersRes.error.message);
+
+      const allUsers = (usersRes.data || []).map(mapUserFromRow);
+      const targetMuni = munisRes.data ? mapMunicipalityFromRow(munisRes.data) : scopeId;
+
+      const candidates = allUsers
+        .filter((u) => {
+          if (scopeType === 'super_admin') return u.role === 'super_admin';
+          if (scopeType === 'province') return userCanSignInAtProvince(u);
+          if (scopeType === 'district') return userCanSignInAtDistrict(u, scopeId);
+          if (scopeType === 'any_staff') return u.role !== 'super_admin';
+          if (scopeType === 'municipality') return userCanSignInAtMunicipality(u, targetMuni);
+          return false;
+        })
+        .sort((a, b) => {
+          if (scopeType === 'municipality') {
+            const aDirect = userDirectlyAssignedToMunicipality(a, scopeId) ? 0 : 1;
+            const bDirect = userDirectlyAssignedToMunicipality(b, scopeId) ? 0 : 1;
+            return aDirect - bDirect;
+          }
+          return 0;
+        });
+
+      if (candidates.length === 0) {
+        emitMetric('iupod.auth.login', 1, { mode, scope: scopeType, outcome: 'no_candidates' });
+        return Response.json(
+          {
+            success: false,
+            error:
+              scopeType === 'super_admin'
+                ? 'No Super Admin account has been registered yet.'
+                : scopeType === 'province'
+                ? 'No Province-Wide Manager account has been assigned yet.'
+                : scopeType === 'district'
+                ? `No staff account has been assigned to ${scopeId} yet.`
+                : scopeType === 'any_staff'
+                ? 'No staff accounts have been assigned yet.'
+                : 'No staff account has been assigned to this municipality yet.',
+          },
+          { status: 401 }
+        );
+      }
+
+      for (const candidate of candidates) {
+        if (candidate.status !== 'Active') continue;
+        if (verifyPasswordServer(password, candidate.passwordHash)) {
+          const sessionPayload = createNewSessionPayload(candidate);
+          emitMetric('iupod.auth.login', 1, {
+            mode,
+            role: candidate.role,
+            outcome: 'success',
+          });
+          return Response.json(
+            { success: true, user: sanitizeUserForClient(candidate) },
+            {
+              headers: {
+                'Set-Cookie': buildSessionCookieHeader(request, sessionPayload),
+                'Cache-Control': 'no-store',
+              },
+            }
+          );
+        }
+      }
+
+      for (const candidate of candidates) {
+        if (candidate.status === 'Suspended' && verifyPasswordServer(password, candidate.passwordHash)) {
+          emitMetric('iupod.auth.login', 1, { mode, outcome: 'suspended' });
+          return Response.json(
+            { success: false, error: 'This account is currently set to Inactive.' },
+            { status: 403 }
+          );
+        }
+      }
+
+      emitMetric('iupod.auth.login', 1, { mode, scope: scopeType, outcome: 'invalid_password' });
+      return Response.json(
+        {
+          success: false,
+          error:
+            scopeType === 'super_admin'
+              ? 'Incorrect Super Admin password.'
+              : 'Incorrect password for this scope.',
+        },
+        { status: 401 }
+      );
+    }
+
+    return Response.json({ success: false, error: 'Unsupported auth mode.' }, { status: 400 });
+  } catch (err: any) {
+    console.error(`[api/auth/login ${mode}] error:`, err);
+    emitMetric('iupod.auth.login', 1, { mode: mode || 'unknown', outcome: 'error' });
+    return Response.json(
+      { success: false, error: err?.message || 'Authentication failed.' },
+      { status: 500 }
+    );
+  } finally {
+    emitMetric('iupod.auth.login.duration_ms', performance.now() - startedAt);
+  }
+}
