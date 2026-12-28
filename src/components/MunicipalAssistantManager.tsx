@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
+import { userDirectlyAssignedToMunicipality } from '../utils/staffScopeUtils';
 import {
   KeyRound,
   UserPlus,
@@ -9,14 +10,22 @@ import {
   EyeOff,
   ShieldCheck,
   Power,
+  Copy,
+  Check,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 
 export const MunicipalAssistantManager: React.FC = () => {
   const {
     currentUser,
     isMunicipalEncoder,
+    activeMunicipalityId,
     activeMunicipality,
     users,
+    assistantPasswords,
+    isAssistantVaultUnlocked,
+    unlockAssistantVault,
     createEncoderAccount,
     updateEncoderStatus,
     resetEncoderPassword,
@@ -26,6 +35,14 @@ export const MunicipalAssistantManager: React.FC = () => {
   const [newPass, setNewPass] = useState('');
   const [showNewPass, setShowNewPass] = useState(false);
   const [savingPass, setSavingPass] = useState(false);
+
+  // Password viewer & vault unlock state (visible by default for Encoder convenience, with Hide/Show toggle)
+  const [showPasswords, setShowPasswords] = useState(true);
+  const [rowVisibility, setRowVisibility] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [unlockPass, setUnlockPass] = useState('');
+  const [showUnlockPass, setShowUnlockPass] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
 
   // Quick-add Assistant Encoder sub-account state (name + password only)
   const [showAddForm, setShowAddForm] = useState(false);
@@ -37,13 +54,13 @@ export const MunicipalAssistantManager: React.FC = () => {
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const assistants = useMemo(() => {
-    if (!currentUser) return [];
+    if (!currentUser || !activeMunicipalityId || activeMunicipalityId === 'unassigned') return [];
     return users.filter(
       (u) =>
         u.role === 'municipal_assistant' &&
-        u.municipalityId === currentUser.municipalityId
+        userDirectlyAssignedToMunicipality(u, activeMunicipalityId)
     );
-  }, [users, currentUser]);
+  }, [users, currentUser, activeMunicipalityId]);
 
   if (!isMunicipalEncoder || !currentUser) {
     return (
@@ -56,6 +73,41 @@ export const MunicipalAssistantManager: React.FC = () => {
   const muniName = activeMunicipality
     ? `Municipality of ${activeMunicipality.name}`
     : 'your municipality';
+
+  const handleUnlockVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    setUnlocking(true);
+    const res = await unlockAssistantVault(unlockPass);
+    setUnlocking(false);
+    if (res.success) {
+      setUnlockPass('');
+      setNotice({
+        type: 'ok',
+        text: 'Assistant password vault unlocked for this session. Toggle "Show Passwords" to inspect or copy credentials.',
+      });
+    } else {
+      setNotice({
+        type: 'err',
+        text: res.error || 'Incorrect Municipal Encoder password.',
+      });
+    }
+  };
+
+  const handleCopyPassword = async (assistantId: string, secret: string) => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopiedId(assistantId);
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === assistantId ? null : curr));
+      }, 1800);
+    } catch {
+      setNotice({
+        type: 'err',
+        text: 'Clipboard access was blocked by the browser. Click "Show Passwords" to read it directly.',
+      });
+    }
+  };
 
   const handleSavePassword = async (assistantId: string, assistantName: string) => {
     setNotice(null);
@@ -101,7 +153,7 @@ export const MunicipalAssistantManager: React.FC = () => {
       name: astName,
       password: astPassword,
       role: 'municipal_assistant',
-      municipalityId: currentUser.municipalityId,
+      municipalityId: activeMunicipalityId,
       designation: `Assistant Encoder (Sub of ${currentUser.name})`,
     });
     setAdding(false);
@@ -129,7 +181,7 @@ export const MunicipalAssistantManager: React.FC = () => {
             Assistant Encoders · Sub-Accounts ({muniName})
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Assistant Encoders operate as sub-accounts under <strong>{currentUser.name}</strong>. Add assistants, edit their passwords, or switch them to <strong>Inactive</strong> mode anytime. Only the Provincial Super Admin has authority to permanently delete accounts.
+            Assistant Encoders operate as sub-accounts under <strong>{currentUser.name}</strong>. Add assistants, view or update their passwords, or switch them to <strong>Inactive</strong> mode anytime. Only the Provincial Super Admin has authority to permanently delete accounts.
           </p>
         </div>
 
@@ -229,16 +281,87 @@ export const MunicipalAssistantManager: React.FC = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
                 Sub-Account Assistant Encoders ({assistants.length})
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Put an assistant into Inactive mode to temporarily pause their access.
+                View encrypted assistant passwords, update credentials, or pause access anytime.
               </p>
             </div>
+
+            {assistants.length > 0 && isAssistantVaultUnlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showPasswords;
+                  setShowPasswords(next);
+                  setRowVisibility({});
+                }}
+                className="px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {showPasswords ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Hide Passwords</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Show Passwords</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
+
+          {/* Inline Encoder Password Vault Unlock Banner (for restored sessions) */}
+          {assistants.length > 0 && !isAssistantVaultUnlocked && (
+            <form
+              onSubmit={handleUnlockVault}
+              className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                <p className="text-slate-600">
+                  Confirm your <strong>Municipal Encoder</strong> password to unlock encrypted assistant passwords for this browser session.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="relative">
+                  <input
+                    type={showUnlockPass ? 'text' : 'password'}
+                    required
+                    value={unlockPass}
+                    onChange={(e) => setUnlockPass(e.target.value)}
+                    placeholder="Encoder password"
+                    className="w-44 pl-2.5 pr-8 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowUnlockPass((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showUnlockPass ? 'Hide encoder password' : 'Show encoder password'}
+                  >
+                    {showUnlockPass ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  disabled={unlocking || !unlockPass.trim()}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>{unlocking ? 'Unlocking...' : 'Unlock'}</span>
+                </button>
+              </div>
+            </form>
+          )}
 
           {assistants.length === 0 ? (
             <div className="py-12 px-6 text-center space-y-2">
@@ -255,6 +378,7 @@ export const MunicipalAssistantManager: React.FC = () => {
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                     <th className="py-3 px-4">Assistant Encoder</th>
+                    <th className="py-3 px-4">Password</th>
                     <th className="py-3 px-4">Access Mode</th>
                     <th className="py-3 px-4 text-right">Controls</th>
                   </tr>
@@ -262,6 +386,8 @@ export const MunicipalAssistantManager: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {assistants.map((ast) => {
                     const isActive = ast.status === 'Active';
+                    const revealedPassword = assistantPasswords[ast.id];
+                    const isRowPasswordVisible = rowVisibility[ast.id] ?? showPasswords;
                     return (
                       <tr key={ast.id}>
                         <td className="py-3.5 px-4">
@@ -273,12 +399,72 @@ export const MunicipalAssistantManager: React.FC = () => {
                           </p>
                         </td>
                         <td className="py-3.5 px-4">
+                          {revealedPassword ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-900 select-all">
+                                {isRowPasswordVisible ? revealedPassword : '••••••••'}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRowVisibility((prev) => ({
+                                    ...prev,
+                                    [ast.id]: !isRowPasswordVisible,
+                                  }))
+                                }
+                                className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100 cursor-pointer"
+                                title={isRowPasswordVisible ? 'Mask password' : 'Reveal password'}
+                                aria-label={
+                                  isRowPasswordVisible
+                                    ? `Hide password for ${ast.name}`
+                                    : `Show password for ${ast.name}`
+                                }
+                              >
+                                {isRowPasswordVisible ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPassword(ast.id, revealedPassword)}
+                                className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100 cursor-pointer"
+                                title="Copy assistant password"
+                                aria-label={`Copy password for ${ast.name}`}
+                              >
+                                {copiedId === ast.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : !isAssistantVaultUnlocked ? (
+                            <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3 text-slate-400" />
+                              <span>Unlock above to view</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(ast.id);
+                                setNewPass('');
+                                setNotice(null);
+                              }}
+                              className="text-[11px] font-semibold text-sky-700 hover:text-sky-900 underline underline-offset-2 cursor-pointer"
+                              title="Set or re-save password to display it in your Encoder vault"
+                            >
+                              Set password to reveal
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2">
                             <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${
-                                isActive
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                  : 'bg-rose-50 border-rose-200 text-rose-700'
+                              className={`text-[11px] font-bold ${
+                                isActive ? 'text-emerald-700' : 'text-rose-700'
                               }`}
                             >
                               {isActive ? 'Active' : 'Inactive'}
@@ -344,7 +530,7 @@ export const MunicipalAssistantManager: React.FC = () => {
                                 setNewPass('');
                                 setNotice(null);
                               }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold rounded-lg cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                             >
                               <KeyRound className="w-3.5 h-3.5" />
                               <span>Edit Password</span>
@@ -376,18 +562,18 @@ export const MunicipalAssistantManager: React.FC = () => {
                 <li>View municipal couple cases &amp; Part 1 summary</li>
                 <li>Create walk-in couples &amp; copy QR links</li>
                 <li>Unlock Part 2 PINs &amp; launch Office Kiosk</li>
-                <li>Enroll couples into existing schedules</li>
-                <li>Print certificates already issued by Encoder</li>
+                <li>Assign couples &amp; confirm attendance in PMOC Hub</li>
+                <li>Print already-issued certificates &amp; view Certificates Released</li>
               </ul>
             </div>
             <div className="pt-2 border-t border-slate-100">
               <p className="font-bold text-slate-900">Restricted to Municipal Encoder &amp; Super Admin:</p>
               <ul className="list-disc list-inside text-slate-600 space-y-0.5 mt-1">
+                <li>Certificate Editor &amp; Studio (hidden from Assistants)</li>
+                <li>Counselor Editor &amp; Directory (hidden from Assistants)</li>
+                <li>Assistant Encoders tab &amp; password vault</li>
                 <li>Read confidential Part 2 Counselor Reports</li>
-                <li>Resolve Part 1 partner discrepancies</li>
-                <li>Manage schedules, counselors &amp; certificates</li>
-                <li>Add Assistant Encoders or set them Inactive</li>
-                <li>Only Super Admin can permanently delete accounts</li>
+                <li>Resolve Part 1 discrepancies &amp; manage schedules</li>
               </ul>
             </div>
           </div>
@@ -396,3 +582,4 @@ export const MunicipalAssistantManager: React.FC = () => {
     </div>
   );
 };
+

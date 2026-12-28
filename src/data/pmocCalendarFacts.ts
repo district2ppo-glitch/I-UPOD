@@ -1,5 +1,5 @@
 import { normalizeIloiloLguName } from '../components/IloiloDistrictMap';
-import { AlmanacCategory, DAILY_ALMANAC_H1 } from './dailyAlmanacH1';
+import { AlmanacCategory, DAILY_ALMANAC_H1, DailyAlmanacEntry } from './dailyAlmanacH1';
 import { DAILY_ALMANAC_H2 } from './dailyAlmanacH2';
 import {
   ILOILO_MUNICIPAL_FACTS,
@@ -18,6 +18,13 @@ export interface CalendarLoveFact {
   municipalKind?: MunicipalAlmanacFact['kind'];
 }
 
+export interface AlmanacRepositoryPayload {
+  version: number;
+  updatedAt: string;
+  dailyFacts: DailyAlmanacEntry[];
+  municipalFacts: MunicipalAlmanacFact[];
+}
+
 export const CALENDAR_DATA_SOURCES = [
   'Official Gazette of the Philippines (E.O. 209, RA 10354, RA 11596, Proc. No. 60, RA 8469)',
   'National Historical Commission of the Philippines (NHCP)',
@@ -27,69 +34,136 @@ export const CALENDAR_DATA_SOURCES = [
   'Province of Iloilo & Municipal LGU Official Heritage/Fiesta Calendars (43 LGUs)',
 ] as const;
 
-const ALL_DAILY_GENERAL_FACTS: CalendarLoveFact[] = [
-  ...DAILY_ALMANAC_H1,
-  ...DAILY_ALMANAC_H2,
-].map((entry, idx) => ({
-  id: `day-${entry.mmdd}-${idx}`,
-  mmdd: entry.mmdd,
-  category: entry.category,
-  title: entry.title,
-  fact: entry.fact,
-  source: entry.source,
-  isMunicipalPriority: false,
-}));
+const ALMANAC_CATEGORIES: AlmanacCategory[] = [
+  'Philippine Law',
+  'Filipino Love Story',
+  'Philippine Heritage',
+  'Marriage Statistics',
+  'PMOC Counseling',
+];
 
-const DAILY_GENERAL_BY_MMDD = (() => {
-  const map = new Map<string, CalendarLoveFact[]>();
-  for (const item of ALL_DAILY_GENERAL_FACTS) {
-    const list = map.get(item.mmdd) || [];
+const DAILY_FACTS_TARGET_COUNT = 4;
+
+// Live mutable almanac store hydrated from Supabase (pre-populated with built-in verified dataset)
+let liveDailyEntries: DailyAlmanacEntry[] = [...DAILY_ALMANAC_H1, ...DAILY_ALMANAC_H2];
+let liveMunicipalFacts: MunicipalAlmanacFact[] = [...ILOILO_MUNICIPAL_FACTS];
+let liveUpdatedAt: string = new Date().toISOString();
+
+let dailyGeneralByMmdd = new Map<string, CalendarLoveFact[]>();
+let generalFactsByCategory = new Map<AlmanacCategory, CalendarLoveFact[]>();
+let municipalByMmddAndKey = new Map<string, CalendarLoveFact[]>();
+let municipalByMmdd = new Map<string, CalendarLoveFact[]>();
+
+function rebuildIndexes() {
+  const allGeneral: CalendarLoveFact[] = liveDailyEntries.map((entry, idx) => ({
+    id: `day-${entry.mmdd}-${idx}`,
+    mmdd: entry.mmdd,
+    category: entry.category,
+    title: entry.title,
+    fact: entry.fact,
+    source: entry.source,
+    isMunicipalPriority: false,
+  }));
+
+  const byMmdd = new Map<string, CalendarLoveFact[]>();
+  const byCat = new Map<AlmanacCategory, CalendarLoveFact[]>();
+  for (const cat of ALMANAC_CATEGORIES) {
+    byCat.set(cat, []);
+  }
+
+  for (const item of allGeneral) {
+    const list = byMmdd.get(item.mmdd) || [];
     list.push(item);
-    map.set(item.mmdd, list);
-  }
-  return map;
-})();
+    byMmdd.set(item.mmdd, list);
 
-const MUNICIPAL_BY_MMDD_AND_KEY = (() => {
-  const map = new Map<string, CalendarLoveFact[]>();
-  for (const m of ILOILO_MUNICIPAL_FACTS) {
+    if (item.category !== 'Municipal Celebration') {
+      const catList = byCat.get(item.category);
+      if (catList) catList.push(item);
+    }
+  }
+
+  const muniByComposite = new Map<string, CalendarLoveFact[]>();
+  const muniByDate = new Map<string, CalendarLoveFact[]>();
+
+  for (const m of liveMunicipalFacts) {
+    const mapped: CalendarLoveFact = {
+      id: m.id,
+      mmdd: m.mmdd,
+      category: 'Municipal Celebration',
+      title: m.title,
+      fact: m.fact,
+      source: m.source,
+      isMunicipalPriority: true,
+      municipalityName: m.municipalityName,
+      municipalKind: m.kind,
+    };
+
     const composite = `${m.mmdd}|${m.municipalityKey}`;
-    const list = map.get(composite) || [];
-    list.push({
-      id: m.id,
-      mmdd: m.mmdd,
-      category: 'Municipal Celebration',
-      title: m.title,
-      fact: m.fact,
-      source: m.source,
-      isMunicipalPriority: true,
-      municipalityName: m.municipalityName,
-      municipalKind: m.kind,
-    });
-    map.set(composite, list);
-  }
-  return map;
-})();
+    const cList = muniByComposite.get(composite) || [];
+    cList.push(mapped);
+    muniByComposite.set(composite, cList);
 
-const MUNICIPAL_BY_MMDD = (() => {
-  const map = new Map<string, CalendarLoveFact[]>();
-  for (const m of ILOILO_MUNICIPAL_FACTS) {
-    const list = map.get(m.mmdd) || [];
-    list.push({
-      id: m.id,
-      mmdd: m.mmdd,
-      category: 'Municipal Celebration',
-      title: m.title,
-      fact: m.fact,
-      source: m.source,
-      isMunicipalPriority: true,
-      municipalityName: m.municipalityName,
-      municipalKind: m.kind,
-    });
-    map.set(m.mmdd, list);
+    const dList = muniByDate.get(m.mmdd) || [];
+    dList.push(mapped);
+    muniByDate.set(m.mmdd, dList);
   }
-  return map;
-})();
+
+  dailyGeneralByMmdd = byMmdd;
+  generalFactsByCategory = byCat;
+  municipalByMmddAndKey = muniByComposite;
+  municipalByMmdd = muniByDate;
+}
+
+// Build initial indexes from bundled verified dataset immediately on module load
+rebuildIndexes();
+
+export function getDefaultAlmanacRepository(): AlmanacRepositoryPayload {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    dailyFacts: [...DAILY_ALMANAC_H1, ...DAILY_ALMANAC_H2],
+    municipalFacts: [...ILOILO_MUNICIPAL_FACTS],
+  };
+}
+
+export function getCurrentAlmanacRepository(): AlmanacRepositoryPayload {
+  return {
+    version: 1,
+    updatedAt: liveUpdatedAt,
+    dailyFacts: [...liveDailyEntries],
+    municipalFacts: [...liveMunicipalFacts],
+  };
+}
+
+export function hydrateAlmanacRepository(payload: Partial<AlmanacRepositoryPayload> | null | undefined) {
+  if (!payload) return;
+  if (Array.isArray(payload.dailyFacts) && payload.dailyFacts.length > 0) {
+    liveDailyEntries = payload.dailyFacts.map((d) => ({
+      mmdd: String(d.mmdd || '01-01'),
+      category: ALMANAC_CATEGORIES.includes(d.category) ? d.category : 'PMOC Counseling',
+      title: String(d.title || ''),
+      fact: String(d.fact || ''),
+      source: String(d.source || ''),
+    }));
+  }
+  if (Array.isArray(payload.municipalFacts) && payload.municipalFacts.length > 0) {
+    liveMunicipalFacts = payload.municipalFacts.map((m, idx) => ({
+      id: m.id || `muni-${m.municipalityKey || 'lgu'}-${m.mmdd}-${idx}`,
+      municipalityKey: m.municipalityKey || normalizeIloiloLguName(m.municipalityName || ''),
+      municipalityName: String(m.municipalityName || ''),
+      district: String(m.district || 'Province of Iloilo'),
+      mmdd: String(m.mmdd || '01-01'),
+      kind: m.kind || 'Fiesta',
+      title: String(m.title || ''),
+      fact: String(m.fact || ''),
+      source: String(m.source || ''),
+    }));
+  }
+  if (payload.updatedAt) {
+    liveUpdatedAt = payload.updatedAt;
+  }
+  rebuildIndexes();
+}
 
 export function formatIsoDateLocal(date: Date): string {
   const y = date.getFullYear();
@@ -131,18 +205,71 @@ function deterministicShuffle<T>(items: T[], seedKey: string): T[] {
   return arr;
 }
 
+/**
+ * Composes a balanced multi-category daily briefing (at least DAILY_FACTS_TARGET_COUNT distinct facts)
+ * for any MM-DD date: starts with all exact-date facts, then fills unrepresented categories
+ * deterministically from the 366-day verified library so every single day offers rich almanac content.
+ */
+function buildEnrichedGeneralFactsForMmdd(
+  mmdd: string,
+  seedBase: string
+): CalendarLoveFact[] {
+  const exactFacts = dailyGeneralByMmdd.get(mmdd) || [];
+  const chosen: CalendarLoveFact[] = [...exactFacts];
+  const usedIds = new Set(chosen.map((f) => f.id));
+  const usedTitles = new Set(chosen.map((f) => f.title.toLowerCase()));
+  const representedCategories = new Set<string>(chosen.map((f) => f.category));
+
+  if (chosen.length >= DAILY_FACTS_TARGET_COUNT) {
+    return deterministicShuffle(chosen, `${seedBase}|gen`);
+  }
+
+  const missingCategories = deterministicShuffle(
+    ALMANAC_CATEGORIES.filter((cat) => !representedCategories.has(cat)),
+    `${seedBase}|cats`
+  );
+
+  const candidateCategoryOrder: AlmanacCategory[] = [
+    ...missingCategories,
+    ...deterministicShuffle(ALMANAC_CATEGORIES, `${seedBase}|cats-extra`),
+  ];
+
+  const baseHash = hashSeed(`${mmdd}|almanac-enrich`);
+
+  for (
+    let step = 0;
+    step < candidateCategoryOrder.length && chosen.length < DAILY_FACTS_TARGET_COUNT;
+    step++
+  ) {
+    const cat = candidateCategoryOrder[step];
+    const pool = generalFactsByCategory.get(cat) || [];
+    if (pool.length === 0) continue;
+
+    const startIdx = (baseHash + step * 37) % pool.length;
+    for (let probe = 0; probe < pool.length; probe++) {
+      const candidate = pool[(startIdx + probe) % pool.length];
+      const titleKey = candidate.title.toLowerCase();
+      if (!usedIds.has(candidate.id) && !usedTitles.has(titleKey)) {
+        usedIds.add(candidate.id);
+        usedTitles.add(titleKey);
+        chosen.push({
+          ...candidate,
+          id: `${candidate.id}-for-${mmdd}`,
+        });
+        break;
+      }
+    }
+  }
+
+  const exactCount = exactFacts.length;
+  const featured = deterministicShuffle(chosen.slice(0, exactCount), `${seedBase}|exact`);
+  const complementary = deterministicShuffle(chosen.slice(exactCount), `${seedBase}|comp`);
+  return [...featured, ...complementary];
+}
+
 export interface FactResolutionOptions {
   municipalityName?: string | null;
-  /**
-   * 'exclusive': When the concerned municipality has municipal facts on that date,
-   *              display ONLY its municipal facts instead of usual daily facts.
-   * 'priority_all': Always show municipal priority facts first followed by daily facts
-   *                 (used in Super Admin Facts & Almanac inspector so all facts remain visible).
-   */
   mode?: 'exclusive' | 'priority_all';
-  /**
-   * Optional extra salt (e.g., manual reshuffle preview in Super Admin tab)
-   */
   salt?: number;
 }
 
@@ -151,38 +278,33 @@ export function getFactsForDateAndMunicipality(
   options: FactResolutionOptions = {}
 ): CalendarLoveFact[] {
   const mmdd = getMmdd(date);
-  const { municipalityName, mode = 'exclusive', salt = 0 } = options;
+  const { municipalityName, mode = 'priority_all', salt = 0 } = options;
   const normMuni = municipalityName ? normalizeIloiloLguName(municipalityName) : '';
   const seedBase = `${mmdd}|${normMuni || 'province'}|${salt}`;
 
-  const generalFacts = DAILY_GENERAL_BY_MMDD.get(mmdd) || [];
+  const enrichedGeneral = buildEnrichedGeneralFactsForMmdd(mmdd, seedBase);
 
   if (normMuni) {
-    const muniFacts = MUNICIPAL_BY_MMDD_AND_KEY.get(`${mmdd}|${normMuni}`) || [];
+    const muniFacts = municipalByMmddAndKey.get(`${mmdd}|${normMuni}`) || [];
     const shuffledMuni = deterministicShuffle(muniFacts, `${seedBase}|muni`);
-    const shuffledGeneral = deterministicShuffle(generalFacts, `${seedBase}|gen`);
 
     if (shuffledMuni.length > 0) {
       if (mode === 'exclusive') {
-        // Show strictly the municipal celebration facts instead of other usual facts
         return shuffledMuni;
       }
-      // Priority municipal facts first, then per-municipality randomized general facts
-      return [...shuffledMuni, ...shuffledGeneral];
+      return [...shuffledMuni, ...enrichedGeneral];
     }
 
-    return shuffledGeneral;
+    return enrichedGeneral;
   }
 
-  // Province-wide / All Municipalities scope
-  if (mode === 'priority_all') {
-    const allMuniOnDate = MUNICIPAL_BY_MMDD.get(mmdd) || [];
+  const allMuniOnDate = municipalByMmdd.get(mmdd) || [];
+  if (allMuniOnDate.length > 0) {
     const shuffledAllMuni = deterministicShuffle(allMuniOnDate, `${seedBase}|allmuni`);
-    const shuffledGeneral = deterministicShuffle(generalFacts, `${seedBase}|gen`);
-    return [...shuffledAllMuni, ...shuffledGeneral];
+    return [...shuffledAllMuni, ...enrichedGeneral];
   }
 
-  return deterministicShuffle(generalFacts, `${seedBase}|gen`);
+  return enrichedGeneral;
 }
 
 export function getMunicipalFactsForDate(
@@ -192,20 +314,24 @@ export function getMunicipalFactsForDate(
   const mmdd = getMmdd(date);
   if (municipalityName) {
     const key = normalizeIloiloLguName(municipalityName);
-    return MUNICIPAL_BY_MMDD_AND_KEY.get(`${mmdd}|${key}`) || [];
+    return municipalByMmddAndKey.get(`${mmdd}|${key}`) || [];
   }
-  return MUNICIPAL_BY_MMDD.get(mmdd) || [];
+  return municipalByMmdd.get(mmdd) || [];
 }
 
 export function getGeneralFactCountForDate(date: Date): number {
   const mmdd = getMmdd(date);
-  return (DAILY_GENERAL_BY_MMDD.get(mmdd) || []).length;
+  const exactCount = (dailyGeneralByMmdd.get(mmdd) || []).length;
+  return Math.max(DAILY_FACTS_TARGET_COUNT, exactCount);
 }
 
-export function getFactsForCalendarDate(date: Date, municipalityName?: string | null): CalendarLoveFact[] {
+export function getFactsForCalendarDate(
+  date: Date,
+  municipalityName?: string | null
+): CalendarLoveFact[] {
   return getFactsForDateAndMunicipality(date, {
     municipalityName,
-    mode: 'exclusive',
+    mode: 'priority_all',
   });
 }
 
@@ -215,9 +341,11 @@ export function getMunicipalFactsInMonth(
 ): MunicipalAlmanacFact[] {
   const mm = String(monthOneBased).padStart(2, '0');
   const norm = municipalityName ? normalizeIloiloLguName(municipalityName) : '';
-  return ILOILO_MUNICIPAL_FACTS.filter((m) => {
-    if (!m.mmdd.startsWith(`${mm}-`)) return false;
-    if (norm && m.municipalityKey !== norm) return false;
-    return true;
-  }).sort((a, b) => a.mmdd.localeCompare(b.mmdd));
+  return liveMunicipalFacts
+    .filter((m) => {
+      if (!m.mmdd.startsWith(`${mm}-`)) return false;
+      if (norm && m.municipalityKey !== norm) return false;
+      return true;
+    })
+    .sort((a, b) => a.mmdd.localeCompare(b.mmdd));
 }

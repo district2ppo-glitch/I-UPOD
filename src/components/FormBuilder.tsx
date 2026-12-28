@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import {
+  AddressFieldConfig,
   ConditionalAlertRule,
   ConditionalDisplayRule,
   FormQuestionField,
   FormStage,
   FormTemplate,
+  GuidedChoiceOption,
+  MatrixFieldConfig,
   QuestionAudience,
   QuestionCategory,
   QuestionType,
@@ -15,7 +18,18 @@ import {
   PART2_OFFICE_STARTER_BLOCKS,
   WORLD_COUNTRIES_PH_FIRST,
 } from '../data/iloiloPresets';
-import { getFieldStage } from '../utils/pmocUtils';
+import { OCCUPATION_SECTORS } from '../data/occupationData';
+import { DEFAULT_RELIGION_OPTIONS } from '../data/religionData';
+import { ILOILO_CITY_DISTRICTS } from '../data/phAddressData';
+import {
+  createDefaultMatrixConfig,
+  getFieldStage,
+  getMatrixConfig,
+  getOptionAudience,
+  getSingleMatrixQuestionInfo,
+  getVisibleOptionsForParty,
+  hasExclusiveChoiceOptions,
+} from '../utils/pmocUtils';
 import {
   Plus,
   Trash2,
@@ -34,7 +48,11 @@ import {
   Square,
   RotateCcw,
   ExternalLink,
+  Eye,
+  Layers,
 } from 'lucide-react';
+import { FormReviewPreviewModal } from './FormReviewPreviewModal';
+import { ReportGroupingEditor } from './ReportGroupingEditor';
 
 interface FormBuilderProps {
   onGoToCouples: () => void;
@@ -48,9 +66,14 @@ const QUESTION_TYPE_OPTIONS: Array<{ value: QuestionType; label: string; slash: 
   { value: 'select', label: 'Dropdown Menu', slash: '/dropdown' },
   { value: 'yes_no', label: 'Yes / No', slash: '/yesno' },
   { value: 'date_birthdate_auto_age', label: 'Birthdate (Auto-Age)', slash: '/birthdate' },
+  { value: 'address_ph_foreign', label: 'Address (PH / Foreign)', slash: '/address' },
+  { value: 'occupation_sector', label: 'Occupation (2-Step)', slash: '/occupation' },
+  { value: 'religion_group', label: 'Religion (Compilation)', slash: '/religion' },
   { value: 'date', label: 'Calendar Date', slash: '/date' },
+  { value: 'phone_ph', label: 'PH Contact Number', slash: '/phone' },
   { value: 'number', label: 'Number', slash: '/number' },
   { value: 'scale_1_5', label: '1 to 5 Rating Scale', slash: '/scale' },
+  { value: 'likert_matrix', label: 'Statement Rating Grid', slash: '/grid' },
 ];
 
 const CATEGORIES: QuestionCategory[] = [
@@ -62,29 +85,82 @@ const CATEGORIES: QuestionCategory[] = [
   'General',
 ];
 
+function cloneGuidedDefaults(source: GuidedChoiceOption[]): GuidedChoiceOption[] {
+  return source.map((item) => ({
+    ...item,
+    subOptions: item.subOptions ? [...item.subOptions] : undefined,
+  }));
+}
+
+function createDefaultAddressConfig(): AddressFieldConfig {
+  return {
+    allowApplyingMunicipality: true,
+    allowOtherIloiloMunicipalities: true,
+    allowIloiloCity: true,
+    iloiloCityDistricts: [...ILOILO_CITY_DISTRICTS],
+    allowOtherPhProvinces: true,
+    allowForeign: true,
+    foreignPrompt: 'Step 2 · Foreign / Overseas Address',
+    foreignPlaceholder: 'e.g., Toronto, Ontario, Canada or Tokyo, Japan',
+  };
+}
+
 function createBlankField(
   type: QuestionType = 'text',
   stage: FormStage = 'part1_pre_intake'
 ): FormQuestionField {
   const needsOptions = type === 'radio' || type === 'checkbox' || type === 'select';
+  const isAddress = type === 'address_ph_foreign';
+  const isOccupation = type === 'occupation_sector';
+  const isReligion = type === 'religion_group';
+  const isPhonePh = type === 'phone_ph';
+  const isMatrix = type === 'likert_matrix';
   return {
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    label: '',
+    label: isAddress
+      ? 'Current Residential Address'
+      : isOccupation
+      ? 'Occupation / Employment Sector'
+      : isReligion
+      ? 'Religion'
+      : isPhonePh
+      ? 'Contact Number'
+      : isMatrix
+      ? 'I feel loved when:'
+      : '',
     type,
-    category: 'Basic Information',
-    stage,
+    category: isMatrix ? 'Marriage & Relationship' : 'Basic Information',
+    stage: isAddress || isOccupation || isReligion || isPhonePh ? 'part1_pre_intake' : stage,
     required: true,
     audience: 'both',
     mustMatchPartner: false,
     options: needsOptions ? ['Option 1', 'Option 2'] : undefined,
-    placeholder: '',
-    helperText: '',
+    guidedOptions: isOccupation
+      ? cloneGuidedDefaults(OCCUPATION_SECTORS)
+      : isReligion
+      ? cloneGuidedDefaults(DEFAULT_RELIGION_OPTIONS)
+      : undefined,
+    addressConfig: isAddress ? createDefaultAddressConfig() : undefined,
+    matrixConfig: isMatrix ? createDefaultMatrixConfig() : undefined,
+    placeholder: isPhonePh ? '0917-123-4567' : '',
+    helperText: isAddress
+      ? 'Select Philippines (Applying Municipality → Barangay, Other Iloilo LGU → Barangay, Iloilo City → District, or Other PH Province/Major City) or Foreign / Living Abroad.'
+      : isOccupation
+      ? 'Choose your employment category first, then specify your exact job title or work.'
+      : isReligion
+      ? 'Select your religion. Other Christian denominations not listed separately belong under Protestant; choose Other only for non-Christian faiths (Buddhism, Hinduism, Pagan, etc.).'
+      : isPhonePh
+      ? 'Enter your 11-digit Philippine mobile number (example: 0917-123-4567).'
+      : isMatrix
+      ? 'Rate each statement below and optionally add your reason.'
+      : '',
     layoutWidth: 'full',
   };
 }
 
 export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
-  const { activeForm, activeMunicipality, isSuperAdmin, saveFormTemplate } = useIUPOD();
+  const { activeForm, activeMunicipality, municipalities, isSuperAdmin, saveFormTemplate } =
+    useIUPOD();
 
   const [draft, setDraft] = useState<FormTemplate>(activeForm);
   const [stageFilter, setStageFilter] = useState<'all' | FormStage>('all');
@@ -92,8 +168,11 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
+  const [expandedReportGroupId, setExpandedReportGroupId] = useState<string | null>(null);
+  const [expandedConfigId, setExpandedConfigId] = useState<string | null>(null);
   const [slashTargetId, setSlashTargetId] = useState<string | null>(null);
   const [expandedOptionsIds, setExpandedOptionsIds] = useState<Record<string, boolean>>({});
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
 
   useEffect(() => {
     setDraft(activeForm);
@@ -125,6 +204,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
         return {
           ...f,
           stage: stg,
+          required: true,
           label: f.label.trim() || `Untitled Question ${idx + 1}`,
           mustMatchPartner:
             stg === 'part1_pre_intake' && f.audience === 'both' ? f.mustMatchPartner : false,
@@ -191,6 +271,24 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
           ? field.options
           : ['Option 1', 'Option 2']
         : undefined,
+      guidedOptions:
+        newType === 'occupation_sector'
+          ? field.type === 'occupation_sector' && field.guidedOptions?.length
+            ? field.guidedOptions
+            : cloneGuidedDefaults(OCCUPATION_SECTORS)
+          : newType === 'religion_group'
+          ? field.type === 'religion_group' && field.guidedOptions?.length
+            ? field.guidedOptions
+            : cloneGuidedDefaults(DEFAULT_RELIGION_OPTIONS)
+          : undefined,
+      addressConfig:
+        newType === 'address_ph_foreign'
+          ? field.addressConfig || createDefaultAddressConfig()
+          : undefined,
+      matrixConfig:
+        newType === 'likert_matrix'
+          ? field.matrixConfig || createDefaultMatrixConfig()
+          : undefined,
     });
     setSlashTargetId(null);
   };
@@ -214,6 +312,13 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       label: source.label ? `${source.label} (Copy)` : '',
       options: source.options ? [...source.options] : undefined,
+      matrixConfig: source.matrixConfig
+        ? {
+            ...source.matrixConfig,
+            statements: [...source.matrixConfig.statements],
+            scaleOptions: [...source.matrixConfig.scaleOptions],
+          }
+        : undefined,
     };
     updateDraft((prev) => {
       const arr = [...prev.fields];
@@ -308,6 +413,15 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
           >
             <Sparkles className="w-3.5 h-3.5 text-sky-700" />
             <span>+ Part 2 Office Starters</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReviewModalOpen(true)}
+            className="px-3.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Eye className="w-3.5 h-3.5 text-teal-700" />
+            <span>Review Form</span>
           </button>
 
           <button
@@ -648,19 +762,851 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                       placeholder="Optional helper note shown under question..."
                       className="w-full text-xs text-slate-500 bg-transparent border-b border-transparent focus:border-slate-300 px-1 py-0.5 focus:outline-none"
                     />
+
+                    {(field.type === 'text' ||
+                      field.type === 'textarea' ||
+                      field.type === 'number' ||
+                      field.type === 'phone_ph') && (
+                      <input
+                        type="text"
+                        value={field.placeholder || ''}
+                        onChange={(e) => updateField(field.id, { placeholder: e.target.value })}
+                        placeholder={
+                          field.type === 'phone_ph'
+                            ? '0917-123-4567'
+                            : 'Optional input placeholder example (e.g. Type answer here...)'
+                        }
+                        className="w-full text-[11px] text-slate-500 bg-transparent border-b border-transparent focus:border-slate-300 px-1 py-0.5 focus:outline-none"
+                      />
+                    )}
                   </div>
+
+                  {/* Philippine Mobile Format Validation Info */}
+                  {field.type === 'phone_ph' && (
+                    <div className="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11px] text-emerald-900 space-y-1">
+                      <p className="font-bold">
+                        Strict Philippine Mobile Number Validation (09XX-XXX-XXXX)
+                      </p>
+                      <p className="text-emerald-800">
+                        Accepts exactly 11 digits with a valid NTC Philippine mobile prefix (Globe/TM, Smart/TNT/Sun, DITO). Rejects wrong prefixes, fewer than 11 digits, or more than 11 digits.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Statement Rating Grid (Likert Matrix + Optional Per-Statement Reason) */}
+                  {field.type === 'likert_matrix' && (() => {
+                    const mCfg: MatrixFieldConfig = getMatrixConfig(field);
+                    const setMatrixCfg = (patch: Partial<MatrixFieldConfig>) =>
+                      updateField(field.id, {
+                        matrixConfig: {
+                          ...mCfg,
+                          ...patch,
+                        },
+                      });
+
+                    return (
+                      <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                        {/* Rating Scale Choices */}
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Rating choices for every statement (comma-separated)
+                            </span>
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMatrixCfg({
+                                    scaleOptions: ['Agree', 'Neutral', 'Disagree'],
+                                  })
+                                }
+                                className="font-semibold text-sky-700 hover:text-sky-900 cursor-pointer"
+                              >
+                                3-Point (Agree / Neutral / Disagree)
+                              </button>
+                              <span className="text-slate-300">·</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMatrixCfg({
+                                    scaleOptions: [
+                                      'Strongly Agree',
+                                      'Agree',
+                                      'Neutral',
+                                      'Disagree',
+                                      'Strongly Disagree',
+                                    ],
+                                  })
+                                }
+                                className="font-semibold text-sky-700 hover:text-sky-900 cursor-pointer"
+                              >
+                                5-Point Scale
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={mCfg.scaleOptions.join(', ')}
+                            onChange={(e) => {
+                              const parsed = e.target.value
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean);
+                              setMatrixCfg({
+                                scaleOptions:
+                                  parsed.length > 0 ? parsed : ['Agree', 'Neutral', 'Disagree'],
+                              });
+                            }}
+                            placeholder="Agree, Neutral, Disagree"
+                            className="w-full text-xs bg-white border border-slate-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                          />
+                        </div>
+
+                        {/* Statements List */}
+                        <div className="space-y-1.5 pt-2 border-t border-slate-200">
+                          {(() => {
+                            const singleInfo = getSingleMatrixQuestionInfo(field);
+                            return (
+                              <>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px] font-semibold text-slate-700">
+                                    Statements under this prompt ({mCfg.statements.length} · press Enter to add)
+                                  </span>
+                                  {singleInfo.isSingleStatement && (
+                                    <span className="text-[11px] font-semibold text-teal-700">
+                                      1 statement · forms 1 unified question
+                                    </span>
+                                  )}
+                                </div>
+                                {mCfg.statements.map((stmt, sIdx) => (
+                                  <div key={sIdx} className="flex items-center gap-2">
+                                    <span className="text-xs text-slate-400 font-mono-tabular w-6 shrink-0">
+                                      {sIdx + 1}.
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={stmt}
+                                      onChange={(e) => {
+                                        const nextStmts = [...mCfg.statements];
+                                        nextStmts[sIdx] = e.target.value;
+                                        setMatrixCfg({ statements: nextStmts });
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          const nextStmts = [...mCfg.statements];
+                                          nextStmts.splice(sIdx + 1, 0, '');
+                                          setMatrixCfg({ statements: nextStmts });
+                                        } else if (
+                                          e.key === 'Backspace' &&
+                                          stmt === '' &&
+                                          mCfg.statements.length > 1
+                                        ) {
+                                          e.preventDefault();
+                                          setMatrixCfg({
+                                            statements: mCfg.statements.filter((_, i) => i !== sIdx),
+                                          });
+                                        }
+                                      }}
+                                      placeholder={`Statement ${sIdx + 1} (e.g. We do things together)`}
+                                      className="flex-1 text-xs bg-white border border-slate-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                                    />
+                                    {mCfg.statements.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setMatrixCfg({
+                                            statements: mCfg.statements.filter((_, i) => i !== sIdx),
+                                          })
+                                        }
+                                        className="text-slate-400 hover:text-rose-600 text-xs px-1 cursor-pointer shrink-0"
+                                        aria-label="Remove statement"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                {singleInfo.isSingleStatement && singleInfo.combinedLabel && (
+                                  <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-md px-2.5 py-1.5 leading-snug">
+                                    <span className="font-semibold text-slate-500 mr-1">
+                                      Shown as 1 question:
+                                    </span>
+                                    <span className="font-semibold text-slate-900">
+                                      {singleInfo.combinedLabel}
+                                    </span>
+                                  </p>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMatrixCfg({
+                                      statements: [...mCfg.statements, ''],
+                                    })
+                                  }
+                                  className="text-xs text-sky-700 hover:text-sky-900 font-medium cursor-pointer pt-0.5"
+                                >
+                                  + Add statement
+                                </button>
+                              </>
+                            );
+                          })()}
+                        </div>
+
+                        {/* Reason Field Controls */}
+                        <div className="pt-2 border-t border-slate-200 space-y-2">
+                          <div className="flex flex-wrap items-center gap-4">
+                            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={mCfg.allowReason}
+                                onChange={(e) =>
+                                  setMatrixCfg({
+                                    allowReason: e.target.checked,
+                                    requireReason: e.target.checked ? mCfg.requireReason : false,
+                                  })
+                                }
+                                className="accent-slate-900 w-3.5 h-3.5 rounded"
+                              />
+                              <span className="text-xs font-semibold text-slate-700">
+                                Allow stating reason after each answer
+                              </span>
+                            </label>
+
+                            {mCfg.allowReason && (
+                              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(mCfg.requireReason)}
+                                  onChange={(e) =>
+                                    setMatrixCfg({
+                                      requireReason: e.target.checked,
+                                      reasonPlaceholder:
+                                        e.target.checked
+                                          ? 'Please state your reason...'
+                                          : 'State your reason (optional)...',
+                                    })
+                                  }
+                                  className="accent-amber-600 w-3.5 h-3.5 rounded"
+                                />
+                                <span className="text-xs font-medium text-slate-600">
+                                  Require reason (mandatory)
+                                </span>
+                              </label>
+                            )}
+                          </div>
+
+                          {mCfg.allowReason && (
+                            <input
+                              type="text"
+                              value={mCfg.reasonPlaceholder || ''}
+                              onChange={(e) =>
+                                setMatrixCfg({ reasonPlaceholder: e.target.value })
+                              }
+                              placeholder="Reason box placeholder (e.g. State your reason (optional)...)"
+                              className="w-full text-[11px] bg-white border border-slate-200 rounded-md px-2.5 py-1.5 text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Editable Step-by-Step Address Configuration */}
+                  {field.type === 'address_ph_foreign' && (() => {
+                    const addrCfg: AddressFieldConfig = {
+                      ...createDefaultAddressConfig(),
+                      ...(field.addressConfig || {}),
+                    };
+                    const isCfgOpen = expandedConfigId === field.id;
+                    const districtsList =
+                      addrCfg.iloiloCityDistricts && addrCfg.iloiloCityDistricts.length > 0
+                        ? addrCfg.iloiloCityDistricts
+                        : [...ILOILO_CITY_DISTRICTS];
+
+                    return (
+                      <div className="mt-3 p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-[11px] text-sky-950 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-bold">
+                            Step-by-Step Address Selector (Built-in PSGC Data · Editable)
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedConfigId(isCfgOpen ? null : field.id)
+                              }
+                              className="px-2.5 py-1 rounded-md bg-white border border-sky-300 text-sky-900 font-semibold hover:bg-sky-100 cursor-pointer"
+                            >
+                              {isCfgOpen ? 'Hide Settings' : 'Edit Address Options'}
+                            </button>
+                            {isCfgOpen && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateField(field.id, {
+                                    addressConfig: createDefaultAddressConfig(),
+                                  })
+                                }
+                                className="text-sky-700 hover:underline font-semibold cursor-pointer"
+                              >
+                                Reset Defaults
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {!isCfgOpen ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sky-900">
+                            <div>
+                              <strong>Applying LGU:</strong>{' '}
+                              {addrCfg.allowApplyingMunicipality !== false ? 'Pinned 1st → Barangays' : 'Hidden'}
+                            </div>
+                            <div>
+                              <strong>Other Iloilo LGUs:</strong>{' '}
+                              {addrCfg.allowOtherIloiloMunicipalities !== false ? '43 LGUs → Barangays' : 'Hidden'}
+                            </div>
+                            <div>
+                              <strong>Iloilo City:</strong>{' '}
+                              {addrCfg.allowIloiloCity !== false
+                                ? `${districtsList.length} Districts`
+                                : 'Hidden'}
+                            </div>
+                            <div>
+                              <strong>Other PH / Foreign:</strong>{' '}
+                              {addrCfg.allowOtherPhProvinces !== false ? 'PH Provinces' : 'No Other PH'} ·{' '}
+                              {addrCfg.allowForeign !== false ? 'Foreign Box On' : 'Foreign Hidden'}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 pt-2 border-t border-sky-200 bg-white/80 rounded-lg p-3">
+                            <p className="font-semibold text-slate-800">
+                              Enable or disable address branches:
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={addrCfg.allowApplyingMunicipality !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        allowApplyingMunicipality: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="accent-sky-700"
+                                />
+                                <span>Pin Applying Municipality 1st (with Barangays)</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={addrCfg.allowOtherIloiloMunicipalities !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        allowOtherIloiloMunicipalities: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="accent-sky-700"
+                                />
+                                <span>Allow Other Iloilo Municipalities + Barangays</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={addrCfg.allowIloiloCity !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        allowIloiloCity: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="accent-sky-700"
+                                />
+                                <span>Allow Iloilo City (District Picker)</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={addrCfg.allowOtherPhProvinces !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        allowOtherPhProvinces: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="accent-sky-700"
+                                />
+                                <span>Allow Other PH Provinces &amp; Major Cities</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={addrCfg.allowForeign !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        allowForeign: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="accent-sky-700"
+                                />
+                                <span>Allow Foreign / Living Abroad Short Answer</span>
+                              </label>
+                            </div>
+
+                            {addrCfg.allowIloiloCity !== false && (
+                              <div className="space-y-1">
+                                <label className="block font-semibold text-slate-700">
+                                  Iloilo City Districts (comma-separated):
+                                </label>
+                                <input
+                                  type="text"
+                                  value={districtsList.join(', ')}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      addressConfig: {
+                                        ...addrCfg,
+                                        iloiloCityDistricts: e.target.value
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .filter(Boolean),
+                                      },
+                                    })
+                                  }
+                                  className="w-full text-xs bg-white border border-slate-300 rounded px-2.5 py-1.5"
+                                />
+                              </div>
+                            )}
+
+                            {addrCfg.allowForeign !== false && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-700">
+                                    Foreign Step Prompt:
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={addrCfg.foreignPrompt || ''}
+                                    onChange={(e) =>
+                                      updateField(field.id, {
+                                        addressConfig: {
+                                          ...addrCfg,
+                                          foreignPrompt: e.target.value,
+                                        },
+                                      })
+                                    }
+                                    className="w-full text-xs bg-white border border-slate-300 rounded px-2.5 py-1.5"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-700">
+                                    Foreign Input Placeholder:
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={addrCfg.foreignPlaceholder || ''}
+                                    onChange={(e) =>
+                                      updateField(field.id, {
+                                        addressConfig: {
+                                          ...addrCfg,
+                                          foreignPlaceholder: e.target.value,
+                                        },
+                                      })
+                                    }
+                                    className="w-full text-xs bg-white border border-slate-300 rounded px-2.5 py-1.5"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Editable Guided Compilation Panel (Occupation 2-Step & Religion Compilation) */}
+                  {(field.type === 'occupation_sector' || field.type === 'religion_group') && (() => {
+                    const isReligion = field.type === 'religion_group';
+                    const defaultList = isReligion ? DEFAULT_RELIGION_OPTIONS : OCCUPATION_SECTORS;
+                    const activeItems: GuidedChoiceOption[] =
+                      field.guidedOptions && field.guidedOptions.length > 0
+                        ? field.guidedOptions
+                        : cloneGuidedDefaults(defaultList);
+                    const isCfgOpen = expandedConfigId === field.id;
+
+                    const setGuidedList = (nextList: GuidedChoiceOption[]) => {
+                      updateField(field.id, { guidedOptions: nextList });
+                    };
+
+                    const twoStepLabels = activeItems
+                      .filter((i) => i.requiresSpecific)
+                      .map((i) => i.value);
+                    const oneStepLabels = activeItems
+                      .filter((i) => !i.requiresSpecific)
+                      .map((i) => i.value);
+
+                    return (
+                      <div
+                        className={`mt-3 p-3 rounded-xl border text-[11px] space-y-2.5 ${
+                          isReligion
+                            ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                            : 'bg-teal-50/70 border-teal-200 text-teal-950'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-bold">
+                            {isReligion
+                              ? `Religion Compilation (${activeItems.length} Groups · Editable)`
+                              : `Guided 2-Step Occupation (${activeItems.length} Categories · Editable)`}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedConfigId(isCfgOpen ? null : field.id)
+                              }
+                              className={`px-2.5 py-1 rounded-md bg-white border font-semibold cursor-pointer ${
+                                isReligion
+                                  ? 'border-indigo-300 text-indigo-900 hover:bg-indigo-100'
+                                  : 'border-teal-300 text-teal-900 hover:bg-teal-100'
+                              }`}
+                            >
+                              {isCfgOpen ? 'Done Editing' : 'Edit Choices & Follow-ups'}
+                            </button>
+                            {isCfgOpen && (
+                              <button
+                                type="button"
+                                onClick={() => setGuidedList(cloneGuidedDefaults(defaultList))}
+                                className="hover:underline font-semibold cursor-pointer"
+                              >
+                                Reset Defaults
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {!isCfgOpen ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <div>
+                              <strong>2-Step (asks specific detail):</strong>{' '}
+                              {twoStepLabels.length > 0 ? twoStepLabels.join(', ') : 'None'}
+                            </div>
+                            <div>
+                              <strong>1-Step (completes immediately):</strong>{' '}
+                              {oneStepLabels.length > 0 ? oneStepLabels.join(', ') : 'None'}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                            {activeItems.map((item, itemIdx) => (
+                              <div
+                                key={`${field.id}_g_${itemIdx}`}
+                                className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2 text-slate-800"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono-tabular text-[11px] font-bold text-slate-400 w-5">
+                                    {itemIdx + 1}.
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={item.value}
+                                    onChange={(e) => {
+                                      const next = [...activeItems];
+                                      next[itemIdx] = { ...item, value: e.target.value };
+                                      setGuidedList(next);
+                                    }}
+                                    placeholder="Choice label"
+                                    className="flex-1 min-w-[140px] text-xs font-semibold border border-slate-300 rounded px-2 py-1"
+                                  />
+                                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer px-1.5">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(item.requiresSpecific)}
+                                      onChange={(e) => {
+                                        const next = [...activeItems];
+                                        next[itemIdx] = {
+                                          ...item,
+                                          requiresSpecific: e.target.checked,
+                                          specificPrompt:
+                                            item.specificPrompt ||
+                                            `Specify details under ${item.value || 'this choice'}`,
+                                        };
+                                        setGuidedList(next);
+                                      }}
+                                      className="accent-slate-900"
+                                    />
+                                    <span>Ask Step 2 detail</span>
+                                  </label>
+                                  <div className="flex items-center gap-0.5 ml-auto">
+                                    <button
+                                      type="button"
+                                      disabled={itemIdx === 0}
+                                      onClick={() => {
+                                        const next = [...activeItems];
+                                        const [moved] = next.splice(itemIdx, 1);
+                                        next.splice(itemIdx - 1, 0, moved);
+                                        setGuidedList(next);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                                      title="Move up"
+                                    >
+                                      <MoveUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={itemIdx === activeItems.length - 1}
+                                      onClick={() => {
+                                        const next = [...activeItems];
+                                        const [moved] = next.splice(itemIdx, 1);
+                                        next.splice(itemIdx + 1, 0, moved);
+                                        setGuidedList(next);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                                      title="Move down"
+                                    >
+                                      <MoveDown className="w-3 h-3" />
+                                    </button>
+                                    {activeItems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setGuidedList(
+                                            activeItems.filter((_, i) => i !== itemIdx)
+                                          )
+                                        }
+                                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                        title="Remove choice"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <input
+                                  type="text"
+                                  value={item.hint || ''}
+                                  onChange={(e) => {
+                                    const next = [...activeItems];
+                                    next[itemIdx] = { ...item, hint: e.target.value };
+                                    setGuidedList(next);
+                                  }}
+                                  placeholder="Helper examples shown under this choice (e.g., Baptist, Adventist, Methodist...)"
+                                  className="w-full text-[11px] border border-slate-200 rounded px-2 py-1 text-slate-600"
+                                />
+
+                                {item.requiresSpecific && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
+                                    <input
+                                      type="text"
+                                      value={item.specificPrompt || ''}
+                                      onChange={(e) => {
+                                        const next = [...activeItems];
+                                        next[itemIdx] = {
+                                          ...item,
+                                          specificPrompt: e.target.value,
+                                        };
+                                        setGuidedList(next);
+                                      }}
+                                      placeholder="Step 2 prompt question"
+                                      className="text-[11px] border border-slate-200 rounded px-2 py-1"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={item.specificPlaceholder || ''}
+                                      onChange={(e) => {
+                                        const next = [...activeItems];
+                                        next[itemIdx] = {
+                                          ...item,
+                                          specificPlaceholder: e.target.value,
+                                        };
+                                        setGuidedList(next);
+                                      }}
+                                      placeholder="Step 2 input placeholder"
+                                      className="text-[11px] border border-slate-200 rounded px-2 py-1"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={(item.subOptions || []).join(', ')}
+                                      onChange={(e) => {
+                                        const parsed = e.target.value
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .filter(Boolean);
+                                        const next = [...activeItems];
+                                        next[itemIdx] = {
+                                          ...item,
+                                          subOptions: parsed.length > 0 ? parsed : undefined,
+                                        };
+                                        setGuidedList(next);
+                                      }}
+                                      placeholder="Optional Step 2 quick-pick chips (comma-separated, e.g., Buddhism, Hinduism, Pagan)"
+                                      className="sm:col-span-2 text-[11px] border border-slate-200 rounded px-2 py-1"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setGuidedList([
+                                  ...activeItems,
+                                  {
+                                    value: `New Category ${activeItems.length + 1}`,
+                                    hint: '',
+                                    requiresSpecific: false,
+                                  },
+                                ])
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Category</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Choice Options Editor (Enter adds, Backspace on empty removes) */}
                   {hasOptions && (() => {
                     const allOpts = field.options || [];
                     const isExpanded = Boolean(expandedOptionsIds[field.id]) || allOpts.length <= 10;
                     const visibleOpts = isExpanded ? allOpts : allOpts.slice(0, 6);
+                    const canSetChoiceAudience = field.audience === 'both';
+                    const fieldHasExclusiveChoices = hasExclusiveChoiceOptions(field);
+                    const nonEmptyCount = allOpts.filter((o) => o.trim()).length;
+                    const groomVisibleCount = canSetChoiceAudience
+                      ? getVisibleOptionsForParty(field, 'groom').filter((o) => o.trim()).length
+                      : nonEmptyCount;
+                    const brideVisibleCount = canSetChoiceAudience
+                      ? getVisibleOptionsForParty(field, 'bride').filter((o) => o.trim()).length
+                      : nonEmptyCount;
+
+                    const handleRenameOption = (optIdx: number, nextLabel: string) => {
+                      const prevLabel = allOpts[optIdx];
+                      const nextOpts = [...allOpts];
+                      nextOpts[optIdx] = nextLabel;
+
+                      const patch: Partial<FormQuestionField> = { options: nextOpts };
+                      const stillHasPrev = nextOpts.some((o, i) => i !== optIdx && o === prevLabel);
+
+                      if (field.optionAudienceMap && prevLabel && prevLabel !== nextLabel) {
+                        const prevAud = field.optionAudienceMap[prevLabel];
+                        if (prevAud) {
+                          const nextAudMap = { ...field.optionAudienceMap };
+                          if (!stillHasPrev) {
+                            delete nextAudMap[prevLabel];
+                          }
+                          if (nextLabel.trim() && prevAud !== 'both') {
+                            nextAudMap[nextLabel] = prevAud;
+                          }
+                          patch.optionAudienceMap =
+                            Object.keys(nextAudMap).length > 0 ? nextAudMap : undefined;
+                        }
+                      }
+
+                      if (field.optionMunicipalityMap && prevLabel && prevLabel !== nextLabel) {
+                        const prevMuni = field.optionMunicipalityMap[prevLabel];
+                        if (prevMuni) {
+                          const nextMuniMap = { ...field.optionMunicipalityMap };
+                          if (!stillHasPrev) {
+                            delete nextMuniMap[prevLabel];
+                          }
+                          if (nextLabel.trim()) {
+                            nextMuniMap[nextLabel] = prevMuni;
+                          }
+                          patch.optionMunicipalityMap =
+                            Object.keys(nextMuniMap).length > 0 ? nextMuniMap : undefined;
+                        }
+                      }
+
+                      updateField(field.id, patch);
+                    };
+
+                    const handleRemoveOption = (optIdx: number) => {
+                      const removedLabel = allOpts[optIdx];
+                      const nextOpts = allOpts.filter((_, i) => i !== optIdx);
+                      const patch: Partial<FormQuestionField> = { options: nextOpts };
+
+                      if (
+                        field.optionAudienceMap &&
+                        removedLabel &&
+                        !nextOpts.includes(removedLabel)
+                      ) {
+                        const nextAudMap = { ...field.optionAudienceMap };
+                        delete nextAudMap[removedLabel];
+                        patch.optionAudienceMap =
+                          Object.keys(nextAudMap).length > 0 ? nextAudMap : undefined;
+                      }
+
+                      if (
+                        field.optionMunicipalityMap &&
+                        removedLabel &&
+                        !nextOpts.includes(removedLabel)
+                      ) {
+                        const nextMuniMap = { ...field.optionMunicipalityMap };
+                        delete nextMuniMap[removedLabel];
+                        patch.optionMunicipalityMap =
+                          Object.keys(nextMuniMap).length > 0 ? nextMuniMap : undefined;
+                      }
+
+                      updateField(field.id, patch);
+                    };
+
+                    const handleSetOptionAudience = (
+                      optLabel: string,
+                      nextAud: QuestionAudience
+                    ) => {
+                      if (!optLabel.trim()) return;
+                      const nextAudMap: Record<string, QuestionAudience> = {
+                        ...(field.optionAudienceMap || {}),
+                      };
+                      if (nextAud === 'both') {
+                        delete nextAudMap[optLabel];
+                      } else {
+                        nextAudMap[optLabel] = nextAud;
+                      }
+                      const cleanedMap =
+                        Object.keys(nextAudMap).length > 0 ? nextAudMap : undefined;
+                      const nextHasExclusive = hasExclusiveChoiceOptions({
+                        ...field,
+                        optionAudienceMap: cleanedMap,
+                      });
+                      updateField(field.id, {
+                        optionAudienceMap: cleanedMap,
+                        ...(nextHasExclusive && field.mustMatchPartner
+                          ? { mustMatchPartner: false }
+                          : {}),
+                      });
+                    };
 
                     return (
                       <div className="mt-3 space-y-1.5 pl-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-medium text-slate-500">
-                            Answer choices ({allOpts.length} · press Enter to add)
+                            Answer choices ({allOpts.length} · press Enter to add
+                            {canSetChoiceAudience
+                              ? ' · set Both, Groom, or Bride per choice'
+                              : field.audience === 'groom_only'
+                              ? ' · all choices shown to Groom only'
+                              : ' · all choices shown to Bride only'}
+                            )
                           </span>
                           <button
                             type="button"
@@ -668,6 +1614,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                               updateField(field.id, {
                                 type: 'select',
                                 options: [...WORLD_COUNTRIES_PH_FIRST],
+                                optionAudienceMap: undefined,
                               })
                             }
                             className="text-[11px] font-semibold text-sky-700 hover:text-sky-900 cursor-pointer"
@@ -676,53 +1623,134 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                           </button>
                         </div>
 
-                        {visibleOpts.map((opt, optIdx) => (
-                          <div key={optIdx} className="flex items-center gap-2">
-                            <span className="text-xs text-slate-400 font-mono-tabular w-6">
-                              {optIdx + 1}.
-                            </span>
-                            <input
-                              type="text"
-                              value={opt}
-                              onChange={(e) => {
-                                const nextOpts = [...allOpts];
-                                nextOpts[optIdx] = e.target.value;
-                                updateField(field.id, { options: nextOpts });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  const nextOpts = [...allOpts];
-                                  nextOpts.splice(optIdx + 1, 0, '');
-                                  updateField(field.id, { options: nextOpts });
-                                } else if (
-                                  e.key === 'Backspace' &&
-                                  opt === '' &&
-                                  allOpts.length > 1
-                                ) {
-                                  e.preventDefault();
-                                  const nextOpts = allOpts.filter((_, i) => i !== optIdx);
-                                  updateField(field.id, { options: nextOpts });
-                                }
-                              }}
-                              placeholder={`Choice ${optIdx + 1}`}
-                              className="flex-1 text-xs bg-white border border-slate-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-slate-900"
-                            />
-                            {allOpts.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextOpts = allOpts.filter((_, i) => i !== optIdx);
-                                  updateField(field.id, { options: nextOpts });
+                        {visibleOpts.map((opt, optIdx) => {
+                          const optAud = getOptionAudience(field, opt);
+                          const hasLabel = opt.trim().length > 0;
+                          return (
+                            <div
+                              key={optIdx}
+                              className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+                            >
+                              <span className="text-xs text-slate-400 font-mono-tabular w-6 shrink-0">
+                                {optIdx + 1}.
+                              </span>
+                              <input
+                                type="text"
+                                value={opt}
+                                onChange={(e) => handleRenameOption(optIdx, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const nextOpts = [...allOpts];
+                                    nextOpts.splice(optIdx + 1, 0, '');
+                                    updateField(field.id, { options: nextOpts });
+                                  } else if (
+                                    e.key === 'Backspace' &&
+                                    opt === '' &&
+                                    allOpts.length > 1
+                                  ) {
+                                    e.preventDefault();
+                                    handleRemoveOption(optIdx);
+                                  }
                                 }}
-                                className="text-slate-400 hover:text-rose-600 text-xs px-1 cursor-pointer"
-                                aria-label="Remove choice"
-                              >
-                                ×
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                                placeholder={`Choice ${optIdx + 1}`}
+                                className="flex-1 min-w-[140px] text-xs bg-white border border-slate-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                              />
+                              {canSetChoiceAudience && (
+                                <div
+                                  role="group"
+                                  aria-label={`Visibility for choice ${optIdx + 1}`}
+                                  className={`inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 shrink-0 ${
+                                    hasLabel ? '' : 'opacity-50'
+                                  }`}
+                                >
+                                  {(
+                                    [
+                                      { value: 'both', label: 'Both', activeCls: 'bg-slate-900 text-white' },
+                                      { value: 'groom_only', label: 'Groom', activeCls: 'bg-blue-600 text-white' },
+                                      { value: 'bride_only', label: 'Bride', activeCls: 'bg-rose-600 text-white' },
+                                    ] as Array<{
+                                      value: QuestionAudience;
+                                      label: string;
+                                      activeCls: string;
+                                    }>
+                                  ).map((seg) => {
+                                    const isSelected = optAud === seg.value;
+                                    return (
+                                      <button
+                                        key={seg.value}
+                                        type="button"
+                                        disabled={!hasLabel}
+                                        title={
+                                          hasLabel
+                                            ? seg.value === 'both'
+                                              ? 'Visible to both Groom and Bride'
+                                              : seg.value === 'groom_only'
+                                              ? 'Visible to Groom only'
+                                              : 'Visible to Bride only'
+                                            : 'Enter choice text first'
+                                        }
+                                        onClick={() => handleSetOptionAudience(opt, seg.value)}
+                                        className={`px-2 py-0.5 text-[11px] font-semibold rounded-[4px] transition-colors whitespace-nowrap shrink-0 ${
+                                          hasLabel ? 'cursor-pointer' : 'cursor-not-allowed'
+                                        } ${
+                                          isSelected
+                                            ? seg.activeCls
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        {seg.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {allOpts.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveOption(optIdx)}
+                                  className="text-slate-400 hover:text-rose-600 text-xs px-1 cursor-pointer shrink-0"
+                                  aria-label="Remove choice"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {canSetChoiceAudience &&
+                          nonEmptyCount > 0 &&
+                          (groomVisibleCount === 0 || brideVisibleCount === 0) && (
+                            <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              <span>
+                                <strong>
+                                  {groomVisibleCount === 0 && brideVisibleCount === 0
+                                    ? 'Neither partner'
+                                    : groomVisibleCount === 0
+                                    ? 'Groom'
+                                    : 'Bride'}
+                                </strong>{' '}
+                                currently has 0 visible choices on this question. Add at least one{' '}
+                                <strong>Both</strong> or partner-specific choice, or change the
+                                question audience.
+                              </span>
+                            </div>
+                          )}
+
+                        {canSetChoiceAudience && fieldHasExclusiveChoices && (
+                          <p className="text-[11px] text-slate-500 pt-0.5">
+                            Visible counts: Groom sees{' '}
+                            <span className="font-mono-tabular font-semibold text-blue-700">
+                              {groomVisibleCount}
+                            </span>{' '}
+                            · Bride sees{' '}
+                            <span className="font-mono-tabular font-semibold text-rose-700">
+                              {brideVisibleCount}
+                            </span>
+                          </p>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-4 pt-1">
                           <button
@@ -764,9 +1792,19 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                         <Users className="w-3.5 h-3.5 text-slate-400" />
                         <select
                           value={field.audience}
-                          onChange={(e) =>
-                            updateField(field.id, { audience: e.target.value as QuestionAudience })
-                          }
+                          onChange={(e) => {
+                            const nextAudience = e.target.value as QuestionAudience;
+                            const nextHasExclusive = hasExclusiveChoiceOptions({
+                              ...field,
+                              audience: nextAudience,
+                            });
+                            updateField(field.id, {
+                              audience: nextAudience,
+                              ...(nextAudience !== 'both' || nextHasExclusive
+                                ? { mustMatchPartner: false }
+                                : {}),
+                            });
+                          }}
                           className="text-xs bg-white border border-slate-200 rounded px-2 py-1 text-slate-700"
                         >
                           <option value="both">Both Groom & Bride</option>
@@ -781,25 +1819,53 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                           Blind to couple · Counselor compares privately
                         </span>
                       ) : (
-                        field.audience === 'both' && (
-                          <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={field.mustMatchPartner}
-                              onChange={(e) =>
-                                updateField(field.id, { mustMatchPartner: e.target.checked })
-                              }
-                              className="accent-amber-600 w-3.5 h-3.5 rounded"
-                            />
-                            <span
-                              className={`text-xs font-semibold ${
-                                field.mustMatchPartner ? 'text-amber-800' : 'text-slate-600'
-                              }`}
-                            >
-                              Must match partner
-                            </span>
-                          </label>
-                        )
+                        field.audience === 'both' && (() => {
+                          const hasExclusive = hasExclusiveChoiceOptions(field);
+                          if (hasExclusive) {
+                            return (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label
+                                  className="flex items-center gap-1.5 opacity-55 cursor-not-allowed select-none"
+                                  title="Disabled while this question contains Groom-only or Bride-only choices"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={false}
+                                    disabled
+                                    onChange={() => {}}
+                                    className="accent-amber-600 w-3.5 h-3.5 rounded"
+                                  />
+                                  <span className="text-xs font-semibold text-slate-500">
+                                    Must match partner
+                                  </span>
+                                </label>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5">
+                                  <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                  <span>Disabled: Groom/Bride exclusive choices exist</span>
+                                </span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={field.mustMatchPartner}
+                                onChange={(e) =>
+                                  updateField(field.id, { mustMatchPartner: e.target.checked })
+                                }
+                                className="accent-amber-600 w-3.5 h-3.5 rounded"
+                              />
+                              <span
+                                className={`text-xs font-semibold ${
+                                  field.mustMatchPartner ? 'text-amber-800' : 'text-slate-600'
+                                }`}
+                              >
+                                Must match partner
+                              </span>
+                            </label>
+                          );
+                        })()
                       )}
 
                       {/* Required Toggle */}
@@ -825,7 +1891,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                               updateField(field.id, {
                                 allowNotApplicable: e.target.checked,
                                 notApplicableLabel:
-                                  field.notApplicableLabel || 'No middle name / Not applicable',
+                                  field.notApplicableLabel || 'Not Applicable',
                               })
                             }
                             className="accent-sky-700 w-3.5 h-3.5 rounded"
@@ -849,6 +1915,25 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                           </option>
                         ))}
                       </select>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedReportGroupId(
+                            expandedReportGroupId === field.id ? null : field.id
+                          )
+                        }
+                        className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                          field.reportGrouping?.enabled
+                            ? 'border-teal-300 bg-teal-50 text-teal-800 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3" />
+                        <span>
+                          {field.reportGrouping?.enabled ? 'Report Grouping · On' : 'Report Grouping'}
+                        </span>
+                      </button>
 
                       <button
                         type="button"
@@ -953,7 +2038,10 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                               >
                                 <option value="equals">equals</option>
                                 <option value="not_equals">does not equal</option>
+                                <option value="in">is any of (multiple)</option>
+                                <option value="not_in">is none of / except (multiple)</option>
                                 <option value="contains">contains</option>
+                                <option value="not_contains">does not contain</option>
                                 <option value="greater_than">is greater than</option>
                                 <option value="less_than">is less than</option>
                               </select>
@@ -968,12 +2056,126 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                                     },
                                   })
                                 }
-                                placeholder="Expected value"
+                                placeholder={
+                                  field.conditionalDisplay.operator === 'in' ||
+                                  field.conditionalDisplay.operator === 'not_in'
+                                    ? 'Comma-separated (e.g. None, Housekeeper, Student)'
+                                    : 'Expected value'
+                                }
                                 className="border border-slate-200 rounded px-2 py-1.5 text-xs"
                               />
                             </>
                           )}
                         </div>
+
+                        {field.conditionalDisplay &&
+                          (() => {
+                            const depField = draft.fields.find(
+                              (other) => other.id === field.conditionalDisplay?.dependsOnQuestionId
+                            );
+                            const op = field.conditionalDisplay.operator;
+                            const isMultiOp = op === 'in' || op === 'not_in';
+                            const isSingleChoiceOp = op === 'equals' || op === 'not_equals';
+                            if (!depField || (!isMultiOp && !isSingleChoiceOp)) return null;
+
+                            const depChoices: string[] =
+                              depField.type === 'occupation_sector'
+                                ? (depField.guidedOptions?.length
+                                    ? depField.guidedOptions
+                                    : OCCUPATION_SECTORS
+                                  ).map((o) => o.value)
+                                : depField.type === 'religion_group'
+                                ? (depField.guidedOptions?.length
+                                    ? depField.guidedOptions
+                                    : DEFAULT_RELIGION_OPTIONS
+                                  ).map((o) => o.value)
+                                : depField.type === 'yes_no'
+                                ? ['Yes', 'No']
+                                : depField.type === 'scale_1_5'
+                                ? ['1', '2', '3', '4', '5']
+                                : (depField.options || []).filter(Boolean);
+
+                            if (depChoices.length === 0) return null;
+
+                            const currentList = String(field.conditionalDisplay.value || '')
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            const currentLower = new Set(currentList.map((s) => s.toLowerCase()));
+
+                            const handleToggleChoice = (choice: string) => {
+                              if (!isMultiOp) {
+                                updateField(field.id, {
+                                  conditionalDisplay: {
+                                    ...field.conditionalDisplay!,
+                                    value: choice,
+                                  },
+                                });
+                                return;
+                              }
+                              const exists = currentLower.has(choice.toLowerCase());
+                              const nextList = exists
+                                ? currentList.filter(
+                                    (item) => item.toLowerCase() !== choice.toLowerCase()
+                                  )
+                                : [...currentList, choice];
+                              updateField(field.id, {
+                                conditionalDisplay: {
+                                  ...field.conditionalDisplay!,
+                                  value: nextList.join(', '),
+                                },
+                              });
+                            };
+
+                            return (
+                              <div className="pt-1 space-y-1.5">
+                                <p className="text-[11px] text-slate-500">
+                                  {op === 'not_in'
+                                    ? 'Click choices to EXCLUDE (this question appears for all other answers):'
+                                    : op === 'in'
+                                    ? 'Click choices to INCLUDE (this question appears if any selected choice is picked):'
+                                    : 'Quick-pick from parent question choices:'}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {depChoices.map((choice) => {
+                                    const active = isMultiOp
+                                      ? currentLower.has(choice.toLowerCase())
+                                      : String(field.conditionalDisplay?.value || '')
+                                          .trim()
+                                          .toLowerCase() === choice.toLowerCase();
+                                    const choiceAud =
+                                      depField.audience === 'both'
+                                        ? getOptionAudience(depField, choice)
+                                        : 'both';
+                                    const audSuffix =
+                                      choiceAud === 'groom_only'
+                                        ? ' · Groom'
+                                        : choiceAud === 'bride_only'
+                                        ? ' · Bride'
+                                        : '';
+                                    return (
+                                      <button
+                                        key={choice}
+                                        type="button"
+                                        onClick={() => handleToggleChoice(choice)}
+                                        className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                                          active
+                                            ? op === 'not_in' || op === 'not_equals'
+                                              ? 'border-rose-300 bg-rose-50 text-rose-800 font-semibold'
+                                              : 'border-slate-900 bg-slate-900 text-white font-semibold'
+                                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {active && (op === 'not_in' || op === 'not_equals')
+                                          ? `✕ ${choice}${audSuffix}`
+                                          : `${choice}${audSuffix}`}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })()}
                       </div>
 
                       {/* Conditional Alert Rules */}
@@ -1022,7 +2224,10 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                             >
                               <option value="equals">equals</option>
                               <option value="not_equals">not equals</option>
+                              <option value="in">is any of (list)</option>
+                              <option value="not_in">is none of (list)</option>
                               <option value="contains">contains</option>
+                              <option value="not_contains">not contains</option>
                               <option value="less_than">&lt; (less than)</option>
                               <option value="greater_than">&gt; (greater than)</option>
                             </select>
@@ -1036,7 +2241,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                                   ),
                                 })
                               }
-                              placeholder="Value (e.g. 18 or No)"
+                              placeholder="Value (e.g. 18 or None, Student)"
                               className="sm:col-span-3 border border-slate-200 bg-white rounded px-2 py-1 text-xs"
                             />
                             <input
@@ -1070,6 +2275,16 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                       </div>
                     </div>
                   )}
+
+                  {/* Expanded Report Grouping Rules */}
+                  {expandedReportGroupId === field.id && (
+                    <ReportGroupingEditor
+                      field={field}
+                      onChange={(nextGrouping) =>
+                        updateField(field.id, { reportGrouping: nextGrouping })
+                      }
+                    />
+                  )}
                 </div>
               );
             })}
@@ -1079,18 +2294,39 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
         {/* Quick Block Add Footer */}
         <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-slate-500 mr-1">Add question block:</span>
-          {QUESTION_TYPE_OPTIONS.slice(0, 8).map((opt) => (
+          {QUESTION_TYPE_OPTIONS.map((opt) => (
             <button
               key={opt.value}
               type="button"
               onClick={() => handleAddField(opt.value)}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition cursor-pointer whitespace-nowrap"
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                opt.value === 'address_ph_foreign'
+                  ? 'text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 font-semibold'
+                  : opt.value === 'occupation_sector'
+                  ? 'text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 font-semibold'
+                  : opt.value === 'religion_group'
+                  ? 'text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 font-semibold'
+                  : opt.value === 'phone_ph'
+                  ? 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold'
+                  : opt.value === 'likert_matrix'
+                  ? 'text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 font-semibold'
+                  : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+              }`}
             >
               + {opt.label}
             </button>
           ))}
         </div>
       </div>
+
+      <FormReviewPreviewModal
+        open={reviewModalOpen}
+        onClose={() => setReviewModalOpen(false)}
+        draftForm={draft}
+        municipalities={municipalities}
+        activeMunicipality={activeMunicipality}
+        initialStageFilter={stageFilter}
+      />
     </div>
   );
 };

@@ -1,10 +1,24 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
+import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { ILOILO_MUNICIPALITY_CATALOG } from '../data/iloiloPresets';
 import { ILOILO_DISTRICT_LIST } from './IloiloDistrictMap';
 import { checkSupabaseHealth, SupabaseHealthResult } from '../lib/supabase';
-import { UserRole } from '../types';
+import { Municipality, User, UserRole } from '../types';
 import { isSafeImageUrl, readAndCompressLogoFile } from '../utils/pmocUtils';
+import {
+  ALL_PROVINCE_SCOPE,
+  formatStaffScopeSummary,
+  getUserAssignedDistricts,
+  getUserAssignedMunicipalityIds,
+  isUserUnassigned,
+  parseStaffScopes,
+  userCanSignInAtDistrict,
+  userCanSignInAtProvince,
+  userDirectlyAssignedToMunicipality,
+  userHasProvinceWideScope,
+} from '../utils/staffScopeUtils';
+import { DistrictSandboxControlPanel } from './DistrictSandboxControlPanel';
 import {
   Building2,
   UserPlus,
@@ -22,25 +36,138 @@ import {
   ShieldCheck,
   Users,
   CornerDownRight,
+  MapPin,
+  X,
+  Compass,
+  SlidersHorizontal,
+  Copy,
+  Check,
+  Lock,
+  FlaskConical,
 } from 'lucide-react';
 
-export const SuperAdminConsole: React.FC = () => {
+export type AdminSectionTab = 'staff' | 'municipalities' | 'districts' | 'sandbox' | 'system';
+
+const DISTRICTS_ONLY = ILOILO_DISTRICT_LIST.filter((d) => d !== 'All Districts');
+
+function getDistrictRank(districtName: string): number {
+  const idx = DISTRICTS_ONLY.indexOf(districtName as (typeof DISTRICTS_ONLY)[number]);
+  return idx >= 0 ? idx : DISTRICTS_ONLY.length;
+}
+
+function compareMunicipalitiesByDistrictAndName(a: Municipality, b: Municipality): number {
+  const rankDiff = getDistrictRank(a.district) - getDistrictRank(b.district);
+  if (rankDiff !== 0) return rankDiff;
+  const distDiff = a.district.localeCompare(b.district);
+  if (distDiff !== 0) return distDiff;
+  return a.name.localeCompare(b.name);
+}
+
+const ROLE_PRIORITY_PROVINCE: Record<UserRole, number> = {
+  super_admin: 0,
+  province_manager: 1,
+  district_supervisor: 2,
+  municipal_encoder: 3,
+  municipal_assistant: 4,
+};
+
+const ROLE_PRIORITY_DISTRICT: Record<UserRole, number> = {
+  super_admin: 0,
+  district_supervisor: 1,
+  province_manager: 2,
+  municipal_encoder: 3,
+  municipal_assistant: 4,
+};
+
+const ROLE_PRIORITY_MUNICIPALITY: Record<UserRole, number> = {
+  super_admin: 0,
+  municipal_encoder: 1,
+  province_manager: 2,
+  district_supervisor: 3,
+  municipal_assistant: 4,
+};
+
+function sortByRoleAndName(list: User[], priority: Record<UserRole, number>): User[] {
+  return [...list].sort((a, b) => {
+    const roleDiff = (priority[a.role] ?? 9) - (priority[b.role] ?? 9);
+    if (roleDiff !== 0) return roleDiff;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+interface StaffHierarchyRow {
+  user: User;
+  tier: 'province' | 'district' | 'municipality' | 'unassigned';
+  primaryMunicipalityName?: string;
+  isAssistantNested: boolean;
+}
+
+interface StaffHierarchySection {
+  key: string;
+  title: string;
+  subtitle: string;
+  accent: 'province' | 'district' | 'unassigned';
+  rows: StaffHierarchyRow[];
+}
+
+function getRoleShortBadge(role: UserRole): string {
+  if (role === 'province_manager') return 'Manager';
+  if (role === 'district_supervisor') return 'Supervisor';
+  if (role === 'municipal_assistant') return 'Assistant';
+  return 'Encoder';
+}
+
+function getRoleFullLabel(role: UserRole): string {
+  if (role === 'province_manager') return 'Province Manager';
+  if (role === 'district_supervisor') return 'District Supervisor';
+  if (role === 'municipal_assistant') return 'Assistant Encoder';
+  return 'Municipal Encoder';
+}
+
+interface SuperAdminConsoleProps {
+  initialTab?: AdminSectionTab;
+}
+
+export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab }) => {
   const {
     isSuperAdmin,
     municipalities,
     users,
+    liveRequests,
+    isMunicipalityInSandbox,
     superAdminIconUrl,
     updateSuperAdminIcon,
     createMunicipality,
     removeMunicipality,
     createEncoderAccount,
+    updateStaffAssignments,
     updateEncoderStatus,
     resetEncoderPassword,
     removeEncoderAccount,
+    staffPasswords,
+    isStaffVaultUnlocked,
+    unlockStaffVault,
   } = useIUPOD();
-  const [iconBusy, setIconBusy] = useState(false);
 
-  // Municipality creation state
+  // Active sub-section tab for effortless navigation
+  const [activeTab, setActiveTab] = useState<AdminSectionTab>(initialTab || 'staff');
+
+  React.useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  // Collapsible creation drawers
+  const [showAddStaffForm, setShowAddStaffForm] = useState(false);
+  const [showAddMuniForm, setShowAddMuniForm] = useState(false);
+
+  // Branding & System state
+  const [iconBusy, setIconBusy] = useState(false);
+  const [health, setHealth] = useState<SupabaseHealthResult | null>(null);
+  const [checkingDb, setCheckingDb] = useState(false);
+
+  // Municipality creation & filters
   const [selectedCatalogName, setSelectedCatalogName] = useState(
     ILOILO_MUNICIPALITY_CATALOG[0].name
   );
@@ -49,34 +176,53 @@ export const SuperAdminConsole: React.FC = () => {
   const [hallAddress, setHallAddress] = useState('');
   const [contactNum, setContactNum] = useState('');
   const [muniBusy, setMuniBusy] = useState(false);
+  const [muniSearch, setMuniSearch] = useState('');
+  const [muniDistrictFilter, setMuniDistrictFilter] = useState<string>('all');
+  const [showUncoveredOnly, setShowUncoveredOnly] = useState(false);
 
-  // Staff provisioning state (simplified: no email/username required)
+  // Quick-assign staff pickers inside municipality cards or district cards
+  const [assignPickerMuniId, setAssignPickerMuniId] = useState<string | null>(null);
+  const [muniPickerSearch, setMuniPickerSearch] = useState('');
+  const [assignPickerDistrict, setAssignPickerDistrict] = useState<string | null>(null);
+  const [districtPickerSearch, setDistrictPickerSearch] = useState('');
+  const [quickAssignBusyId, setQuickAssignBusyId] = useState<string | null>(null);
+
+  // Independent Staff creation state
   const [staffRole, setStaffRole] = useState<UserRole>('municipal_encoder');
   const [encName, setEncName] = useState('');
+  const [encDesignation, setEncDesignation] = useState('');
   const [encPassword, setEncPassword] = useState('');
   const [showEncPassword, setShowEncPassword] = useState(false);
-  const [encMuniId, setEncMuniId] = useState(municipalities[0]?.id || '');
-  const [supDistrict, setSupDistrict] = useState('1st Congressional District');
+  const [initialScopes, setInitialScopes] = useState<string[]>([]);
   const [encBusy, setEncBusy] = useState(false);
+
+  // Inline multi-assignment editor & password reset per staff row
+  const [editingAssignUserId, setEditingAssignUserId] = useState<string | null>(null);
+  const [draftScopes, setDraftScopes] = useState<string[]>([]);
+  const [savingAssign, setSavingAssign] = useState(false);
 
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [newPassValue, setNewPassValue] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [showResetPass, setShowResetPass] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(true);
+  const [copiedPasswordId, setCopiedPasswordId] = useState<string | null>(null);
+  const [vaultUnlockInput, setVaultUnlockInput] = useState('');
+  const [vaultUnlockBusy, setVaultUnlockBusy] = useState(false);
+  const [roleFilter, setRoleFilter] = useState<'all' | 'unassigned' | UserRole>('all');
   const [staffSearch, setStaffSearch] = useState('');
   const staffNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [health, setHealth] = useState<SupabaseHealthResult | null>(null);
-  const [checkingDb, setCheckingDb] = useState(false);
 
   const staffAccounts = useMemo(
     () => users.filter((u) => u.role !== 'super_admin'),
     [users]
   );
 
-  const roleCounts: Record<UserRole, number> = useMemo(
+  const roleCounts = useMemo(
     () => ({
       super_admin: 0,
+      unassigned: staffAccounts.filter((u) => isUserUnassigned(u)).length,
       municipal_encoder: staffAccounts.filter((u) => u.role === 'municipal_encoder').length,
       municipal_assistant: staffAccounts.filter((u) => u.role === 'municipal_assistant').length,
       district_supervisor: staffAccounts.filter((u) => u.role === 'district_supervisor').length,
@@ -85,20 +231,248 @@ export const SuperAdminConsole: React.FC = () => {
     [staffAccounts]
   );
 
+  const uncoveredMunicipalityCount = useMemo(() => {
+    return municipalities.filter((m) => {
+      const hasDirect = staffAccounts.some((u) => userDirectlyAssignedToMunicipality(u, m.id));
+      const hasDist = staffAccounts.some((u) => userCanSignInAtDistrict(u, m.district));
+      return !hasDirect && !hasDist;
+    }).length;
+  }, [municipalities, staffAccounts]);
+
+  const orderedMunicipalities = useMemo(
+    () => [...municipalities].sort(compareMunicipalitiesByDistrictAndName),
+    [municipalities]
+  );
+
+  const orderedDistrictNames = useMemo(() => {
+    const extraDistricts = Array.from(
+      new Set(
+        orderedMunicipalities
+          .map((m) => m.district)
+          .filter((d) => Boolean(d) && !DISTRICTS_ONLY.includes(d as (typeof DISTRICTS_ONLY)[number]))
+      )
+    ).sort((a, b) => a.localeCompare(b));
+    return [...DISTRICTS_ONLY, ...extraDistricts];
+  }, [orderedMunicipalities]);
+
   const filteredStaff = useMemo(() => {
     const q = staffSearch.trim().toLowerCase();
     return staffAccounts.filter((u) => {
-      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (roleFilter === 'unassigned') {
+        if (!isUserUnassigned(u)) return false;
+      } else if (roleFilter !== 'all' && u.role !== roleFilter) {
+        return false;
+      }
       if (!q) return true;
-      const muni = municipalities.find((m) => m.id === u.municipalityId);
+      const summary = formatStaffScopeSummary(u, orderedMunicipalities).toLowerCase();
       return (
         u.name.toLowerCase().includes(q) ||
         u.designation.toLowerCase().includes(q) ||
-        (muni?.name || '').toLowerCase().includes(q) ||
+        summary.includes(q) ||
         u.municipalityId.toLowerCase().includes(q)
       );
     });
-  }, [staffAccounts, roleFilter, staffSearch, municipalities]);
+  }, [staffAccounts, roleFilter, staffSearch, orderedMunicipalities]);
+
+  // Hierarchical Staff Pool arrangement:
+  // 1. Province-Wide staff
+  // 2. Each Congressional District (1st–5th):
+  //    a) District Supervisors / District-level staff first
+  //    b) Each Municipality in canonical order, with Encoders followed immediately by their Assistants
+  // 3. Unassigned staff at the bottom
+  const staffHierarchySections = useMemo<StaffHierarchySection[]>(() => {
+    const muniById = new Map<string, Municipality>();
+    const muniOrderIdx = new Map<string, number>();
+    orderedMunicipalities.forEach((m, idx) => {
+      muniById.set(m.id, m);
+      muniOrderIdx.set(m.id, idx);
+    });
+
+    const provinceBucket: User[] = [];
+    const districtLevelMap = new Map<string, User[]>();
+    const muniStaffMap = new Map<string, User[]>();
+    const unassignedBucket: User[] = [];
+
+    for (const user of filteredStaff) {
+      if (userHasProvinceWideScope(user)) {
+        provinceBucket.push(user);
+        continue;
+      }
+
+      const assignedDistricts = getUserAssignedDistricts(user);
+      if (assignedDistricts.length > 0) {
+        const primaryDistrict = [...assignedDistricts].sort((a, b) => {
+          const rankDiff = getDistrictRank(a) - getDistrictRank(b);
+          return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
+        })[0];
+        const bucket = districtLevelMap.get(primaryDistrict) || [];
+        bucket.push(user);
+        districtLevelMap.set(primaryDistrict, bucket);
+        continue;
+      }
+
+      const assignedMuniIds = getUserAssignedMunicipalityIds(user);
+      const matchedMunis = assignedMuniIds
+        .map((id) => muniById.get(id))
+        .filter((m): m is Municipality => Boolean(m));
+
+      if (matchedMunis.length > 0) {
+        matchedMunis.sort(
+          (a, b) => (muniOrderIdx.get(a.id) ?? 9999) - (muniOrderIdx.get(b.id) ?? 9999)
+        );
+        const primaryMuni = matchedMunis[0];
+        const bucket = muniStaffMap.get(primaryMuni.id) || [];
+        bucket.push(user);
+        muniStaffMap.set(primaryMuni.id, bucket);
+        continue;
+      }
+
+      unassignedBucket.push(user);
+    }
+
+    const sections: StaffHierarchySection[] = [];
+
+    if (provinceBucket.length > 0) {
+      const sortedProvince = sortByRoleAndName(provinceBucket, ROLE_PRIORITY_PROVINCE);
+      sections.push({
+        key: 'province_wide',
+        title: 'Province-Wide',
+        subtitle: `${sortedProvince.length} ${sortedProvince.length === 1 ? 'account' : 'accounts'}`,
+        accent: 'province',
+        rows: sortedProvince.map((user) => ({
+          user,
+          tier: 'province',
+          isAssistantNested: false,
+        })),
+      });
+    }
+
+    const allDistrictKeys = Array.from(
+      new Set([...orderedDistrictNames, ...Array.from(districtLevelMap.keys())])
+    ).sort((a, b) => {
+      const rankDiff = getDistrictRank(a) - getDistrictRank(b);
+      return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
+    });
+
+    for (const distName of allDistrictKeys) {
+      const distRows: StaffHierarchyRow[] = [];
+      const distStaff = sortByRoleAndName(
+        districtLevelMap.get(distName) || [],
+        ROLE_PRIORITY_DISTRICT
+      );
+
+      for (const user of distStaff) {
+        distRows.push({
+          user,
+          tier: 'district',
+          isAssistantNested: user.role === 'municipal_assistant',
+        });
+      }
+
+      const distMunis = orderedMunicipalities.filter((m) => m.district === distName);
+      let municipalCount = 0;
+
+      for (const muni of distMunis) {
+        const muniUsers = muniStaffMap.get(muni.id);
+        if (!muniUsers || muniUsers.length === 0) continue;
+
+        const nonAssistants = sortByRoleAndName(
+          muniUsers.filter((u) => u.role !== 'municipal_assistant'),
+          ROLE_PRIORITY_MUNICIPALITY
+        );
+        const assistants = [...muniUsers.filter((u) => u.role === 'municipal_assistant')].sort(
+          (a, b) => a.name.localeCompare(b.name)
+        );
+
+        for (const enc of nonAssistants) {
+          distRows.push({
+            user: enc,
+            tier: 'municipality',
+            primaryMunicipalityName: muni.name,
+            isAssistantNested: false,
+          });
+          municipalCount += 1;
+        }
+        for (const asst of assistants) {
+          distRows.push({
+            user: asst,
+            tier: 'municipality',
+            primaryMunicipalityName: muni.name,
+            isAssistantNested: true,
+          });
+          municipalCount += 1;
+        }
+      }
+
+      if (distRows.length > 0) {
+        const parts: string[] = [];
+        if (distStaff.length > 0) {
+          const allSupervisors = distStaff.every((u) => u.role === 'district_supervisor');
+          parts.push(
+            allSupervisors
+              ? `${distStaff.length} ${distStaff.length === 1 ? 'Supervisor' : 'Supervisors'}`
+              : `${distStaff.length} District Staff`
+          );
+        }
+        if (municipalCount > 0) {
+          parts.push(`${municipalCount} Municipal Staff`);
+        }
+        sections.push({
+          key: `district:${distName}`,
+          title: distName,
+          subtitle: parts.join(' · '),
+          accent: 'district',
+          rows: distRows,
+        });
+      }
+    }
+
+    if (unassignedBucket.length > 0) {
+      const sortedUnassigned = sortByRoleAndName(unassignedBucket, ROLE_PRIORITY_PROVINCE);
+      sections.push({
+        key: 'unassigned_pool',
+        title: 'Unassigned Staff Pool',
+        subtitle: `${sortedUnassigned.length} available for deployment`,
+        accent: 'unassigned',
+        rows: sortedUnassigned.map((user) => ({
+          user,
+          tier: 'unassigned',
+          isAssistantNested: user.role === 'municipal_assistant',
+        })),
+      });
+    }
+
+    return sections;
+  }, [filteredStaff, orderedMunicipalities, orderedDistrictNames]);
+
+  const filteredMunicipalities = useMemo(() => {
+    const q = muniSearch.trim().toLowerCase();
+    return orderedMunicipalities.filter((m) => {
+      if (muniDistrictFilter !== 'all' && m.district !== muniDistrictFilter) return false;
+      if (showUncoveredOnly) {
+        const hasDirect = staffAccounts.some((u) => userDirectlyAssignedToMunicipality(u, m.id));
+        const hasDist = staffAccounts.some((u) => userCanSignInAtDistrict(u, m.district));
+        if (hasDirect || hasDist) return false;
+      }
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.district.toLowerCase().includes(q) ||
+        (m.hallAddress || '').toLowerCase().includes(q)
+      );
+    });
+  }, [orderedMunicipalities, muniSearch, muniDistrictFilter, showUncoveredOnly, staffAccounts]);
+
+  const groupedMunicipalitiesByDistrict = useMemo(() => {
+    const groups: Array<{ district: string; items: Municipality[] }> = [];
+    for (const distName of orderedDistrictNames) {
+      const items = filteredMunicipalities.filter((m) => m.district === distName);
+      if (items.length > 0) {
+        groups.push({ district: distName, items });
+      }
+    }
+    return groups;
+  }, [filteredMunicipalities, orderedDistrictNames]);
 
   if (!isSuperAdmin) {
     return (
@@ -110,16 +484,49 @@ export const SuperAdminConsole: React.FC = () => {
 
   const handleRoleSelect = (role: UserRole) => {
     setStaffRole(role);
+    setInitialScopes([]);
   };
 
-  const quickAssignSupervisorOrManager = (
-    role: 'province_manager' | 'district_supervisor',
-    districtName?: string
+  const toggleInitialScope = (token: string) => {
+    setInitialScopes((prev) => {
+      if (token === ALL_PROVINCE_SCOPE) {
+        return prev.includes(ALL_PROVINCE_SCOPE) ? [] : [ALL_PROVINCE_SCOPE];
+      }
+      const withoutAll = prev.filter((s) => s !== ALL_PROVINCE_SCOPE);
+      return withoutAll.includes(token)
+        ? withoutAll.filter((s) => s !== token)
+        : [...withoutAll, token];
+    });
+  };
+
+  const toggleDraftScope = (token: string) => {
+    setDraftScopes((prev) => {
+      if (token === ALL_PROVINCE_SCOPE) {
+        return prev.includes(ALL_PROVINCE_SCOPE) ? [] : [ALL_PROVINCE_SCOPE];
+      }
+      const withoutAll = prev.filter((s) => s !== ALL_PROVINCE_SCOPE);
+      return withoutAll.includes(token)
+        ? withoutAll.filter((s) => s !== token)
+        : [...withoutAll, token];
+    });
+  };
+
+  const openNewStaffForScope = (
+    role: 'province_manager' | 'district_supervisor' | 'municipal_encoder',
+    scopeToken?: string
   ) => {
     setStaffRole(role);
-    if (districtName) setSupDistrict(districtName);
+    setInitialScopes(
+      role === 'province_manager' && !scopeToken
+        ? [ALL_PROVINCE_SCOPE]
+        : scopeToken
+        ? [scopeToken]
+        : []
+    );
+    setActiveTab('staff');
+    setShowAddStaffForm(true);
     setNotice(null);
-    window.setTimeout(() => staffNameInputRef.current?.focus(), 40);
+    window.setTimeout(() => staffNameInputRef.current?.focus(), 60);
   };
 
   const handleQuickAddCatalog = async (e: React.FormEvent) => {
@@ -145,8 +552,11 @@ export const SuperAdminConsole: React.FC = () => {
       setCustomMuniName('');
       setHallAddress('');
       setContactNum('');
-      setEncMuniId(res.municipality.id);
-      setNotice({ type: 'ok', text: `Municipality of ${chosenName} added to Supabase.` });
+      setShowAddMuniForm(false);
+      setNotice({
+        type: 'ok',
+        text: `Municipality of ${chosenName} added. You can now assign any Encoder, Supervisor, or Manager to it anytime.`,
+      });
     } else {
       setNotice({ type: 'err', text: res.error || 'Could not create municipality.' });
     }
@@ -156,36 +566,160 @@ export const SuperAdminConsole: React.FC = () => {
     e.preventDefault();
     setNotice(null);
 
-    let scopeTarget = 'all';
-    if (staffRole === 'municipal_encoder' || staffRole === 'municipal_assistant') {
-      const targetMuni = encMuniId || municipalities[0]?.id;
-      if (!targetMuni) {
-        setNotice({ type: 'err', text: 'Create a municipality first before assigning municipal staff.' });
-        return;
-      }
-      scopeTarget = targetMuni;
-    } else if (staffRole === 'district_supervisor') {
-      scopeTarget = supDistrict;
-    }
-
     setEncBusy(true);
     const res = await createEncoderAccount({
       name: encName,
       password: encPassword,
       role: staffRole,
-      municipalityId: scopeTarget,
+      assignedScopes: initialScopes,
+      designation: encDesignation.trim() || undefined,
     });
     setEncBusy(false);
 
     if (res.success && res.user) {
       setEncName('');
+      setEncDesignation('');
       setEncPassword('');
+      setInitialScopes([]);
+      setShowAddStaffForm(false);
+      const scopeSummary = formatStaffScopeSummary(res.user, municipalities);
       setNotice({
         type: 'ok',
-        text: `Account created for ${res.user.name} (${res.user.designation}).`,
+        text: `Account created for ${res.user.name} (${scopeSummary}).`,
       });
     } else {
       setNotice({ type: 'err', text: res.error || 'Could not create staff account.' });
+    }
+  };
+
+  const handleQuickAssignToMunicipality = async (staff: User, muniId: string, muniName: string) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${muniId}:${staff.id}`);
+    const existing = parseStaffScopes(staff.municipalityId).filter(
+      (s) => s !== ALL_PROVINCE_SCOPE
+    );
+    const nextScopes = existing.includes(muniId) ? existing : [...existing, muniId];
+    const res = await updateStaffAssignments(staff.id, nextScopes);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `${staff.name} (${getRoleShortBadge(staff.role)}) assigned to Municipality of ${muniName}.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not assign staff to municipality.' });
+    }
+  };
+
+  const handleQuickUnassignFromMunicipality = async (
+    staff: User,
+    muniId: string,
+    muniName: string
+  ) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${muniId}:${staff.id}`);
+    const nextScopes = parseStaffScopes(staff.municipalityId).filter((s) => s !== muniId);
+    const res = await updateStaffAssignments(staff.id, nextScopes);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `Removed ${staff.name} from Municipality of ${muniName}. Their account remains active in the staff pool.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not unassign staff.' });
+    }
+  };
+
+  const handleQuickAssignToDistrict = async (staff: User, districtName: string) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${districtName}:${staff.id}`);
+    const existing = parseStaffScopes(staff.municipalityId).filter(
+      (s) => s !== ALL_PROVINCE_SCOPE
+    );
+    const nextScopes = existing.includes(districtName) ? existing : [...existing, districtName];
+    const res = await updateStaffAssignments(staff.id, nextScopes);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `${staff.name} (${getRoleShortBadge(staff.role)}) assigned to ${districtName}.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not assign staff to district.' });
+    }
+  };
+
+  const handleQuickUnassignFromDistrict = async (staff: User, districtName: string) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${districtName}:${staff.id}`);
+    const nextScopes = parseStaffScopes(staff.municipalityId).filter((s) => s !== districtName);
+    const res = await updateStaffAssignments(staff.id, nextScopes);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `Removed ${staff.name} from ${districtName}. Their account remains active in the staff pool.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not unassign staff from district.' });
+    }
+  };
+
+  const handleQuickAssignToProvince = async (staff: User) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${ALL_PROVINCE_SCOPE}:${staff.id}`);
+    const res = await updateStaffAssignments(staff.id, [ALL_PROVINCE_SCOPE]);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `${staff.name} is now assigned to Province-Wide coverage.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not assign province coverage.' });
+    }
+  };
+
+  const handleQuickUnassignFromProvince = async (staff: User) => {
+    setNotice(null);
+    setQuickAssignBusyId(`${ALL_PROVINCE_SCOPE}:${staff.id}`);
+    const nextScopes = parseStaffScopes(staff.municipalityId).filter(
+      (s) => s !== ALL_PROVINCE_SCOPE
+    );
+    const res = await updateStaffAssignments(staff.id, nextScopes);
+    setQuickAssignBusyId(null);
+
+    if (res.success) {
+      setNotice({
+        type: 'ok',
+        text: `Removed ${staff.name} from Province-Wide coverage.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not unassign staff.' });
+    }
+  };
+
+  const handleSaveRowAssignments = async (staff: User) => {
+    setNotice(null);
+    setSavingAssign(true);
+    const res = await updateStaffAssignments(staff.id, draftScopes);
+    setSavingAssign(false);
+
+    if (res.success && res.user) {
+      setEditingAssignUserId(null);
+      setDraftScopes([]);
+      setNotice({
+        type: 'ok',
+        text: `Updated assignments for ${staff.name}: ${formatStaffScopeSummary(res.user, municipalities)}.`,
+      });
+    } else {
+      setNotice({ type: 'err', text: res.error || 'Could not update assignments.' });
     }
   };
 
@@ -196,419 +730,1117 @@ export const SuperAdminConsole: React.FC = () => {
     setCheckingDb(false);
   };
 
+  const navTabs: Array<{
+    id: AdminSectionTab;
+    label: string;
+    count?: number;
+    Icon: React.FC<{ className?: string }>;
+  }> = [
+    { id: 'staff', label: 'Staff Pool', count: staffAccounts.length, Icon: Users },
+    { id: 'municipalities', label: 'Municipalities', count: municipalities.length, Icon: Building2 },
+    { id: 'districts', label: 'District Coverage', count: DISTRICTS_ONLY.length, Icon: Compass },
+    {
+      id: 'sandbox',
+      label: 'Sandbox & Go-Live',
+      count: (() => {
+        const pending = Object.keys(liveRequests).filter((id) =>
+          isMunicipalityInSandbox(id)
+        ).length;
+        if (pending > 0) return pending;
+        const sandboxCount = municipalities.filter((m) => isMunicipalityInSandbox(m.id)).length;
+        return sandboxCount > 0 ? sandboxCount : undefined;
+      })(),
+      Icon: FlaskConical,
+    },
+    { id: 'system', label: 'Branding & System', Icon: SlidersHorizontal },
+  ];
+
+  const provinceStaff = useMemo(
+    () =>
+      sortByRoleAndName(
+        staffAccounts.filter((u) => userCanSignInAtProvince(u)),
+        ROLE_PRIORITY_PROVINCE
+      ),
+    [staffAccounts]
+  );
+
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">
-            Super Admin · Municipalities &amp; Independent Encoders
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Register Iloilo municipalities and assign encoders/schedulers who work independently within their assigned LGU.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleCheckDb}
-          disabled={checkingDb}
-          className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${checkingDb ? 'animate-spin' : ''}`} />
-          <span>{checkingDb ? 'Checking Supabase...' : 'Check Supabase Health'}</span>
-        </button>
-      </div>
-
-      {/* Super Admin I-UPOD Login Icon Customization */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          {isSafeImageUrl(superAdminIconUrl) ? (
-            <img
-              src={superAdminIconUrl}
-              alt="I-UPOD Icon"
-              referrerPolicy="no-referrer"
-              className="w-12 h-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
-            />
-          ) : (
-            <span className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold tracking-tight shrink-0">
-              I-UPOD
-            </span>
-          )}
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              Super Admin Login Icon (&ldquo;I-UPOD&rdquo;)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              This icon appears on the login page header and opens the Super Admin sign-in dialog when clicked.
+    <div className="space-y-5">
+      {/* Clean Page Header & Sub-Navigation */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <h1 className="text-xl font-bold text-slate-900">Municipalities &amp; Staff</h1>
+            <p className="text-xs text-slate-500 max-w-2xl">
+              Municipalities and staff accounts are managed independently—assign or reassign any Encoder, Supervisor, or Manager across one or multiple LGUs and Congressional Districts anytime.
             </p>
           </div>
+
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-medium tabular-nums shrink-0">
+            <span>
+              <strong className="text-slate-900">{municipalities.length}</strong> Municipalities
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <strong className="text-slate-900">{staffAccounts.length}</strong> Staff
+            </span>
+            {roleCounts.unassigned > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('staff');
+                    setRoleFilter('unassigned');
+                  }}
+                  className="text-amber-700 hover:underline font-semibold cursor-pointer"
+                >
+                  {roleCounts.unassigned} Unassigned
+                </button>
+              </>
+            )}
+            {uncoveredMunicipalityCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('municipalities');
+                    setShowUncoveredOnly(true);
+                  }}
+                  className="text-amber-700 hover:underline font-semibold cursor-pointer"
+                >
+                  {uncoveredMunicipalityCount} Needs Coverage
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <label className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer">
-            <ImagePlus className="w-3.5 h-3.5" />
-            <span>{iconBusy ? 'Uploading...' : 'Upload Icon'}</span>
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              disabled={iconBusy}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (!file) return;
-                setNotice(null);
-                setIconBusy(true);
-                try {
-                  const dataUrl = await readAndCompressLogoFile(file, 256);
-                  const res = await updateSuperAdminIcon(dataUrl);
-                  if (res.success) {
-                    setNotice({ type: 'ok', text: 'I-UPOD Super Admin icon updated on login page.' });
-                  } else {
-                    setNotice({ type: 'err', text: res.error || 'Could not save icon.' });
-                  }
-                } catch (err: any) {
-                  setNotice({ type: 'err', text: err?.message || 'Invalid image file.' });
-                } finally {
-                  setIconBusy(false);
-                }
-              }}
-            />
-          </label>
-          {isSafeImageUrl(superAdminIconUrl) && (
-            <button
-              type="button"
-              disabled={iconBusy}
-              onClick={async () => {
-                setIconBusy(true);
-                const res = await updateSuperAdminIcon(undefined);
-                setIconBusy(false);
-                if (res.success) {
-                  setNotice({ type: 'ok', text: 'Reverted to default I-UPOD text icon.' });
-                }
-              }}
-              className="px-3 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 rounded-lg cursor-pointer"
-            >
-              Reset to Text
-            </button>
-          )}
+        {/* Section Tabs */}
+        <div
+          role="tablist"
+          aria-label="Municipalities and Staff sections"
+          className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl w-full sm:w-fit"
+        >
+          {navTabs.map(({ id, label, count, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(id)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+                {typeof count === 'number' && (
+                  <span
+                    className={`font-mono-tabular text-[11px] ${
+                      active ? 'text-slate-500' : 'text-slate-400'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {health && (
-        <div
-          className={`p-4 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-            health.connected
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <div className="flex items-center gap-2 font-semibold">
-            {health.connected ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600" />
-            )}
-            <span>{health.message}</span>
-          </div>
-          {health.tableCounts && (
-            <div className="font-mono-tabular text-[11px] flex flex-wrap gap-3">
-              {Object.entries(health.tableCounts).map(([t, c]) => (
-                <span key={t}>
-                  {t}: <strong>{c}</strong>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
+      {/* Dismissible Status Notice */}
       {notice && (
         <div
-          className={`p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
             notice.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
-          {notice.type === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          )}
-          <span>{notice.text}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            {notice.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss message"
+            className="p-1 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Provision Municipalities */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <Building2 className="w-4 h-4 text-slate-700" />
-              <span>1. Add Municipality</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Select an Iloilo municipality or type a custom name.
-            </p>
-          </div>
-
-          <form onSubmit={handleQuickAddCatalog} className="space-y-3 text-xs">
+      {/* =====================================================================
+          TAB 1: STAFF POOL
+         ===================================================================== */}
+      {activeTab === 'staff' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          {/* Toolbar */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Iloilo Municipality Catalog
-              </label>
-              <select
-                value={selectedCatalogName}
-                onChange={(e) => setSelectedCatalogName(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-              >
-                {ILOILO_MUNICIPALITY_CATALOG.map((item) => (
-                  <option key={item.name} value={item.name}>
-                    {item.name} ({item.district})
-                  </option>
-                ))}
-              </select>
+              <h2 className="text-base font-bold text-slate-900">Independent Staff Pool</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Search, filter by role, create accounts, or click <strong>Assign</strong> on any person to manage their LGUs and Districts.
+              </p>
             </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Or Custom Municipality Name
-              </label>
-              <input
-                type="text"
-                value={customMuniName}
-                onChange={(e) => setCustomMuniName(e.target.value)}
-                placeholder="Leave blank to use selected catalog item"
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Hall Address</label>
-                <input
-                  type="text"
-                  value={hallAddress}
-                  onChange={(e) => setHallAddress(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full p-2.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Office Contact</label>
-                <input
-                  type="text"
-                  value={contactNum}
-                  onChange={(e) => setContactNum(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full p-2.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-            </div>
-
             <button
-              type="submit"
-              disabled={muniBusy}
-              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+              type="button"
+              onClick={() => {
+                setShowAddStaffForm((prev) => !prev);
+                setNotice(null);
+              }}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4" />
-              <span>{muniBusy ? 'Adding...' : 'Add Municipality'}</span>
+              {showAddStaffForm ? (
+                <>
+                  <X className="w-4 h-4" />
+                  <span>Close Form</span>
+                </>
+              ) : (
+                <>
+                  <UserPlus className="w-4 h-4" />
+                  <span>New Staff Account</span>
+                </>
+              )}
             </button>
-          </form>
+          </div>
 
-          <div className="pt-3 border-t border-slate-200 space-y-2">
-            <h3 className="text-xs font-bold text-slate-700">
-              Registered Municipalities ({municipalities.length})
-            </h3>
-            {municipalities.length === 0 ? (
-              <p className="text-xs text-slate-400">None created yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                {municipalities.map((m) => (
-                  <div key={m.id} className="py-2 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-slate-900">{m.name}</p>
-                      <p className="text-[11px] text-slate-500">{m.district}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (confirm(`Delete Municipality of ${m.name}?`)) {
-                          removeMunicipality(m.id);
-                        }
-                      }}
-                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                      title="Delete Municipality"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+          {/* Collapsible Create Staff Panel */}
+          {showAddStaffForm && (
+            <form
+              onSubmit={handleCreateEncoder}
+              className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Create Independent Staff Account</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Choose a role and optionally assign initial LGUs or Congressional Districts (or leave unassigned).
+                  </p>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
 
-        {/* Right: Assign Encoders, Supervisors & Managers */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <UserPlus className="w-4 h-4 text-slate-700" />
-              <span>2. Add Encoders, Supervisors &amp; Managers</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Assistant Encoders are sub-accounts created inside each Municipal Encoder&apos;s workspace. Only Super Admin can permanently delete accounts (including Assistant Encoders).
-            </p>
-          </div>
-
-          {/* One-Click Role Selector Cards (3 Top-Level Provisioned Roles) */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-            {(
-              [
-                {
-                  role: 'municipal_encoder' as UserRole,
-                  title: 'Municipal Encoder',
-                  sub: 'Full LGU + Sub-Assistants',
-                  Icon: Users,
-                },
-                {
-                  role: 'district_supervisor' as UserRole,
-                  title: 'District Supervisor',
-                  sub: 'District View-Only',
-                  Icon: BarChart3,
-                },
-                {
-                  role: 'province_manager' as UserRole,
-                  title: 'Province Manager',
-                  sub: 'Province-Wide View',
-                  Icon: ShieldCheck,
-                },
-              ] as const
-            ).map(({ role, title, sub, Icon }) => {
-              const selected = staffRole === role;
-              const count = roleCounts[role];
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  onClick={() => handleRoleSelect(role)}
-                  className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                    selected
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <Icon className={`w-3.5 h-3.5 shrink-0 ${selected ? 'text-white' : 'text-sky-700'}`} />
-                    <span
-                      className={`text-[10px] font-mono-tabular font-bold px-1.5 py-0.5 rounded-md ${
-                        selected ? 'bg-white/20 text-white' : 'bg-white text-slate-600 border border-slate-200'
+              {/* Role Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {(
+                  [
+                    {
+                      role: 'municipal_encoder' as UserRole,
+                      title: 'Municipal Encoder',
+                      sub: '1+ LGUs or Districts',
+                      Icon: Users,
+                    },
+                    {
+                      role: 'district_supervisor' as UserRole,
+                      title: 'District Supervisor',
+                      sub: '1+ Districts or LGUs',
+                      Icon: BarChart3,
+                    },
+                    {
+                      role: 'province_manager' as UserRole,
+                      title: 'Province Manager',
+                      sub: 'Whole Province, Districts or LGUs',
+                      Icon: ShieldCheck,
+                    },
+                  ] as const
+                ).map(({ role, title, sub, Icon }) => {
+                  const selected = staffRole === role;
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() => handleRoleSelect(role)}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        selected
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
                       }`}
                     >
-                      {count}
-                    </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-white' : 'text-sky-700'}`} />
+                        <span
+                          className={`font-mono-tabular text-[11px] font-semibold ${
+                            selected ? 'text-white/80' : 'text-slate-500'
+                          }`}
+                        >
+                          {roleCounts[role]} existing
+                        </span>
+                      </div>
+                      <p className="font-bold mt-1.5">{title}</p>
+                      <p className={`text-[11px] mt-0.5 ${selected ? 'text-white/80' : 'text-slate-500'}`}>
+                        {sub}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Credentials Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                  <input
+                    ref={staffNameInputRef}
+                    type="text"
+                    required
+                    value={encName}
+                    onChange={(e) => setEncName(e.target.value)}
+                    placeholder={
+                      staffRole === 'district_supervisor'
+                        ? 'e.g., Dr. Elena Torres'
+                        : staffRole === 'province_manager'
+                        ? 'e.g., Atty. Marco Reyes'
+                        : 'e.g., Juan Dela Cruz'
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Home Base / Label (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={encDesignation}
+                    onChange={(e) => setEncDesignation(e.target.value)}
+                    placeholder="e.g., Brgy. Poblacion Relief Encoder"
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Password (min. 6 chars) *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showEncPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={encPassword}
+                      onChange={(e) => setEncPassword(e.target.value)}
+                      placeholder="Assign login password"
+                      className="w-full p-2.5 pr-9 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowEncPassword((p) => !p)}
+                      aria-label={showEncPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showEncPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
-                  <p className="font-bold mt-1.5 leading-tight">{title}</p>
-                  <p className={`text-[10px] leading-tight mt-0.5 ${selected ? 'text-white/80' : 'text-slate-500'}`}>
-                    {sub}
+                </div>
+              </div>
+
+              {/* Optional Initial Assignments */}
+              <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-bold text-slate-700">
+                    Initial Assignment — Optional ({initialScopes.length === 0 ? 'Unassigned Pool' : `${initialScopes.length} selected`})
                   </p>
+                  {initialScopes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setInitialScopes([])}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      Clear Selection
+                    </button>
+                  )}
+                </div>
+
+                {staffRole === 'province_manager' && (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleInitialScope(ALL_PROVINCE_SCOPE)}
+                      className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                        initialScopes.includes(ALL_PROVINCE_SCOPE)
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-slate-900'
+                      }`}
+                    >
+                      Whole Province (All Municipalities)
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Congressional Districts</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DISTRICTS_ONLY.map((d) => {
+                      const active = initialScopes.includes(d);
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => toggleInitialScope(d)}
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                            active
+                              ? 'bg-sky-700 text-white border-sky-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                          }`}
+                        >
+                          {d.replace(' Congressional District', ' District')}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Specific Municipalities</p>
+                  {orderedMunicipalities.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      No municipalities registered yet — you can still create this account now and assign LGUs later.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {orderedMunicipalities.map((m) => {
+                        const active = initialScopes.includes(m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleInitialScope(m.id)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                            }`}
+                          >
+                            {m.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowAddStaffForm(false)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+                >
+                  Cancel
                 </button>
-              );
-            })}
-          </div>
+                <button
+                  type="submit"
+                  disabled={encBusy}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg cursor-pointer disabled:opacity-40"
+                >
+                  {encBusy ? 'Creating...' : `Create ${getRoleFullLabel(staffRole)}`}
+                </button>
+              </div>
+            </form>
+          )}
 
-          {/* Quick-Assign Coverage Bar for Province Manager & District Supervisors I-V */}
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-            <p className="text-[11px] font-bold text-slate-700">
-              Quick-Add Oversight Coverage (Click any slot to assign)
-            </p>
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
-              {(() => {
-                const activeMgr = staffAccounts.find(
-                  (u) => u.role === 'province_manager' && u.status === 'Active'
-                );
+          {/* Filter & Search Row */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg text-[11px]">
+              {(
+                [
+                  { id: 'all' as const, label: 'All', count: staffAccounts.length },
+                  { id: 'unassigned' as const, label: 'Unassigned', count: roleCounts.unassigned },
+                  { id: 'municipal_encoder' as const, label: 'Encoders', count: roleCounts.municipal_encoder },
+                  { id: 'municipal_assistant' as const, label: 'Assistants', count: roleCounts.municipal_assistant },
+                  { id: 'district_supervisor' as const, label: 'Supervisors', count: roleCounts.district_supervisor },
+                  { id: 'province_manager' as const, label: 'Managers', count: roleCounts.province_manager },
+                ] as const
+              ).map((tab) => {
+                const active = roleFilter === tab.id;
                 return (
                   <button
+                    key={tab.id}
                     type="button"
-                    onClick={() => quickAssignSupervisorOrManager('province_manager')}
-                    className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1.5 cursor-pointer transition ${
-                      activeMgr
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                        : 'bg-white border-slate-300 text-slate-700 hover:border-slate-900'
+                    onClick={() => setRoleFilter(tab.id)}
+                    className={`px-2.5 py-1.5 rounded-md font-semibold cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <span>Province Manager:</span>
-                    <strong>{activeMgr ? activeMgr.name : '+ Add'}</strong>
-                  </button>
-                );
-              })()}
-
-              {ILOILO_DISTRICT_LIST.filter((d) => d !== 'All Districts').map((distName) => {
-                const activeSup = staffAccounts.find(
-                  (u) =>
-                    u.role === 'district_supervisor' &&
-                    u.municipalityId === distName &&
-                    u.status === 'Active'
-                );
-                const shortDist = distName.replace(' Congressional District', ' Dist.');
-                return (
-                  <button
-                    key={distName}
-                    type="button"
-                    onClick={() => quickAssignSupervisorOrManager('district_supervisor', distName)}
-                    className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer transition ${
-                      activeSup
-                        ? 'bg-sky-50 border-sky-200 text-sky-900 hover:bg-sky-100'
-                        : 'bg-white border-slate-300 text-slate-700 hover:border-slate-900'
-                    }`}
-                  >
-                    <span>{shortDist}:</span>
-                    <strong>{activeSup ? activeSup.name : '+ Add'}</strong>
+                    <span>{tab.label}</span>
+                    <span className="font-mono-tabular text-[10px] opacity-70">{tab.count}</span>
                   </button>
                 );
               })}
             </div>
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto">
+              <button
+                type="button"
+                onClick={() => setShowPasswords((prev) => !prev)}
+                className="px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showPasswords ? 'Hide Passwords' : 'Show Passwords'}</span>
+              </button>
+
+              <div className="relative flex-1 lg:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={staffSearch}
+                  onChange={(e) => setStaffSearch(e.target.value)}
+                  placeholder="Search name, barangay, LGU..."
+                  className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+            </div>
           </div>
 
-          <form onSubmit={handleCreateEncoder} className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {(staffRole === 'municipal_encoder' || staffRole === 'municipal_assistant') && (
+          {!isStaffVaultUnlocked && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!vaultUnlockInput.trim()) return;
+                setNotice(null);
+                setVaultUnlockBusy(true);
+                const res = await unlockStaffVault(vaultUnlockInput);
+                setVaultUnlockBusy(false);
+                if (res.success) {
+                  setVaultUnlockInput('');
+                  setNotice({ type: 'ok', text: 'Encrypted staff passwords unlocked for this session.' });
+                } else {
+                  setNotice({ type: 'err', text: res.error || 'Could not unlock passwords.' });
+                }
+              }}
+              className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2 text-amber-900">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  Enter your Super Admin password to unlock the encrypted staff password column.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="password"
+                  value={vaultUnlockInput}
+                  onChange={(e) => setVaultUnlockInput(e.target.value)}
+                  placeholder="Super Admin password"
+                  className="px-3 py-1.5 text-xs border border-amber-300 rounded-lg bg-white w-44"
+                />
+                <button
+                  type="submit"
+                  disabled={vaultUnlockBusy || !vaultUnlockInput.trim()}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  {vaultUnlockBusy ? 'Unlocking...' : 'Unlock'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {isStaffVaultUnlocked &&
+            staffAccounts.some((u) => !staffPasswords[u.id]) && (
+              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-600 flex items-start gap-2">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <span>
+                  Accounts created before the encrypted password viewer was added still have active passwords, but older one-way hashes cannot be reversed. Each password will appear here automatically the next time that staff member signs in, or right away if you click <strong>Re-set</strong>.
+                </span>
+              </div>
+            )}
+
+          {/* Staff Directory Table */}
+          {filteredStaff.length === 0 ? (
+            <div className="py-12 px-4 text-center border border-dashed border-slate-200 rounded-xl space-y-2">
+              <p className="text-sm font-semibold text-slate-800">No staff accounts found</p>
+              <p className="text-xs text-slate-500">
+                {staffAccounts.length === 0
+                  ? 'Create your first Encoder, Supervisor, or Manager account to start assigning coverage.'
+                  : 'Try clearing your search or selecting a different role filter.'}
+              </p>
+              {staffAccounts.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddStaffForm(true)}
+                  className="mt-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  + New Staff Account
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                    <th className="py-3 px-4">Staff Member</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Assigned Coverage</th>
+                    <th className="py-3 px-4">Password</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {staffHierarchySections.map((section) => (
+                    <React.Fragment key={section.key}>
+                      <tr
+                        className={
+                          section.accent === 'province'
+                            ? 'bg-emerald-50/70 border-y border-emerald-200/70'
+                            : section.accent === 'unassigned'
+                            ? 'bg-amber-50/70 border-y border-amber-200/70'
+                            : 'bg-slate-100/80 border-y border-slate-200'
+                        }
+                      >
+                        <td colSpan={6} className="py-2 px-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-[11px] font-bold uppercase tracking-wider ${
+                                section.accent === 'province'
+                                  ? 'text-emerald-800'
+                                  : section.accent === 'unassigned'
+                                  ? 'text-amber-800'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              {section.title}
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                              {section.subtitle}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {section.rows.map(({ user: enc, isAssistantNested }) => {
+                        const isAssistant = enc.role === 'municipal_assistant' || isAssistantNested;
+                        const unassigned = isUserUnassigned(enc);
+                        const assignedMuniIds = getUserAssignedMunicipalityIds(enc);
+                        const assignedDistNames = getUserAssignedDistricts(enc);
+                        const totalAssignedUnits = assignedMuniIds.length + assignedDistNames.length;
+                        const isEditingAssign = editingAssignUserId === enc.id;
+                        const roleLabel = getRoleFullLabel(enc.role);
+                        const scopeSummary = formatStaffScopeSummary(enc, orderedMunicipalities);
+                        const multiScopeTag =
+                          totalAssignedUnits > 1
+                            ? [
+                                assignedDistNames.length > 0
+                                  ? `${assignedDistNames.length} ${assignedDistNames.length === 1 ? 'Dist' : 'Dists'}`
+                                  : null,
+                                assignedMuniIds.length > 0
+                                  ? `${assignedMuniIds.length} ${assignedMuniIds.length === 1 ? 'LGU' : 'LGUs'}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : null;
+
+                        return (
+                          <React.Fragment key={enc.id}>
+                            <tr
+                              className={`hover:bg-slate-50/70 transition ${
+                                isAssistant ? 'bg-slate-50/40' : ''
+                              }`}
+                            >
+                              <td className={`py-3 pr-4 ${isAssistant ? 'pl-8' : 'pl-4'}`}>
+                                <div className="flex items-center gap-1.5">
+                                  {isAssistant && (
+                                    <CornerDownRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  )}
+                                  <span
+                                    className={
+                                      isAssistant
+                                        ? 'font-semibold text-slate-800'
+                                        : 'font-bold text-slate-900'
+                                    }
+                                  >
+                                    {enc.name}
+                                  </span>
+                                  {multiScopeTag && (
+                                    <span className="text-[11px] font-semibold text-sky-700 font-mono-tabular">
+                                      · {multiScopeTag}
+                                    </span>
+                                  )}
+                                </div>
+                                <p
+                                  className={`text-[11px] text-slate-500 mt-0.5 ${
+                                    isAssistant ? 'pl-5' : ''
+                                  }`}
+                                >
+                                  {enc.email && !enc.email.endsWith('@iupod.local')
+                                    ? `${enc.email} · ${enc.designation}`
+                                    : enc.designation}
+                                </p>
+                              </td>
+
+                              <td className="py-3 px-4 whitespace-nowrap font-semibold text-slate-800">
+                                {roleLabel}
+                              </td>
+
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`text-xs ${
+                                    unassigned ? 'text-amber-700 font-semibold' : 'text-slate-600'
+                                  }`}
+                                >
+                                  {scopeSummary}
+                                </span>
+                              </td>
+
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                {(() => {
+                                  const revealedPass = staffPasswords[enc.id];
+                                  if (!isStaffVaultUnlocked) {
+                                    return (
+                                      <span className="text-[11px] text-slate-400 italic">
+                                        Locked
+                                      </span>
+                                    );
+                                  }
+                                  if (!revealedPass) {
+                                    return (
+                                      <div className="inline-flex items-center gap-2">
+                                        <span
+                                          className="text-[11px] text-slate-500"
+                                          title="Active password from an earlier hash — appears automatically after next sign-in or when re-set"
+                                        >
+                                          Existing (hidden)
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setResetTargetId(enc.id);
+                                            setNewPassValue('');
+                                          }}
+                                          className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                                        >
+                                          Re-set
+                                        </button>
+                                      </div>
+                                    );
+                                  }
+                                  const isCopied = copiedPasswordId === enc.id;
+                                  return (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-900 font-mono text-[11px] select-all">
+                                        {showPasswords ? revealedPass : '••••••••'}
+                                      </code>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            await navigator.clipboard.writeText(revealedPass);
+                                            setCopiedPasswordId(enc.id);
+                                            window.setTimeout(() => {
+                                              setCopiedPasswordId((cur) =>
+                                                cur === enc.id ? null : cur
+                                              );
+                                            }, 1800);
+                                          } catch {
+                                            // clipboard unavailable
+                                          }
+                                        }}
+                                        title={`Copy password for ${enc.name}`}
+                                        className="p-1 text-slate-400 hover:text-slate-800 rounded hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        {isCopied ? (
+                                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  );
+                                })()}
+                              </td>
+
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateEncoderStatus(
+                                      enc.id,
+                                      enc.status === 'Active' ? 'Suspended' : 'Active'
+                                    )
+                                  }
+                                  className={`font-semibold cursor-pointer hover:underline ${
+                                    enc.status === 'Active' ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {enc.status === 'Active' ? 'Active' : 'Inactive'}
+                                </button>
+                              </td>
+
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingAssign) {
+                                        setEditingAssignUserId(null);
+                                        setDraftScopes([]);
+                                      } else {
+                                        setEditingAssignUserId(enc.id);
+                                        setDraftScopes(parseStaffScopes(enc.municipalityId));
+                                        setNotice(null);
+                                      }
+                                    }}
+                                    className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition cursor-pointer inline-flex items-center gap-1 ${
+                                      isEditingAssign
+                                        ? 'bg-slate-900 text-white border-slate-900'
+                                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <MapPin className="w-3 h-3" />
+                                    <span>{isEditingAssign ? 'Editing' : 'Assign'}</span>
+                                  </button>
+
+                                  {resetTargetId === enc.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <div className="relative">
+                                        <input
+                                          type={showResetPass ? 'text' : 'password'}
+                                          value={newPassValue}
+                                          onChange={(e) => setNewPassValue(e.target.value)}
+                                          placeholder="New pass (6+)"
+                                          className="w-28 pl-2 pr-6 py-1.5 border border-slate-300 rounded-lg text-[11px]"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowResetPass((prev) => !prev)}
+                                          aria-label={showResetPass ? 'Hide password' : 'Show password'}
+                                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                        >
+                                          {showResetPass ? (
+                                            <EyeOff className="w-3 h-3" />
+                                          ) : (
+                                            <Eye className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          setNotice(null);
+                                          const res = await resetEncoderPassword(enc.id, newPassValue);
+                                          if (res.success) {
+                                            setResetTargetId(null);
+                                            setNewPassValue('');
+                                            setNotice({
+                                              type: 'ok',
+                                              text: `Password updated for ${enc.name}.`,
+                                            });
+                                          } else {
+                                            setNotice({
+                                              type: 'err',
+                                              text: res.error || 'Could not update password.',
+                                            });
+                                          }
+                                        }}
+                                        className="px-2.5 py-1.5 bg-slate-900 text-white rounded-lg text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Save
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setResetTargetId(null);
+                                          setNewPassValue('');
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                        title="Cancel"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setResetTargetId(enc.id);
+                                        setNewPassValue('');
+                                      }}
+                                      className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                                      title="Reset Password"
+                                    >
+                                      <KeyRound className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (confirm(`Permanently delete account for ${enc.name}?`)) {
+                                        removeEncoderAccount(enc.id);
+                                      }
+                                    }}
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                    title="Delete Account"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Inline Multi-Assignment Drawer */}
+                            {isEditingAssign && (
+                              <tr className="bg-slate-50/90">
+                                <td colSpan={6} className="p-4 space-y-3.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-bold text-slate-900">
+                                      Manage Coverage for {enc.name}{' '}
+                                      <span className="font-normal text-slate-500">({roleLabel})</span>
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDraftScopes([])}
+                                      className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                                    >
+                                      Unassign All (Return to Pool)
+                                    </button>
+                                  </div>
+
+                                  {enc.role === 'province_manager' && (
+                                    <div className="space-y-1.5">
+                                      <p className="text-[11px] font-semibold text-slate-500">
+                                        Provincial Access
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleDraftScope(ALL_PROVINCE_SCOPE)}
+                                        className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                                          draftScopes.includes(ALL_PROVINCE_SCOPE)
+                                            ? 'bg-emerald-700 text-white border-emerald-700'
+                                            : 'bg-white text-slate-700 border-slate-300 hover:border-slate-900'
+                                        }`}
+                                      >
+                                        Whole Province (All Municipalities)
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  <div className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-slate-500">
+                                      Congressional Districts (covers all LGUs inside selected districts)
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {DISTRICTS_ONLY.map((d) => {
+                                        const active = draftScopes.includes(d);
+                                        return (
+                                          <button
+                                            key={d}
+                                            type="button"
+                                            onClick={() => toggleDraftScope(d)}
+                                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                                              active
+                                                ? 'bg-sky-700 text-white border-sky-700'
+                                                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                                            }`}
+                                          >
+                                            {d.replace(' Congressional District', ' District')}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-slate-500">
+                                      Specific Municipalities (select 1, 2, or more)
+                                    </p>
+                                    {orderedMunicipalities.length === 0 ? (
+                                      <p className="text-[11px] text-slate-400">
+                                        No municipalities registered yet.
+                                      </p>
+                                    ) : (
+                                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                                        {orderedMunicipalities.map((m) => {
+                                          const active = draftScopes.includes(m.id);
+                                          return (
+                                            <button
+                                              key={m.id}
+                                              type="button"
+                                              onClick={() => toggleDraftScope(m.id)}
+                                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                                                active
+                                                  ? 'bg-slate-900 text-white border-slate-900'
+                                                  : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                                              }`}
+                                            >
+                                              {m.name}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingAssignUserId(null);
+                                        setDraftScopes([]);
+                                      }}
+                                      className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingAssign}
+                                      onClick={() => handleSaveRowAssignments(enc)}
+                                      className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-40"
+                                    >
+                                      {savingAssign ? 'Saving...' : 'Save Assignments'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB 2: MUNICIPALITIES DIRECTORY & STAFF DEPLOYMENT
+         ===================================================================== */}
+      {activeTab === 'municipalities' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          {/* Toolbar */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Registered Municipalities</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Register LGUs independently and deploy any permanent or temporary relief staff to manage them.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddMuniForm((prev) => !prev);
+                setNotice(null);
+              }}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {showAddMuniForm ? (
+                <>
+                  <X className="w-4 h-4" />
+                  <span>Close Form</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>Add Municipality</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Collapsible Add Municipality Form */}
+          {showAddMuniForm && (
+            <form
+              onSubmit={handleQuickAddCatalog}
+              className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4 text-xs"
+            >
+              <div className="pb-2 border-b border-slate-200">
+                <h3 className="text-sm font-bold text-slate-900">Register Municipality</h3>
+                <p className="text-[11px] text-slate-500">
+                  Pick from the Iloilo Municipality Catalog or enter a custom municipality name.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Assigned Municipality *
+                    Iloilo Municipality Catalog
                   </label>
                   <select
-                    required
-                    value={encMuniId || municipalities[0]?.id || ''}
-                    onChange={(e) => setEncMuniId(e.target.value)}
+                    value={selectedCatalogName}
+                    onChange={(e) => setSelectedCatalogName(e.target.value)}
                     className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
                   >
-                    {municipalities.length === 0 ? (
-                      <option value="">Create a municipality first</option>
-                    ) : (
-                      municipalities.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          Municipality of {m.name}
-                        </option>
-                      ))
-                    )}
+                    {ILOILO_MUNICIPALITY_CATALOG.map((item) => (
+                      <option key={item.name} value={item.name}>
+                        {item.name} ({item.district.replace(' Congressional District', ' Dist.')})
+                      </option>
+                    ))}
                   </select>
                 </div>
-              )}
 
-              {staffRole === 'district_supervisor' && (
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Concerned District *
+                    Custom Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customMuniName}
+                    onChange={(e) => setCustomMuniName(e.target.value)}
+                    placeholder="Leave blank to use catalog"
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Hall Address (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={hallAddress}
+                    onChange={(e) => setHallAddress(e.target.value)}
+                    placeholder="e.g., Municipal Hall, Poblacion"
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Office Contact (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={contactNum}
+                    onChange={(e) => setContactNum(e.target.value)}
+                    placeholder="e.g., (033) 329-0000"
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              </div>
+
+              {customMuniName.trim() && (
+                <div className="max-w-xs">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Congressional District
                   </label>
                   <select
-                    required
-                    value={supDistrict}
-                    onChange={(e) => setSupDistrict(e.target.value)}
+                    value={district}
+                    onChange={(e) => setDistrict(e.target.value)}
                     className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
                   >
-                    {ILOILO_DISTRICT_LIST.filter((d) => d !== 'All Districts').map((d) => (
+                    {DISTRICTS_ONLY.map((d) => (
                       <option key={d} value={d}>
                         {d}
                       </option>
@@ -617,371 +1849,740 @@ export const SuperAdminConsole: React.FC = () => {
                 </div>
               )}
 
-              {staffRole === 'province_manager' && (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Jurisdiction
-                  </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value="Whole Province of Iloilo"
-                    className="w-full p-2.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-600"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
-                <input
-                  ref={staffNameInputRef}
-                  type="text"
-                  required
-                  value={encName}
-                  onChange={(e) => setEncName(e.target.value)}
-                  placeholder={
-                    staffRole === 'district_supervisor'
-                      ? 'e.g., Dr. Elena Torres'
-                      : staffRole === 'province_manager'
-                      ? 'e.g., Atty. Marco Reyes'
-                      : 'e.g., Juan Dela Cruz'
-                  }
-                  className="w-full p-2.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Password (min. 6 chars) *
-                </label>
-                <div className="relative">
-                  <input
-                    type={showEncPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={encPassword}
-                    onChange={(e) => setEncPassword(e.target.value)}
-                    placeholder="Assign login password"
-                    className="w-full p-2.5 pr-9 border border-slate-300 rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowEncPassword((p) => !p)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  >
-                    {showEncPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Role Scope Explanation */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 leading-relaxed">
-              {staffRole === 'municipal_encoder' && (
-                <span>
-                  <strong>Full LGU Access:</strong> Manages couple reconciliation, confidential Part 2 Counselor Reports, schedules, counselors, municipal logo, certificate issuance, and assistant passwords. (Form templates are managed solely by the Super Admin.)
-                </span>
-              )}
-              {staffRole === 'municipal_assistant' && (
-                <span>
-                  <strong>Limited LGU Access:</strong> Can view municipal files, register walk-ins, share QRs, check in couples &amp; issue Part 2 PINs, enroll into schedules, and print issued certificates. <strong>Cannot</strong> delete records, edit forms, resolve partner conflicts, read confidential Part 2 reports, create/delete schedules, manage counselors, or edit/issue certificates.
-                </span>
-              )}
-              {staffRole === 'district_supervisor' && (
-                <span>
-                  <strong>View-Only District Access:</strong> Inspects province map statistics locked strictly to their assigned Congressional District and its municipalities. Can also customize their own workspace theme.
-                </span>
-              )}
-              {staffRole === 'province_manager' && (
-                <span>
-                  <strong>View-Only Province Access:</strong> Inspects live PMOC statistics across all 5 Congressional Districts and every municipality in Iloilo. Can also customize their own workspace theme.
-                </span>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={
-                encBusy ||
-                ((staffRole === 'municipal_encoder' || staffRole === 'municipal_assistant') &&
-                  municipalities.length === 0)
-              }
-              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg cursor-pointer disabled:opacity-40"
-            >
-              {encBusy
-                ? 'Creating Account...'
-                : staffRole === 'district_supervisor'
-                ? `Add Supervisor (${supDistrict.replace(' Congressional District', ' District')})`
-                : staffRole === 'province_manager'
-                ? 'Add Province-Wide Manager'
-                : staffRole === 'municipal_assistant'
-                ? 'Add Municipal Assistant'
-                : 'Add Municipal Encoder'}
-            </button>
-          </form>
-
-          {/* Assigned Staff Table with Role Filter & Search */}
-          <div className="pt-4 border-t border-slate-200 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-slate-700">
-                Provisioned Accounts ({filteredStaff.length} of {staffAccounts.length})
-              </h3>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={staffSearch}
-                  onChange={(e) => setStaffSearch(e.target.value)}
-                  placeholder="Search name, LGU, or district..."
-                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-full sm:w-56"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
-              {(
-                [
-                  { id: 'all' as const, label: `All (${staffAccounts.length})` },
-                  { id: 'municipal_encoder' as const, label: `Encoders (${roleCounts.municipal_encoder})` },
-                  { id: 'municipal_assistant' as const, label: `Assistants (${roleCounts.municipal_assistant})` },
-                  { id: 'district_supervisor' as const, label: `Supervisors (${roleCounts.district_supervisor})` },
-                  { id: 'province_manager' as const, label: `Managers (${roleCounts.province_manager})` },
-                ] as const
-              ).map((tab) => (
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
-                  key={tab.id}
                   type="button"
-                  onClick={() => setRoleFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition ${
-                    roleFilter === tab.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
+                  onClick={() => setShowAddMuniForm(false)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-lg cursor-pointer"
                 >
-                  {tab.label}
+                  Cancel
                 </button>
-              ))}
+                <button
+                  type="submit"
+                  disabled={muniBusy}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{muniBusy ? 'Adding...' : 'Add Municipality'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Filter & Search Row */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={muniDistrictFilter}
+                onChange={(e) => setMuniDistrictFilter(e.target.value)}
+                aria-label="Filter by Congressional District"
+                className="px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-800"
+              >
+                <option value="all">All Districts ({municipalities.length})</option>
+                {DISTRICTS_ONLY.map((d) => {
+                  const cnt = municipalities.filter((m) => m.district === d).length;
+                  return (
+                    <option key={d} value={d}>
+                      {d.replace(' Congressional District', ' District')} ({cnt})
+                    </option>
+                  );
+                })}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setShowUncoveredOnly((prev) => !prev)}
+                className={`px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  showUncoveredOnly
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Needs Coverage ({uncoveredMunicipalityCount})
+              </button>
             </div>
 
-            {filteredStaff.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4 text-center border border-dashed border-slate-200 rounded-xl">
-                No matching accounts in this filter.
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={muniSearch}
+                onChange={(e) => setMuniSearch(e.target.value)}
+                placeholder="Search municipality..."
+                className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          {/* Municipalities 2-Column Grid */}
+          {filteredMunicipalities.length === 0 ? (
+            <div className="py-12 px-4 text-center border border-dashed border-slate-200 rounded-xl space-y-2">
+              <p className="text-sm font-semibold text-slate-800">No municipalities matched</p>
+              <p className="text-xs text-slate-500">
+                {municipalities.length === 0
+                  ? 'Add your first Iloilo municipality to start managing schedules, couples, and staff coverage.'
+                  : 'Try resetting your district filter or search query.'}
               </p>
-            ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
-                      <th className="py-2.5 px-3">Staff Member</th>
-                      <th className="py-2.5 px-3">Role &amp; Scope</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(() => {
-                      const renderAccountRow = (
-                        enc: (typeof staffAccounts)[number],
-                        isNestedSub = false
-                      ) => {
-                        const muni = municipalities.find((m) => m.id === enc.municipalityId);
-                        const parentEncoder =
-                          enc.role === 'municipal_assistant'
-                            ? staffAccounts.find(
-                                (u) =>
-                                  u.role === 'municipal_encoder' &&
-                                  u.municipalityId === enc.municipalityId
-                              )
-                            : null;
-                        const subAssistantsCount =
-                          enc.role === 'municipal_encoder'
-                            ? staffAccounts.filter(
-                                (u) =>
-                                  u.role === 'municipal_assistant' &&
-                                  u.municipalityId === enc.municipalityId
-                              ).length
-                            : 0;
+              {municipalities.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddMuniForm(true)}
+                  className="mt-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  + Add Municipality
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {groupedMunicipalitiesByDistrict.map(({ district: distTitle, items }) => (
+                <div key={distTitle} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      {distTitle}
+                    </h3>
+                    <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                      {items.length} {items.length === 1 ? 'municipality' : 'municipalities'}
+                    </span>
+                  </div>
 
-                        const roleLabel =
-                          enc.role === 'province_manager'
-                            ? 'Province Manager (View-Only)'
-                            : enc.role === 'district_supervisor'
-                            ? 'District Supervisor (View-Only)'
-                            : enc.role === 'municipal_assistant'
-                            ? 'Assistant Encoder (Sub-Account)'
-                            : 'Municipal Encoder';
-                        const scopeText =
-                          enc.role === 'province_manager'
-                            ? 'Whole Province (Districts I–V)'
-                            : enc.role === 'district_supervisor'
-                            ? enc.municipalityId
-                            : enc.role === 'municipal_assistant'
-                            ? parentEncoder
-                              ? `Sub of ${parentEncoder.name} · ${muni ? muni.name : 'LGU'}`
-                              : muni
-                              ? `Municipality of ${muni.name}`
-                              : 'Unassigned'
-                            : muni
-                            ? `Municipality of ${muni.name}`
-                            : 'Unassigned';
-
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {items.map((m) => {
+                      const assignedHere = sortByRoleAndName(
+                        staffAccounts.filter((u) => userDirectlyAssignedToMunicipality(u, m.id)),
+                        ROLE_PRIORITY_MUNICIPALITY
+                      );
+                      const coveredViaDistrict = sortByRoleAndName(
+                        staffAccounts.filter(
+                          (u) =>
+                            !userDirectlyAssignedToMunicipality(u, m.id) &&
+                            userCanSignInAtDistrict(u, m.district)
+                        ),
+                        ROLE_PRIORITY_DISTRICT
+                      );
+                      const availableToAssign = staffAccounts.filter((u) => {
+                        if (userDirectlyAssignedToMunicipality(u, m.id)) return false;
+                        const pq = muniPickerSearch.trim().toLowerCase();
+                        if (!pq) return true;
                         return (
-                          <tr
-                            key={enc.id}
-                            className={isNestedSub ? 'bg-slate-50/60' : undefined}
-                          >
-                            <td className={`py-2.5 px-3 ${isNestedSub ? 'pl-7' : ''}`}>
-                              <div className="flex items-center gap-1.5">
-                                {isNestedSub && (
-                                  <CornerDownRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                )}
-                                <p className="font-bold text-slate-900">{enc.name}</p>
-                                {subAssistantsCount > 0 && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800">
-                                    {subAssistantsCount}{' '}
-                                    {subAssistantsCount === 1 ? 'Assistant' : 'Assistants'}
-                                  </span>
-                                )}
-                              </div>
-                              <p
-                                className={`text-[11px] text-slate-500 ${
-                                  isNestedSub ? 'pl-5' : ''
-                                }`}
-                              >
-                                {enc.email && !enc.email.endsWith('@iupod.local')
-                                  ? `${enc.email} · ${enc.designation}`
-                                  : enc.designation}
+                          u.name.toLowerCase().includes(pq) ||
+                          u.designation.toLowerCase().includes(pq) ||
+                          getRoleShortBadge(u.role).toLowerCase().includes(pq)
+                        );
+                      });
+                      const pickerOpen = assignPickerMuniId === m.id;
+                      const uncovered = assignedHere.length === 0 && coveredViaDistrict.length === 0;
+
+                      return (
+                        <div
+                          key={m.id}
+                          className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900">{m.name}</p>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {m.district}
+                                {m.contactNumber ? ` · ${m.contactNumber}` : ''}
                               </p>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <p className="font-semibold text-slate-800">{roleLabel}</p>
-                              <p className="text-[11px] text-slate-500">{scopeText}</p>
-                            </td>
-                            <td className="py-2.5 px-3">
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateEncoderStatus(
-                                    enc.id,
-                                    enc.status === 'Active' ? 'Suspended' : 'Active'
-                                  )
-                                }
-                                className={`font-semibold cursor-pointer ${
-                                  enc.status === 'Active' ? 'text-emerald-700' : 'text-rose-700'
+                                onClick={() => {
+                                  setMuniPickerSearch('');
+                                  setAssignPickerMuniId((cur) => (cur === m.id ? null : m.id));
+                                }}
+                                className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition cursor-pointer inline-flex items-center gap-1 ${
+                                  pickerOpen
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                                 }`}
                               >
-                                {enc.status === 'Active' ? 'Active' : 'Inactive'}
+                                <MapPin className="w-3 h-3" />
+                                <span>{pickerOpen ? 'Done' : 'Assign Staff'}</span>
                               </button>
-                            </td>
-                            <td className="py-2.5 px-3 text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                {resetTargetId === enc.id ? (
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="password"
-                                      value={newPassValue}
-                                      onChange={(e) => setNewPassValue(e.target.value)}
-                                      placeholder="New pass (6+)"
-                                      className="w-24 px-2 py-1 border border-slate-300 rounded text-[11px]"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        setNotice(null);
-                                        const res = await resetEncoderPassword(enc.id, newPassValue);
-                                        if (res.success) {
-                                          setResetTargetId(null);
-                                          setNewPassValue('');
-                                          setNotice({
-                                            type: 'ok',
-                                            text: `Password updated for ${enc.name}.`,
-                                          });
-                                        } else {
-                                          setNotice({
-                                            type: 'err',
-                                            text: res.error || 'Could not update password.',
-                                          });
-                                        }
-                                      }}
-                                      className="px-2 py-1 bg-slate-900 text-white rounded text-[11px] cursor-pointer"
-                                    >
-                                      Save
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setResetTargetId(enc.id);
-                                      setNewPassValue('');
-                                    }}
-                                    className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-                                    title="Reset Password"
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      `Delete Municipality of ${m.name}? Assigned staff accounts will NOT be deleted—they will simply be unassigned from ${m.name}.`
+                                    )
+                                  ) {
+                                    removeMunicipality(m.id);
+                                  }
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                title="Delete Municipality"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Assigned Coverage List */}
+                          <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                            {uncovered ? (
+                              <p className="text-[11px] font-medium text-amber-700">
+                                No staff currently assigned — deploy any relief Encoder, Supervisor, or Manager.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {coveredViaDistrict.map((st) => (
+                                  <div
+                                    key={`dist-${st.id}`}
+                                    className="flex items-center justify-between gap-2 py-1 px-2.5 rounded-lg bg-sky-50/70 border border-sky-200 text-sky-900"
                                   >
-                                    <KeyRound className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
+                                    <div className="min-w-0 truncate">
+                                      <strong className="font-semibold">{st.name}</strong>
+                                      <span className="text-sky-700">
+                                        {' '}
+                                        · {getRoleShortBadge(st.role)} (via{' '}
+                                        {m.district.replace(' Congressional District', ' Dist.')})
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                                {assignedHere.map((st) => {
+                                  const isAsst = st.role === 'municipal_assistant';
+                                  return (
+                                    <div
+                                      key={st.id}
+                                      className={`flex items-center justify-between gap-2 py-1 px-2.5 rounded-lg bg-white border border-slate-200 ${
+                                        isAsst ? 'ml-4' : ''
+                                      }`}
+                                    >
+                                      <div className="min-w-0 truncate flex items-center gap-1.5">
+                                        {isAsst && (
+                                          <CornerDownRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                        )}
+                                        <span className="truncate">
+                                          <strong className="font-semibold text-slate-900">
+                                            {st.name}
+                                          </strong>
+                                          <span className="text-slate-500">
+                                            {' '}
+                                            · {getRoleShortBadge(st.role)}
+                                          </span>
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={quickAssignBusyId === `${m.id}:${st.id}`}
+                                        onClick={() =>
+                                          handleQuickUnassignFromMunicipality(st, m.id, m.name)
+                                        }
+                                        title={`Remove ${st.name} from ${m.name}`}
+                                        className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Quick Inline Staff Picker */}
+                          {pickerOpen && (
+                            <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[11px] font-bold text-slate-800">
+                                  Deploy Staff to {m.name}
+                                </p>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (confirm(`Permanently delete account for ${enc.name}?`)) {
-                                      removeEncoderAccount(enc.id);
-                                    }
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                  title="Delete Account (Super Admin Only)"
+                                  onClick={() => openNewStaffForScope('municipal_encoder', m.id)}
+                                  className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  + Create New Account
                                 </button>
                               </div>
-                            </td>
-                          </tr>
-                        );
-                      };
 
-                      // Group sub-account Assistant Encoders directly underneath their parent Municipal Encoder when showing All or Encoders
-                      if (roleFilter === 'all' || roleFilter === 'municipal_encoder') {
-                        const renderedIds = new Set<string>();
-                        const rows: React.ReactNode[] = [];
-                        for (const acc of filteredStaff) {
-                          if (acc.role === 'municipal_assistant') continue;
-                          renderedIds.add(acc.id);
-                          rows.push(renderAccountRow(acc, false));
-                          if (acc.role === 'municipal_encoder') {
-                            const subAssistants = staffAccounts.filter(
-                              (sub) =>
-                                sub.role === 'municipal_assistant' &&
-                                sub.municipalityId === acc.municipalityId
-                            );
-                            for (const sub of subAssistants) {
-                              if (!renderedIds.has(sub.id)) {
-                                renderedIds.add(sub.id);
-                                rows.push(renderAccountRow(sub, true));
-                              }
-                            }
-                          }
-                        }
-                        // Any remaining unparented assistants (e.g. from search or orphan municipality)
-                        for (const acc of filteredStaff) {
-                          if (!renderedIds.has(acc.id)) {
-                            renderedIds.add(acc.id);
-                            rows.push(renderAccountRow(acc, true));
-                          }
-                        }
-                        return rows;
-                      }
+                              {staffAccounts.length > 4 && (
+                                <div className="relative">
+                                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={muniPickerSearch}
+                                    onChange={(e) => setMuniPickerSearch(e.target.value)}
+                                    placeholder="Filter available staff..."
+                                    className="w-full pl-8 pr-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white"
+                                  />
+                                </div>
+                              )}
 
-                      return filteredStaff.map((enc) =>
-                        renderAccountRow(enc, enc.role === 'municipal_assistant')
+                              {availableToAssign.length === 0 ? (
+                                <p className="text-[11px] text-slate-500">
+                                  {staffAccounts.length === 0
+                                    ? 'Create a staff account first to assign here.'
+                                    : 'No additional staff match this filter.'}
+                                </p>
+                              ) : (
+                                <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                                  {availableToAssign.map((candidate) => {
+                                    const busy = quickAssignBusyId === `${m.id}:${candidate.id}`;
+                                    return (
+                                      <div
+                                        key={candidate.id}
+                                        className="py-1.5 flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="font-semibold text-slate-800 truncate">
+                                            {candidate.name}{' '}
+                                            <span className="font-normal text-slate-500">
+                                              ({getRoleShortBadge(candidate.role)})
+                                            </span>
+                                          </p>
+                                          <p className="text-[10px] text-slate-500 truncate">
+                                            Currently: {formatStaffScopeSummary(candidate, orderedMunicipalities)}
+                                          </p>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleQuickAssignToMunicipality(candidate, m.id, m.name)
+                                          }
+                                          className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-md shrink-0 cursor-pointer disabled:opacity-40"
+                                        >
+                                          {busy ? 'Saving...' : '+ Assign'}
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       );
-                    })()}
-                  </tbody>
-                </table>
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB 3: DISTRICT & PROVINCIAL COVERAGE
+         ===================================================================== */}
+      {activeTab === 'districts' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Provincial &amp; Congressional District Coverage
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Assign Supervisors, Managers, or relief Encoders to whole Congressional Districts or Province-Wide oversight.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Province-Wide Oversight Card */}
+            {(() => {
+              const pickerOpen = assignPickerDistrict === ALL_PROVINCE_SCOPE;
+              const availableManagers = staffAccounts.filter(
+                (u) => u.role === 'province_manager' && !userCanSignInAtProvince(u)
+              );
+              return (
+                <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        Province-Wide (All Iloilo LGUs)
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                        {municipalities.length} registered municipalities across 5 districts
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAssignPickerDistrict((cur) =>
+                            cur === ALL_PROVINCE_SCOPE ? null : ALL_PROVINCE_SCOPE
+                          )
+                        }
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition cursor-pointer ${
+                          pickerOpen
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pickerOpen ? 'Done' : 'Assign'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openNewStaffForScope('province_manager')}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                      >
+                        + New
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-emerald-200/70 space-y-1.5">
+                    {provinceStaff.length === 0 ? (
+                      <p className="text-[11px] font-medium text-amber-700">
+                        No Province-Wide Manager currently assigned.
+                      </p>
+                    ) : (
+                      provinceStaff.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-white border border-slate-200"
+                        >
+                          <div className="min-w-0 truncate">
+                            <strong className="font-semibold text-slate-900">{st.name}</strong>
+                            <span className="text-slate-500"> · {getRoleShortBadge(st.role)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={quickAssignBusyId === `${ALL_PROVINCE_SCOPE}:${st.id}`}
+                            onClick={() => handleQuickUnassignFromProvince(st)}
+                            className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                            title={`Remove ${st.name} from Province-Wide coverage`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {pickerOpen && (
+                    <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
+                      <p className="text-[11px] font-bold text-slate-800">
+                        Assign Province Manager to Whole Province
+                      </p>
+                      {availableManagers.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">
+                          No unassigned Province Manager accounts available. Click <strong>+ New</strong> to create one.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {availableManagers.map((cand) => {
+                            const busy = quickAssignBusyId === `${ALL_PROVINCE_SCOPE}:${cand.id}`;
+                            return (
+                              <div
+                                key={cand.id}
+                                className="py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <span className="font-semibold text-slate-800 truncate">
+                                  {cand.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleQuickAssignToProvince(cand)}
+                                  className="px-2.5 py-1 bg-slate-900 text-white text-[11px] font-semibold rounded-md cursor-pointer disabled:opacity-40"
+                                >
+                                  {busy ? 'Saving...' : '+ Assign'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 1st–5th Congressional District Cards */}
+            {DISTRICTS_ONLY.map((distName) => {
+              const distLgus = orderedMunicipalities.filter((m) => m.district === distName);
+              const assignedToDist = sortByRoleAndName(
+                staffAccounts.filter((u) => userCanSignInAtDistrict(u, distName)),
+                ROLE_PRIORITY_DISTRICT
+              );
+              const availableForDist = staffAccounts.filter((u) => {
+                if (userCanSignInAtDistrict(u, distName)) return false;
+                const dq = districtPickerSearch.trim().toLowerCase();
+                if (!dq) return true;
+                return (
+                  u.name.toLowerCase().includes(dq) ||
+                  getRoleShortBadge(u.role).toLowerCase().includes(dq)
+                );
+              });
+              const pickerOpen = assignPickerDistrict === distName;
+
+              return (
+                <div
+                  key={distName}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{distName}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        {distLgus.length} registered {distLgus.length === 1 ? 'municipality' : 'municipalities'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDistrictPickerSearch('');
+                          setAssignPickerDistrict((cur) => (cur === distName ? null : distName));
+                        }}
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition cursor-pointer ${
+                          pickerOpen
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pickerOpen ? 'Done' : 'Assign'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openNewStaffForScope('district_supervisor', distName)}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                      >
+                        + New
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                    {assignedToDist.length === 0 ? (
+                      <p className="text-[11px] font-medium text-amber-700">
+                        No staff assigned to {distName.replace(' Congressional District', ' District')}.
+                      </p>
+                    ) : (
+                      assignedToDist.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-white border border-slate-200"
+                        >
+                          <div className="min-w-0 truncate">
+                            <strong className="font-semibold text-slate-900">{st.name}</strong>
+                            <span className="text-slate-500"> · {getRoleShortBadge(st.role)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={quickAssignBusyId === `${distName}:${st.id}`}
+                            onClick={() => handleQuickUnassignFromDistrict(st, distName)}
+                            title={`Remove ${st.name} from ${distName}`}
+                            className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {pickerOpen && (
+                    <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2.5">
+                      <p className="text-[11px] font-bold text-slate-800">
+                        Assign Staff to {distName}
+                      </p>
+                      {staffAccounts.length > 4 && (
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={districtPickerSearch}
+                            onChange={(e) => setDistrictPickerSearch(e.target.value)}
+                            placeholder="Filter staff..."
+                            className="w-full pl-8 pr-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                      )}
+                      {availableForDist.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">
+                          No additional staff available for this filter.
+                        </p>
+                      ) : (
+                        <div className="max-h-36 overflow-y-auto divide-y divide-slate-100">
+                          {availableForDist.map((cand) => {
+                            const busy = quickAssignBusyId === `${distName}:${cand.id}`;
+                            return (
+                              <div
+                                key={cand.id}
+                                className="py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800 truncate">
+                                    {cand.name}{' '}
+                                    <span className="font-normal text-slate-500">
+                                      ({getRoleShortBadge(cand.role)})
+                                    </span>
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 truncate">
+                                    Currently: {formatStaffScopeSummary(cand, municipalities)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleQuickAssignToDistrict(cand, distName)}
+                                  className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-md shrink-0 cursor-pointer disabled:opacity-40"
+                                >
+                                  {busy ? 'Saving...' : '+ Assign'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB 4: SANDBOX & GO-LIVE CONTROL CENTER (PER-DISTRICT)
+         ===================================================================== */}
+      {activeTab === 'sandbox' && <DistrictSandboxControlPanel />}
+
+      {/* =====================================================================
+          TAB 5: BRANDING & SYSTEM
+         ===================================================================== */}
+      {activeTab === 'system' && (
+        <div className="space-y-4">
+          {/* Official i-UPOD Logo & Super Admin Emblem */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              {isSafeImageUrl(superAdminIconUrl) ? (
+                <img
+                  src={superAdminIconUrl}
+                  alt="I-UPOD Icon"
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
+                />
+              ) : (
+                <div className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white shrink-0">
+                  <IupodOfficialLogo variant="full" className="h-9 w-auto" />
+                </div>
+              )}
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Official i-UPOD Logo &amp; Super Admin Emblem
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Displayed across headers, certificates, and printable QR posters. Optionally upload a companion Super Admin emblem.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>{iconBusy ? 'Uploading...' : 'Upload Icon'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  disabled={iconBusy}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setNotice(null);
+                    setIconBusy(true);
+                    try {
+                      const dataUrl = await readAndCompressLogoFile(file, 256);
+                      const res = await updateSuperAdminIcon(dataUrl);
+                      if (res.success) {
+                        setNotice({ type: 'ok', text: 'I-UPOD Super Admin icon updated.' });
+                      } else {
+                        setNotice({ type: 'err', text: res.error || 'Could not save icon.' });
+                      }
+                    } catch (err: any) {
+                      setNotice({ type: 'err', text: err?.message || 'Invalid image file.' });
+                    } finally {
+                      setIconBusy(false);
+                    }
+                  }}
+                />
+              </label>
+              {isSafeImageUrl(superAdminIconUrl) && (
+                <button
+                  type="button"
+                  disabled={iconBusy}
+                  onClick={async () => {
+                    setIconBusy(true);
+                    const res = await updateSuperAdminIcon(undefined);
+                    setIconBusy(false);
+                    if (res.success) {
+                      setNotice({ type: 'ok', text: 'Reverted to default official i-UPOD logo.' });
+                    }
+                  }}
+                  className="px-3 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  Use Official Logo Only
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Supabase Connection & Table Health */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Database Health Check</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verify live Supabase connectivity and inspect table row counts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCheckDb}
+                disabled={checkingDb}
+                className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingDb ? 'animate-spin' : ''}`} />
+                <span>{checkingDb ? 'Checking...' : 'Check Supabase Health'}</span>
+              </button>
+            </div>
+
+            {health && (
+              <div
+                className={`p-4 rounded-xl border text-xs space-y-3 ${
+                  health.connected
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  {health.connected ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{health.message}</span>
+                </div>
+                {health.tableCounts && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-2 border-t border-emerald-200/70 font-mono-tabular text-[11px]">
+                    {Object.entries(health.tableCounts).map(([t, c]) => (
+                      <div
+                        key={t}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-600 truncate">{t}</span>
+                        <strong className="text-slate-900">{c}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

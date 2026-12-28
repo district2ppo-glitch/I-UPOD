@@ -7,23 +7,95 @@ import { LeftDockNav } from './components/LeftDockNav';
 import { StatisticsDashboard } from './components/StatisticsDashboard';
 import { FormBuilder } from './components/FormBuilder';
 import { CouplesAndResolver } from './components/CouplesAndResolver';
+import { PMOCHub } from './components/PMOCHub';
+import { CertificatesReleased } from './components/CertificatesReleased';
 import { MunicipalScheduler } from './components/MunicipalScheduler';
 import { MunicipalCounselors } from './components/MunicipalCounselors';
 import { CertificateStudio } from './components/CertificateStudio';
-import { SuperAdminConsole } from './components/SuperAdminConsole';
+import { SuperAdminConsole, AdminSectionTab } from './components/SuperAdminConsole';
 import { SuperAdminAlmanacTab } from './components/SuperAdminAlmanacTab';
 import { MunicipalAssistantManager } from './components/MunicipalAssistantManager';
+import { StaffAssignmentsConsole } from './components/StaffAssignmentsConsole';
+import { StaffRemindersConsole } from './components/StaffRemindersConsole';
+import { WorkspaceFactsNewsBanner } from './components/WorkspaceFactsNewsBanner';
 import { MobilePhoneIntake } from './components/MobilePhoneIntake';
-import { CoupleRecord } from './types';
+import { CertificateVerificationPortal } from './components/CertificateVerificationPortal';
+import { IupodOfficialLogo } from './components/IupodOfficialLogo';
+import {
+  LoginCardFlipTransition,
+  LogoOriginRect,
+} from './components/LoginCardFlipTransition';
+import {
+  formatAccreditationDate,
+  getExpiringCounselorAlerts,
+} from './utils/counselorAccreditation';
+import { AppThemePreset, getThemeById } from './data/themes';
+import { CertificateType, CoupleRecord } from './types';
+import {
+  Bell,
+  CheckCircle2,
+  Clock,
+  FlaskConical,
+  Loader2,
+  Radio,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+
+function buildThemeVars(theme: AppThemePreset): React.CSSProperties {
+  return {
+    '--theme-page-bg': theme.pageBg,
+    '--theme-page-glow': theme.pageGlow,
+    '--theme-header-bg': theme.headerBg,
+    '--theme-footer-bg': theme.footerBg,
+    '--theme-surface': theme.surfaceBg,
+    '--theme-surface-alt': theme.surfaceAltBg,
+    '--theme-surface-hover': theme.surfaceHoverBg,
+    '--theme-border': theme.borderColor,
+    '--theme-border-strong': theme.borderStrong,
+    '--theme-text-primary': theme.textPrimary,
+    '--theme-text-secondary': theme.textSecondary,
+    '--theme-text-muted': theme.textMuted,
+    '--theme-accent': theme.accent,
+    '--theme-accent-hover': theme.accentHover,
+    '--theme-accent-soft': theme.accentSoft,
+    '--theme-accent-border': theme.accentBorder,
+    '--theme-accent-text': theme.accentText,
+    '--theme-fluid-from': theme.fluidFrom,
+    '--theme-fluid-to': theme.fluidTo,
+    '--theme-fluid-glow': theme.fluidGlow,
+  } as React.CSSProperties;
+}
+
+function useSystemPrefersDark(): boolean {
+  const [prefersDark, setPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setPrefersDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  return prefersDark;
+}
 
 const TAB_ORDER: AppTab[] = [
   'statistics',
   'form_builder',
   'couples',
+  'pmoc_hub',
+  'certificates_released',
   'schedules',
   'counselors',
   'certificates',
   'assistant_access',
+  'staff_assignments',
+  'reminders',
   'facts_almanac',
   'admin_setup',
 ];
@@ -87,40 +159,29 @@ function collectFlipCards(stageEl: HTMLElement): HTMLElement[] {
   return expanded.slice(0, 18);
 }
 
-function getTransformerHingeTransform(idx: number, dir: number, angleScale = 1): string {
-  const aY = Math.round(84 * angleScale);
-  const aX = Math.round(78 * angleScale);
-  switch (idx % 4) {
-    case 0:
-      return `perspective(1150px) rotateY(${dir * -aY}deg) rotateX(12deg) translate3d(${dir * 22}px, 14px, -44px) scale(0.84)`;
-    case 1:
-      return `perspective(1150px) rotateX(${aX}deg) rotateY(${dir * 14}deg) translate3d(0px, 20px, -44px) scale(0.84)`;
-    case 2:
-      return `perspective(1150px) rotateY(${dir * aY}deg) rotateX(-10deg) translate3d(${dir * -22}px, 14px, -44px) scale(0.84)`;
-    default:
-      return `perspective(1150px) rotateX(${-aX}deg) rotateY(${dir * -14}deg) translate3d(0px, -16px, -44px) scale(0.84)`;
-  }
-}
-
 interface TransformerPageProps {
   direction: number;
   reducedMotion: boolean;
+  skipMountEntrance?: boolean;
   children: React.ReactNode;
 }
 
 const TransformerPage: React.FC<TransformerPageProps> = ({
   direction,
   reducedMotion,
+  skipMountEntrance = false,
   children,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const enterAnimsRef = useRef<Animation[]>([]);
+  const skipMountEntranceRef = useRef(skipMountEntrance);
+  skipMountEntranceRef.current = skipMountEntrance;
   const [isPresent, safeToRemove] = usePresence();
 
-  // Individual card Transformer flip-in on tab mount
+  // Silky liquid-elastic cascade on tab mount (harmonized with the Venom dock)
   useLayoutEffect(() => {
     const stage = stageRef.current;
-    if (!stage) return;
+    if (!stage || skipMountEntranceRef.current) return;
 
     if (reducedMotion) {
       const anim = stage.animate([{ opacity: 0 }, { opacity: 1 }], {
@@ -135,35 +196,34 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
 
     let cancelled = false;
     const anims: Animation[] = [];
+    const flowY = direction >= 0 ? 22 : -22;
 
     cards.forEach((card, idx) => {
-      card.style.backfaceVisibility = 'visible';
-      card.style.transformStyle = 'preserve-3d';
-      const delay = Math.min(idx * 42, 340);
-      const startTransform = getTransformerHingeTransform(idx, direction, 1);
-      const overshootTransform =
-        idx % 2 === 0
-          ? `perspective(1150px) rotateY(${direction * 4}deg) rotateX(-2deg) scale(1.015)`
-          : `perspective(1150px) rotateX(-4deg) rotateY(${direction * -2}deg) scale(1.015)`;
+      card.style.willChange = 'transform, opacity, filter';
+      const delay = Math.min(idx * 24, 190);
+      const driftX = idx % 2 === 0 ? 12 : 8;
 
       const anim = card.animate(
         [
           {
             opacity: 0,
-            transform: startTransform,
+            filter: 'blur(4px)',
+            transform: `translate3d(${driftX}px, ${flowY}px, 0px) scale(0.96, 1.04)`,
           },
           {
             opacity: 1,
-            transform: overshootTransform,
+            filter: 'blur(0px)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1.008, 0.994)',
             offset: 0.72,
           },
           {
             opacity: 1,
-            transform: 'perspective(1150px) rotateY(0deg) rotateX(0deg) translate3d(0px, 0px, 0px) scale(1)',
+            filter: 'blur(0px)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1, 1)',
           },
         ],
         {
-          duration: 460,
+          duration: 390,
           delay,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'both',
@@ -174,8 +234,7 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
         .then(() => {
           if (!cancelled) {
             anim.cancel();
-            card.style.backfaceVisibility = '';
-            card.style.transformStyle = '';
+            card.style.willChange = '';
           }
         })
         .catch(() => {
@@ -190,11 +249,14 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
     return () => {
       cancelled = true;
       anims.forEach((a) => a.cancel());
+      cards.forEach((card) => {
+        card.style.willChange = '';
+      });
       enterAnimsRef.current = [];
     };
   }, [direction, reducedMotion]);
 
-  // Individual card Transformer flip-out when leaving tab
+  // Crisp directional liquid melt-out when leaving tab (minimal handoff lag)
   useEffect(() => {
     if (isPresent) return;
 
@@ -234,30 +296,32 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
       }
     };
 
+    const exitY = direction >= 0 ? -16 : 16;
     const anims: Animation[] = cards.map((card, idx) => {
-      const endTransform = getTransformerHingeTransform(idx, -direction, 0.92);
-      const delay = Math.min(idx * 24, 150);
+      const delay = Math.min(idx * 14, 84);
       return card.animate(
         [
           {
             opacity: 1,
-            transform: 'perspective(1150px) rotateY(0deg) rotateX(0deg) translate3d(0px, 0px, 0px) scale(1)',
+            filter: 'blur(0px)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1, 1)',
           },
           {
             opacity: 0,
-            transform: endTransform,
+            filter: 'blur(3px)',
+            transform: `translate3d(-10px, ${exitY}px, 0px) scale(0.968, 1.032)`,
           },
         ],
         {
-          duration: 210,
+          duration: 165,
           delay,
-          easing: 'cubic-bezier(0.55, 0, 0.85, 0.36)',
+          easing: 'cubic-bezier(0.4, 0, 1, 1)',
           fill: 'forwards',
         }
       );
     });
 
-    const safetyTimeout = window.setTimeout(finishExit, 390);
+    const safetyTimeout = window.setTimeout(finishExit, 255);
     Promise.allSettled(anims.map((a) => a.finished)).then(() => {
       window.clearTimeout(safetyTimeout);
       finishExit();
@@ -269,11 +333,7 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
     };
   }, [isPresent, safeToRemove, direction, reducedMotion]);
 
-  return (
-    <div ref={stageRef} style={{ perspective: '1400px' }}>
-      {children}
-    </div>
-  );
+  return <div ref={stageRef}>{children}</div>;
 };
 
 interface WelcomeMergeOverlayProps {
@@ -471,13 +531,13 @@ const WelcomeMergeOverlay: React.FC<WelcomeMergeOverlayProps> = ({
       >
         <span
           ref={prefixRef}
-          className="text-lg sm:text-2xl font-medium text-slate-600 whitespace-nowrap"
+          className="font-friendly-display text-lg sm:text-2xl font-medium text-slate-600 whitespace-nowrap"
         >
           Welcome back,
         </span>
         <span
           ref={nameRef}
-          className="text-xl sm:text-2xl font-extrabold tracking-tight whitespace-nowrap inline-block"
+          className="font-friendly-display text-xl sm:text-2xl font-bold tracking-tight whitespace-nowrap inline-block"
           style={{
             backgroundImage: `linear-gradient(135deg, ${accentFrom}, ${accentTo})`,
             WebkitBackgroundClip: 'text',
@@ -497,19 +557,221 @@ function MainShell() {
     welcomeCueId,
     clearWelcomeCue,
     isViewOnly,
+    isProvinceManager,
+    isEffectiveDistrictSupervisor,
     isMunicipalEncoder,
     isMunicipalAssistant,
     isSuperAdmin,
+    superAdminIconUrl,
     activeTheme,
+    counselors,
+    municipalities,
+    visibleMunicipalities,
+    activeMunicipality,
+    activeMunicipalityId,
+    rawCouples,
+    rawSessions,
+    liveRequests,
+    liveDecisions,
+    recommendedSandboxDays,
+    isMunicipalityInSandbox,
+    getMunicipalitySandboxStartedAt,
+    getMunicipalitySandboxDays,
+    requestMunicipalityGoLive,
+    cancelMunicipalityGoLiveRequest,
+    isEffectiveSandboxMode,
+    isCurrentScopeLockedToSandbox,
+    canManageBannerNotices,
+    setWorkspaceMode,
     refreshAll,
   } = useIUPOD();
   const prefersReduced = useReducedMotion();
+  const systemPrefersDark = useSystemPrefersDark();
   const navItems = useVisibleNavItems();
   const [currentTab, setCurrentTab] = useState<AppTab>('statistics');
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminSectionTab | undefined>(undefined);
   const [flipDirection, setFlipDirection] = useState<number>(1);
   const [selectedCoupleForCert, setSelectedCoupleForCert] = useState<CoupleRecord | null>(null);
+  const [selectedCertTypeForStudio, setSelectedCertTypeForStudio] =
+    useState<CertificateType>('orientation');
+  const [dismissedAccredAlertSig, setDismissedAccredAlertSig] = useState<string>('');
+  const [dismissedLiveReqSig, setDismissedLiveReqSig] = useState<string>('');
+  const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
+  const [goLiveNote, setGoLiveNote] = useState('');
+  const [goLiveBusy, setGoLiveBusy] = useState(false);
+  const [goLiveFeedback, setGoLiveFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [urlSandboxFlag] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sb = params.get('sandbox');
+    return sb === '1' || sb === 'true';
+  });
+  const [loginTransition, setLoginTransition] = useState<{
+    id: number;
+    originRect: LogoOriginRect;
+    resolveBackdropCovered: () => void;
+  } | null>(null);
+  const transitionIdRef = useRef(0);
+
+  // Compute active partner counselor accreditation alerts (expired or expiring within 6 months) for encoders & admins only
+  const encoderAccreditationAlerts = React.useMemo(() => {
+    if (!currentUser || (!isMunicipalEncoder && !isSuperAdmin)) {
+      return [];
+    }
+    const visibleMuniIds = new Set(visibleMunicipalities.map((m) => m.id));
+    const scoped =
+      activeMunicipalityId === 'all'
+        ? isSuperAdmin
+          ? counselors
+          : counselors.filter((c) => visibleMuniIds.has(c.municipalityId))
+        : counselors.filter((c) => c.municipalityId === activeMunicipalityId);
+
+    return getExpiringCounselorAlerts(scoped);
+  }, [
+    currentUser,
+    isMunicipalEncoder,
+    isSuperAdmin,
+    counselors,
+    visibleMunicipalities,
+    activeMunicipalityId,
+  ]);
+
+  const accredAlertSignature = React.useMemo(
+    () =>
+      encoderAccreditationAlerts
+        .map((a) => `${a.counselor.id}:${a.counselor.accreditationValidUntil || ''}`)
+        .join('|'),
+    [encoderAccreditationAlerts]
+  );
+
+  // Active municipality Go-Live request & Sandbox duration info for Municipal Encoders
+  const encoderTargetMuni =
+    isMunicipalEncoder && activeMunicipality && isMunicipalityInSandbox(activeMunicipality.id)
+      ? activeMunicipality
+      : null;
+  const encoderPendingLiveRequest = encoderTargetMuni
+    ? liveRequests[encoderTargetMuni.id] || null
+    : null;
+  const encoderLastDecision = encoderTargetMuni
+    ? liveDecisions[encoderTargetMuni.id] || null
+    : null;
+  const encoderSandboxDays = encoderTargetMuni
+    ? getMunicipalitySandboxDays(encoderTargetMuni.id)
+    : 0;
+  const encoderSandboxStartedAt = encoderTargetMuni
+    ? getMunicipalitySandboxStartedAt(encoderTargetMuni.id)
+    : null;
+
+  const encoderPracticeStats = React.useMemo(() => {
+    if (!encoderTargetMuni) return { couples: 0, sessions: 0, certs: 0, counselors: 0 };
+    const mCouples = rawCouples.filter(
+      (c) => Boolean(c.isSandbox) && c.municipalityId === encoderTargetMuni.id
+    );
+    const mSessions = rawSessions.filter(
+      (s) => Boolean(s.isSandbox) && s.municipalityId === encoderTargetMuni.id
+    );
+    const mCerts = mCouples.reduce((sum, c) => {
+      let n = 0;
+      if (c.orientationCertificate) n += 1;
+      if (c.counselingCertificate) n += 1;
+      if (n === 0 && c.certificate) n += 1;
+      return sum + n;
+    }, 0);
+    const mCounselors = counselors.filter(
+      (c) => c.municipalityId === encoderTargetMuni.id && c.status === 'Active'
+    ).length;
+    return {
+      couples: mCouples.length,
+      sessions: mSessions.length,
+      certs: mCerts,
+      counselors: mCounselors,
+    };
+  }, [encoderTargetMuni, rawCouples, rawSessions, counselors]);
+
+  // Pending Go-Live requests across all municipalities for Super Admin alerts
+  const pendingLiveRequestsForAdmin = React.useMemo(() => {
+    if (!isSuperAdmin) return [];
+    return Object.values(liveRequests)
+      .filter((req) => isMunicipalityInSandbox(req.municipalityId))
+      .map((req) => ({
+        req,
+        municipality: municipalities.find((m) => m.id === req.municipalityId) || null,
+      }))
+      .filter((item) => Boolean(item.municipality))
+      .sort((a, b) => b.req.requestedAt.localeCompare(a.req.requestedAt));
+  }, [isSuperAdmin, liveRequests, isMunicipalityInSandbox, municipalities]);
+
+  const liveReqSignature = React.useMemo(
+    () =>
+      pendingLiveRequestsForAdmin
+        .map((item) => `${item.req.municipalityId}:${item.req.requestedAt}`)
+        .join('|'),
+    [pendingLiveRequestsForAdmin]
+  );
+
+  const handleSubmitGoLiveRequest = async () => {
+    if (!encoderTargetMuni) return;
+    setGoLiveBusy(true);
+    setGoLiveFeedback(null);
+    const res = await requestMunicipalityGoLive(encoderTargetMuni.id, goLiveNote);
+    setGoLiveBusy(false);
+    if (res.success) {
+      setGoLiveNote('');
+      setGoLiveFeedback({
+        type: 'ok',
+        text: `Go-Live request submitted for Municipality of ${encoderTargetMuni.name}. Super Admin will review and approve when ready.`,
+      });
+    } else {
+      setGoLiveFeedback({
+        type: 'err',
+        text: res.error || 'Unable to submit Go-Live request.',
+      });
+    }
+  };
+
+  const handleCancelGoLiveRequest = async () => {
+    if (!encoderTargetMuni) return;
+    setGoLiveBusy(true);
+    setGoLiveFeedback(null);
+    const res = await cancelMunicipalityGoLiveRequest(encoderTargetMuni.id);
+    setGoLiveBusy(false);
+    if (res.success) {
+      setGoLiveFeedback({
+        type: 'ok',
+        text: `Go-Live request withdrawn. Municipality of ${encoderTargetMuni.name} remains in Sandbox so your team can continue practicing.`,
+      });
+    } else {
+      setGoLiveFeedback({
+        type: 'err',
+        text: res.error || 'Unable to withdraw Go-Live request.',
+      });
+    }
+  };
+
+  const handleBeginLogoCardTransition = React.useCallback((originRect: LogoOriginRect) => {
+    return new Promise<void>((resolve) => {
+      let resolved = false;
+      const safeResolve = () => {
+        if (!resolved) {
+          resolved = true;
+          resolve();
+        }
+      };
+      transitionIdRef.current += 1;
+      setLoginTransition({
+        id: transitionIdRef.current,
+        originRect,
+        resolveBackdropCovered: safeResolve,
+      });
+    });
+  }, []);
 
   const handleSelectTab = (nextTab: AppTab) => {
+    if (nextTab !== 'admin_setup') {
+      setAdminInitialTab(undefined);
+    }
     if (nextTab === currentTab) return;
     const prevIdx = TAB_ORDER.indexOf(currentTab);
     const nextIdx = TAB_ORDER.indexOf(nextTab);
@@ -524,17 +786,46 @@ function MainShell() {
     setCurrentTab('statistics');
   }, [currentUser]);
 
-  // Independent Phone Intake & Walk-In Poster QR routing
+  // Safety guard: if currentTab is not visible for the logged-in role, return to Dashboard
+  useEffect(() => {
+    if (!currentUser || navItems.length === 0) return;
+    if (!navItems.some((item) => item.id === currentTab)) {
+      setCurrentTab('statistics');
+    }
+  }, [currentUser, navItems, currentTab]);
+
+  // Public Official Certificate Verification routing (?verify=<CONTROL_OR_HASH>&hash=<HASH>)
+  const [verifySession, setVerifySession] = useState<{
+    query: string;
+    hash: string | null;
+  } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const verify = params.get('verify');
+    if (verify !== null) {
+      return {
+        query: verify.trim().toUpperCase(),
+        hash: params.get('hash')?.trim().toUpperCase() || null,
+      };
+    }
+    return null;
+  });
+
+  // Independent Phone Intake, Walk-In Poster QR & Provincial Online Apply routing
   const [phoneSession, setPhoneSession] = useState<{
     code?: string;
     party?: 'groom' | 'bride' | null;
     walkInMunicipalityId?: string;
+    openProvincialApply?: boolean;
     kioskMode?: boolean;
   } | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get('intake');
     const party = params.get('party');
     const walkin = params.get('walkin');
+    const apply = params.get('apply');
+    if (apply === '1' || apply === 'true' || walkin?.trim().toLowerCase() === 'province') {
+      return { openProvincialApply: true, party: null };
+    }
     if (walkin) {
       return { walkInMunicipalityId: walkin.trim(), party: null };
     }
@@ -550,10 +841,23 @@ function MainShell() {
   useEffect(() => {
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search);
+      const verify = params.get('verify');
+      if (verify !== null) {
+        setVerifySession({
+          query: verify.trim().toUpperCase(),
+          hash: params.get('hash')?.trim().toUpperCase() || null,
+        });
+      } else {
+        setVerifySession(null);
+      }
+
       const code = params.get('intake');
       const party = params.get('party');
       const walkin = params.get('walkin');
-      if (walkin) {
+      const apply = params.get('apply');
+      if (apply === '1' || apply === 'true' || walkin?.trim().toLowerCase() === 'province') {
+        setPhoneSession({ openProvincialApply: true, party: null });
+      } else if (walkin) {
         setPhoneSession({ walkInMunicipalityId: walkin.trim(), party: null });
       } else if (code) {
         setPhoneSession({
@@ -568,13 +872,65 @@ function MainShell() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  const openVerificationView = (query: string, hash?: string | null) => {
+    const cleanQuery = query.trim().toUpperCase();
+    const cleanHash = hash?.trim().toUpperCase() || null;
+    setVerifySession({ query: cleanQuery, hash: cleanHash });
+    const nextParams = new URLSearchParams();
+    nextParams.set('verify', cleanQuery);
+    if (cleanHash) nextParams.set('hash', cleanHash);
+    window.history.replaceState({}, '', `${window.location.pathname}?${nextParams.toString()}`);
+  };
+
+  const standaloneDarkTheme =
+    currentUser && activeTheme.isDark
+      ? activeTheme
+      : !currentUser && systemPrefersDark
+      ? getThemeById('slate')
+      : null;
+
+  if (verifySession) {
+    const portal = (
+      <CertificateVerificationPortal
+        initialQuery={verifySession.query}
+        initialHash={verifySession.hash}
+        onQueryChange={(nextQuery, nextHash) => {
+          setVerifySession({ query: nextQuery, hash: nextHash });
+          const nextParams = new URLSearchParams();
+          nextParams.set('verify', nextQuery);
+          if (nextHash) nextParams.set('hash', nextHash);
+          window.history.replaceState({}, '', `${window.location.pathname}?${nextParams.toString()}`);
+        }}
+        onExit={() => {
+          setVerifySession(null);
+          if (window.location.search.includes('verify=')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+    return standaloneDarkTheme ? (
+      <div
+        className="iupod-themed-shell min-h-screen"
+        data-theme-dark="true"
+        style={buildThemeVars(standaloneDarkTheme)}
+      >
+        {portal}
+      </div>
+    ) : (
+      portal
+    );
+  }
+
   if (phoneSession) {
-    return (
+    const intake = (
       <MobilePhoneIntake
         coupleCode={phoneSession.code}
         initialParty={phoneSession.party ?? null}
         walkInMunicipalityId={phoneSession.walkInMunicipalityId}
+        openProvincialApply={Boolean(phoneSession.openProvincialApply)}
         kioskMode={Boolean(phoneSession.kioskMode)}
+        forceSandboxMode={urlSandboxFlag || Boolean(currentUser && isEffectiveSandboxMode)}
         onSubmittedCouple={() => {
           refreshAll();
         }}
@@ -582,7 +938,8 @@ function MainShell() {
           setPhoneSession(null);
           if (
             window.location.search.includes('intake=') ||
-            window.location.search.includes('walkin=')
+            window.location.search.includes('walkin=') ||
+            window.location.search.includes('apply=')
           ) {
             window.history.replaceState({}, '', window.location.pathname);
           }
@@ -590,50 +947,147 @@ function MainShell() {
         }}
       />
     );
-  }
-
-  if (!currentUser) {
-    return (
-      <AuthPortal
-        onLaunchPhoneIntake={(code, party) => {
-          setPhoneSession({ code, party: party ?? null });
-        }}
-      />
+    return standaloneDarkTheme ? (
+      <div
+        className="iupod-themed-shell min-h-screen"
+        data-theme-dark="true"
+        style={buildThemeVars(standaloneDarkTheme)}
+      >
+        {intake}
+      </div>
+    ) : (
+      intake
     );
   }
 
-  const themeVars = {
-    '--theme-page-bg': activeTheme.pageBg,
-    '--theme-page-glow': activeTheme.pageGlow,
-    '--theme-header-bg': activeTheme.headerBg,
-    '--theme-footer-bg': activeTheme.footerBg,
-    '--theme-surface': activeTheme.surfaceBg,
-    '--theme-surface-alt': activeTheme.surfaceAltBg,
-    '--theme-surface-hover': activeTheme.surfaceHoverBg,
-    '--theme-border': activeTheme.borderColor,
-    '--theme-border-strong': activeTheme.borderStrong,
-    '--theme-text-primary': activeTheme.textPrimary,
-    '--theme-text-secondary': activeTheme.textSecondary,
-    '--theme-text-muted': activeTheme.textMuted,
-    '--theme-accent': activeTheme.accent,
-    '--theme-accent-hover': activeTheme.accentHover,
-    '--theme-accent-soft': activeTheme.accentSoft,
-    '--theme-accent-border': activeTheme.accentBorder,
-    '--theme-accent-text': activeTheme.accentText,
-    '--theme-fluid-from': activeTheme.fluidFrom,
-    '--theme-fluid-to': activeTheme.fluidTo,
-    '--theme-fluid-glow': activeTheme.fluidGlow,
-  } as React.CSSProperties;
+  const themeVars = buildThemeVars(activeTheme);
 
-  return (
+  const mainView = !currentUser ? (
+    <AuthPortal
+      forceSandboxMode={urlSandboxFlag}
+      onLaunchPhoneIntake={(code, party) => {
+        setPhoneSession({ code, party: party ?? null });
+      }}
+      onLaunchProvincialApply={() => {
+        setPhoneSession({ openProvincialApply: true, party: null });
+      }}
+      onVerifyCertificate={(query) => {
+        openVerificationView(query, null);
+      }}
+      onBeginLogoCardTransition={handleBeginLogoCardTransition}
+    />
+  ) : (
     <div
       className="iupod-themed-shell min-h-screen flex flex-col"
       data-theme-dark={activeTheme.isDark ? 'true' : 'false'}
       style={themeVars}
     >
-      <TopNav currentTab={currentTab} onSelectTab={handleSelectTab} navItems={navItems} />
+      <TopNav
+        currentTab={currentTab}
+        onSelectTab={handleSelectTab}
+        navItems={navItems}
+        hideLogoForTransition={Boolean(loginTransition)}
+      />
 
-      {welcomeCueId > 0 && (
+      {isEffectiveSandboxMode && (
+        <div
+          role="status"
+          className="no-print bg-amber-500 text-slate-950 border-b border-amber-600/40 px-4 py-2 text-xs"
+        >
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <FlaskConical className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+              <p className="font-semibold leading-snug">
+                SANDBOX / TRAINING MODE ACTIVE
+                {encoderTargetMuni && (
+                  <span className="font-mono-tabular">
+                    {' '}
+                    · Day {encoderSandboxDays + 1}
+                    {recommendedSandboxDays > 0 ? ` (Rec. ${recommendedSandboxDays}d)` : ''}
+                  </span>
+                )}{' '}
+                —{' '}
+                <span className="font-normal">
+                  All entries here are isolated from Live, marked{' '}
+                  <strong>NOT VALID FOR MARRIAGE LICENSE</strong>, and will be hard-deleted upon
+                  Super Admin Go-Live approval. Staff accounts, counselors, questionnaires, and
+                  certificate layouts carry over to Live.
+                  {encoderPendingLiveRequest && (
+                    <>
+                      {' '}
+                      <strong>
+                        Go-Live request submitted on{' '}
+                        {new Date(encoderPendingLiveRequest.requestedAt).toLocaleDateString()} —
+                        awaiting Super Admin approval.
+                      </strong>
+                    </>
+                  )}
+                  {!encoderPendingLiveRequest && encoderLastDecision?.note && (
+                    <>
+                      {' '}
+                      <strong>Super Admin note:</strong> {encoderLastDecision.note}
+                    </>
+                  )}
+                </span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              {encoderTargetMuni && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoLiveFeedback(null);
+                    setGoLiveModalOpen(true);
+                  }}
+                  className="px-2.5 py-1 bg-slate-950 hover:bg-slate-800 text-white text-[11px] font-bold rounded-md cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                >
+                  {encoderPendingLiveRequest ? (
+                    <>
+                      <Clock className="w-3 h-3 text-amber-300" />
+                      <span>Go-Live Pending · Manage</span>
+                    </>
+                  ) : (
+                    <>
+                      <Radio className="w-3 h-3 text-emerald-400" />
+                      <span>Request Go-Live</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminInitialTab('sandbox');
+                    handleSelectTab('admin_setup');
+                  }}
+                  className="px-2.5 py-1 bg-slate-950 hover:bg-slate-800 text-white text-[11px] font-bold rounded-md cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                >
+                  <Radio className="w-3 h-3 text-emerald-400" />
+                  <span>
+                    {pendingLiveRequestsForAdmin.length > 0
+                      ? `Review Go-Live Requests (${pendingLiveRequestsForAdmin.length})`
+                      : 'Manage Sandbox & Go-Live'}
+                  </span>
+                </button>
+              )}
+              {!isCurrentScopeLockedToSandbox && (
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('live')}
+                  className="px-2.5 py-1 bg-white/90 hover:bg-white text-slate-900 border border-amber-700/30 text-[11px] font-bold rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  Return to Live
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <WorkspaceFactsNewsBanner onOpenRemindersTab={() => handleSelectTab('reminders')} />
+
+      {welcomeCueId > 0 && !loginTransition && (
         <WelcomeMergeOverlay
           key={welcomeCueId}
           userName={currentUser.name}
@@ -653,11 +1107,112 @@ function MainShell() {
         />
 
         <main className="flex-1 min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 overflow-x-clip">
+          {encoderAccreditationAlerts.length > 0 &&
+            currentTab !== 'counselors' &&
+            dismissedAccredAlertSig !== accredAlertSignature && (
+              <div
+                role="alert"
+                className="no-print mb-5 bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-bold text-amber-950">
+                      Counselor Accreditation Renewal Reminder ({encoderAccreditationAlerts.length})
+                    </p>
+                    <p className="text-amber-900 mt-0.5">
+                      {encoderAccreditationAlerts
+                        .slice(0, 2)
+                        .map(
+                          (a) =>
+                            `${a.counselor.name} (${formatAccreditationDate(
+                              a.counselor.accreditationValidUntil
+                            )} · ${a.status.detail})`
+                        )
+                        .join('; ')}
+                      {encoderAccreditationAlerts.length > 2
+                        ? ` + ${encoderAccreditationAlerts.length - 2} more`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('counselors')}
+                    className="px-3 py-1.5 bg-amber-900 hover:bg-amber-800 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Review Counselors
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAccredAlertSig(accredAlertSignature)}
+                    aria-label="Dismiss accreditation reminder"
+                    className="p-1 text-amber-700 hover:text-amber-950 rounded cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {isSuperAdmin &&
+            pendingLiveRequestsForAdmin.length > 0 &&
+            currentTab !== 'admin_setup' &&
+            dismissedLiveReqSig !== liveReqSignature && (
+              <div
+                role="alert"
+                className="no-print mb-5 bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Radio className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-bold text-emerald-950">
+                      Municipality Go-Live Approval Requests ({pendingLiveRequestsForAdmin.length})
+                    </p>
+                    <p className="text-emerald-900 mt-0.5">
+                      {pendingLiveRequestsForAdmin
+                        .slice(0, 3)
+                        .map(
+                          (item) =>
+                            `${item.municipality?.name} (requested by ${item.req.requestedBy})`
+                        )
+                        .join('; ')}
+                      {pendingLiveRequestsForAdmin.length > 3
+                        ? ` + ${pendingLiveRequestsForAdmin.length - 3} more`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminInitialTab('sandbox');
+                      handleSelectTab('admin_setup');
+                    }}
+                    className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Review &amp; Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedLiveReqSig(liveReqSignature)}
+                    aria-label="Dismiss Go-Live request alert"
+                    className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
           <AnimatePresence mode="wait">
             <TransformerPage
               key={currentTab}
               direction={flipDirection}
               reducedMotion={Boolean(prefersReduced)}
+              skipMountEntrance={Boolean(loginTransition)}
             >
               {currentTab === 'statistics' && <StatisticsDashboard />}
 
@@ -671,22 +1226,52 @@ function MainShell() {
                     setPhoneSession({ code, party: party ?? null, kioskMode })
                   }
                   onOpenCertificate={(couple) => {
-                    if (!isViewOnly) {
+                    if (!isViewOnly && !isMunicipalAssistant) {
                       setSelectedCoupleForCert(couple);
+                      setSelectedCertTypeForStudio('orientation');
                       handleSelectTab('certificates');
                     }
                   }}
+                  onGoToPMOCHub={() => handleSelectTab('pmoc_hub')}
+                />
+              )}
+
+              {currentTab === 'pmoc_hub' && (
+                <PMOCHub
+                  onOpenCertificateStudio={
+                    !isViewOnly && !isMunicipalAssistant
+                      ? (couple, certType) => {
+                          setSelectedCoupleForCert(couple);
+                          setSelectedCertTypeForStudio(certType);
+                          handleSelectTab('certificates');
+                        }
+                      : undefined
+                  }
+                  onGoToSchedules={() => handleSelectTab('schedules')}
+                  onGoToCertificatesReleased={() => handleSelectTab('certificates_released')}
+                />
+              )}
+
+              {currentTab === 'certificates_released' && (
+                <CertificatesReleased
+                  onOpenVerifyCertificate={(controlNo, hash) =>
+                    openVerificationView(controlNo, hash)
+                  }
                 />
               )}
 
               {currentTab === 'schedules' && <MunicipalScheduler />}
 
-              {currentTab === 'counselors' && <MunicipalCounselors />}
+              {currentTab === 'counselors' && !isMunicipalAssistant && <MunicipalCounselors />}
 
-              {currentTab === 'certificates' && !isViewOnly && (
+              {currentTab === 'certificates' && !isViewOnly && !isMunicipalAssistant && (
                 <CertificateStudio
                   selectedCoupleForCert={selectedCoupleForCert}
+                  initialCertType={selectedCertTypeForStudio}
                   onClearCoupleForCert={() => setSelectedCoupleForCert(null)}
+                  onOpenVerifyCertificate={(controlNo, hash) =>
+                    openVerificationView(controlNo, hash)
+                  }
                 />
               )}
 
@@ -694,11 +1279,22 @@ function MainShell() {
                 <MunicipalAssistantManager />
               )}
 
+              {currentTab === 'staff_assignments' &&
+                (isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
+                  <StaffAssignmentsConsole />
+                )}
+
+              {currentTab === 'reminders' && canManageBannerNotices && (
+                <StaffRemindersConsole />
+              )}
+
               {currentTab === 'facts_almanac' && isSuperAdmin && (
                 <SuperAdminAlmanacTab />
               )}
 
-              {currentTab === 'admin_setup' && isSuperAdmin && <SuperAdminConsole />}
+              {currentTab === 'admin_setup' && isSuperAdmin && (
+                <SuperAdminConsole initialTab={adminInitialTab} />
+              )}
             </TransformerPage>
           </AnimatePresence>
         </main>
@@ -706,13 +1302,227 @@ function MainShell() {
 
       <footer className="no-print border-t py-5 text-xs transition-colors duration-300">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span className="font-semibold text-slate-700">
-            i-UPOD — Iloilo Unified PMOC Online Database
-          </span>
+          <div className="flex items-center gap-2.5">
+            <IupodOfficialLogo
+              variant="compact"
+              darkSurface={activeTheme.isDark}
+              className="h-5 w-auto shrink-0"
+            />
+            <span className="font-semibold text-slate-700">
+              Iloilo Unified PMOC Online Database
+            </span>
+          </div>
           <span>Province of Iloilo · Multi-Municipality Platform</span>
         </div>
       </footer>
     </div>
+  );
+
+  return (
+    <>
+      {mainView}
+      {goLiveModalOpen && encoderTargetMuni && (
+        <div
+          onClick={() => !goLiveBusy && setGoLiveModalOpen(false)}
+          className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {encoderPendingLiveRequest
+                    ? 'Go-Live Request Pending Approval'
+                    : `Request Live Production for ${encoderTargetMuni.name}`}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Municipality of {encoderTargetMuni.name} · {encoderTargetMuni.district}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={goLiveBusy}
+                onClick={() => setGoLiveModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Close Go-Live modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {/* Sandbox Practice Time Summary */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">Sandbox Practice Duration</span>
+                  <span className="font-mono-tabular font-bold text-slate-900">
+                    {encoderSandboxDays} day{encoderSandboxDays === 1 ? '' : 's'}
+                    {recommendedSandboxDays > 0 ? ` / ${recommendedSandboxDays}d recommended` : ''}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {encoderSandboxStartedAt
+                    ? `Sandbox started ${new Date(encoderSandboxStartedAt).toLocaleDateString()}. `
+                    : ''}
+                  Your municipality is given ample time to practice intake, PMOC Hub attendance,
+                  schedules, and certificate formatting in Sandbox before opting for Live. Super
+                  Admin reviews and approves all Go-Live transitions.
+                </p>
+                {recommendedSandboxDays > 0 && encoderSandboxDays < recommendedSandboxDays && (
+                  <p className="text-[11px] font-medium text-amber-800 pt-1 border-t border-slate-200">
+                    Tip: Recommended Sandbox practice is at least {recommendedSandboxDays} days so
+                    your team is fully comfortable. You may still submit a request if your office is
+                    ready.
+                  </p>
+                )}
+              </div>
+
+              {/* Actual Practice Snapshot (tabular real counts) */}
+              <div className="grid grid-cols-4 divide-x divide-slate-200 border border-slate-200 rounded-xl overflow-hidden text-center">
+                <div className="py-2.5 px-2">
+                  <p className="text-[10.5px] text-slate-500">Counselors</p>
+                  <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                    {encoderPracticeStats.counselors}
+                  </p>
+                </div>
+                <div className="py-2.5 px-2">
+                  <p className="text-[10.5px] text-slate-500">Test Couples</p>
+                  <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                    {encoderPracticeStats.couples}
+                  </p>
+                </div>
+                <div className="py-2.5 px-2">
+                  <p className="text-[10.5px] text-slate-500">Test Scheds</p>
+                  <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                    {encoderPracticeStats.sessions}
+                  </p>
+                </div>
+                <div className="py-2.5 px-2">
+                  <p className="text-[10.5px] text-slate-500">Test Certs</p>
+                  <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                    {encoderPracticeStats.certs}
+                  </p>
+                </div>
+              </div>
+
+              {/* Transition Policy Reminder */}
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex items-start gap-2 text-[11px] text-emerald-950">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  Upon Super Admin approval, all Sandbox couples, schedules, and test certificates
+                  for <strong>{encoderTargetMuni.name}</strong> will be permanently cleared for a
+                  clean Live start—while your staff accounts, assistant encoders, counselors,
+                  questionnaires, office guides, and certificate formats carry over intact.
+                </p>
+              </div>
+
+              {goLiveFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-medium flex items-start gap-2 ${
+                    goLiveFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      : 'bg-rose-50 border-rose-200 text-rose-950'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{goLiveFeedback.text}</span>
+                </div>
+              )}
+
+              {encoderPendingLiveRequest ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-1.5">
+                  <p className="font-bold text-amber-950">
+                    Awaiting Super Admin Approval
+                  </p>
+                  <p className="text-[11px] text-amber-900">
+                    Submitted by <strong>{encoderPendingLiveRequest.requestedBy}</strong> on{' '}
+                    <span className="font-mono-tabular">
+                      {new Date(encoderPendingLiveRequest.requestedAt).toLocaleString()}
+                    </span>
+                    .
+                  </p>
+                  {encoderPendingLiveRequest.note && (
+                    <p className="text-[11px] text-amber-950 pt-1 border-t border-amber-200">
+                      Readiness note: &ldquo;{encoderPendingLiveRequest.note}&rdquo;
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="encoder-golive-note"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Readiness Note for Super Admin (Optional)
+                  </label>
+                  <textarea
+                    id="encoder-golive-note"
+                    rows={3}
+                    value={goLiveNote}
+                    onChange={(e) => setGoLiveNote(e.target.value)}
+                    placeholder="e.g., Completed staff walkthrough, registered accredited counselors, and finalized our PMO/PMC certificate template."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={goLiveBusy}
+                onClick={() => setGoLiveModalOpen(false)}
+                className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                {encoderPendingLiveRequest ? 'Close' : 'Continue in Sandbox'}
+              </button>
+              {encoderPendingLiveRequest ? (
+                <button
+                  type="button"
+                  disabled={goLiveBusy}
+                  onClick={handleCancelGoLiveRequest}
+                  className="px-3.5 py-2 border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {goLiveBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Withdraw Request &amp; Stay in Sandbox</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={goLiveBusy}
+                  onClick={handleSubmitGoLiveRequest}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {goLiveBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Radio className="w-3.5 h-3.5" />
+                  )}
+                  <span>Submit Go-Live Request</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loginTransition && (
+        <LoginCardFlipTransition
+          key={loginTransition.id}
+          originRect={loginTransition.originRect}
+          superAdminIconUrl={superAdminIconUrl}
+          targetDarkSurface={Boolean(currentUser && activeTheme.isDark)}
+          reducedMotion={Boolean(prefersReduced)}
+          onBackdropCovered={loginTransition.resolveBackdropCovered}
+          onComplete={() => {
+            loginTransition.resolveBackdropCovered();
+            setLoginTransition(null);
+          }}
+        />
+      )}
+    </>
   );
 }
 

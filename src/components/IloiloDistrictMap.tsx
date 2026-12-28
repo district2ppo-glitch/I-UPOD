@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ILOILO_MAP_LGUS, ILOILO_MAP_VIEWBOX, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { Municipality, User } from '../types';
 import { Search, ArrowLeft } from 'lucide-react';
+import { userCanSignInAtMunicipality } from '../utils/staffScopeUtils';
 
 export function normalizeIloiloLguName(raw: string): string {
   return raw
@@ -321,16 +322,18 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
 
   const staffCountByMuniId = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const u of users) {
-      if (
-        (u.role === 'municipal_encoder' || u.role === 'municipal_assistant') &&
-        u.status === 'Active'
-      ) {
-        counts.set(u.municipalityId, (counts.get(u.municipalityId) || 0) + 1);
+    for (const m of municipalities) {
+      let count = 0;
+      for (const u of users) {
+        if (u.role === 'super_admin' || u.status !== 'Active') continue;
+        if (userCanSignInAtMunicipality(u, m)) {
+          count += 1;
+        }
       }
+      counts.set(m.id, count);
     }
     return counts;
-  }, [users]);
+  }, [users, municipalities]);
 
   const provinceLgus = useMemo(
     () => ILOILO_MAP_LGUS.filter((l) => l.isProvinceLgu),
@@ -435,10 +438,16 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="bg-white border border-slate-200 rounded-2xl shadow-xs"
+      className={`${
+        sizeVariant === 'login' ? 'bg-white/85' : 'bg-white'
+      } border border-slate-200/90 rounded-2xl shadow-xs`}
     >
       {/* Label-Free Full-Bleed Interactive SVG Map Stage */}
-      <div className="bg-[#eef6fb] rounded-t-2xl">
+      <div
+        className={`${
+          sizeVariant === 'login' ? 'bg-[#eef6fb]/52' : 'bg-[#eef6fb]'
+        } rounded-t-2xl`}
+      >
         <div className="relative">
           <div className="rounded-t-2xl overflow-hidden">
             <svg
@@ -454,7 +463,7 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
               y="-5000"
               width="10000"
               height="10000"
-              fill="#eef6fb"
+              fill={sizeVariant === 'login' ? 'transparent' : '#eef6fb'}
               onClick={handleBackgroundClick}
               style={{
                 cursor: selectedLguObj

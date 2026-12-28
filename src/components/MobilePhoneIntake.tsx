@@ -1,30 +1,77 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CoupleRecord,
   DiscrepancyItem,
   FormQuestionField,
   FormTemplate,
   Municipality,
+  PMOCSession,
+  SandboxConfig,
 } from '../types';
 import {
+  DEFAULT_CERTIFICATE_DESIGN,
+  DuplicateCoupleMatch,
   fetchIntakeBundleByCode,
   fetchMunicipalityPublic,
+  fetchPublicMunicipalities,
+  fetchSandboxConfigPublic,
+  findPossibleDuplicateCouplesRemote,
+  getDefaultApplicantGuide,
+  isMunicipalityInSandboxConfig,
   registerWalkInCoupleRemote,
   submitPart2AnswersRemote,
   submitPartnerAnswersRemote,
   verifyPart2PinRemote,
 } from '../lib/supabaseService';
+import { saveRecentCouple } from '../utils/recentCoupleStorage';
 import {
-  calculateAge,
+  calculateAgeOnDate,
   evaluateConditionalRule,
   evaluatePartnerDiscrepancies,
   formatAnswerForDisplay,
-  getAgeLegalBracket,
   getDeterministicShuffledFields,
   getFieldStage,
   getMatchingAlerts,
+  getMatrixConfig,
+  getMaxBirthDateForMarriageDate,
+  getMinTentativeMarriageDate,
+  getSingleMatrixQuestionInfo,
+  getVisibleOptionsForParty,
+  isFieldAvailableForParty,
   isSafeImageUrl,
+  isTentativeMarriageDateField,
+  parseMatrixAnswerValue,
+  validateBirthDateAgainstMarriageDate,
+  validateMatrixAnswer,
+  validateTentativeMarriageDate,
 } from '../utils/pmocUtils';
+import { IupodOfficialLogo } from './IupodOfficialLogo';
+import {
+  EMPTY_STRUCTURED_NAME,
+  StructuredNameFieldKey,
+  StructuredNameFields,
+  StructuredNameValue,
+  formatStructuredName,
+  getStructuredNameFieldError,
+  hydrateStructuredName,
+} from './StructuredNameFields';
+import { StepByStepAddressInput } from './StepByStepAddressInput';
+import { StructuredAddressMeta, validateStructuredAddress } from '../data/phAddressData';
+import { StepByStepOccupationInput } from './StepByStepOccupationInput';
+import {
+  StructuredOccupationMeta,
+  validateStructuredOccupation,
+} from '../data/occupationData';
+import { StepByStepReligionInput } from './StepByStepReligionInput';
+import {
+  StructuredReligionMeta,
+  validateStructuredReligion,
+} from '../data/religionData';
+import {
+  formatPhilippinePhoneInput,
+  isPhilippineContactField,
+  validatePhilippineMobileNumber,
+} from '../utils/phPhoneUtils';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -42,18 +89,130 @@ import {
   KeyRound,
   Building2,
   RotateCcw,
+  Search,
+  MapPin,
+  LogOut,
+  Eye,
+  EyeOff,
+  Share2,
+  Calendar,
+  Users,
+  Award,
+  BookmarkCheck,
+  ClipboardList,
+  FlaskConical,
 } from 'lucide-react';
+
+export interface IntakePreviewConfig {
+  scenario: 'online' | 'walkin';
+  draftForm: FormTemplate;
+  municipalities: Municipality[];
+  defaultMunicipality: Municipality | null;
+  initialStageJump?: 'start' | 'part1_groom' | 'part1_bride' | 'part2_groom' | 'part2_bride';
+}
 
 interface MobilePhoneIntakeProps {
   coupleCode?: string;
   initialParty?: 'groom' | 'bride' | null;
   walkInMunicipalityId?: string;
+  openProvincialApply?: boolean;
   kioskMode?: boolean;
+  forceSandboxMode?: boolean;
+  previewConfig?: IntakePreviewConfig;
   onExit: () => void;
   onSubmittedCouple?: (updated: CoupleRecord) => void;
 }
 
+const FALLBACK_PREVIEW_MUNICIPALITY: Municipality = {
+  id: 'preview-muni-pavia',
+  name: 'Pavia',
+  province: 'Iloilo',
+  district: '2nd Congressional District',
+  hallAddress: 'Municipal Hall, Pavia, Iloilo',
+  contactNumber: '(033) 329-0000',
+  certificateDesign: DEFAULT_CERTIFICATE_DESIGN,
+  createdAt: new Date().toISOString(),
+};
+
+function buildPreviewWeddingDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 30);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+const HIDDEN_APPLICANT_HELPER_PATTERN =
+  /must match|exact same|same with partner|partner-verified|both partners must|both bride and groom must|flagged for counselor|system checks age bracket|family code|ra\s*11596|standard track|standard age|step-by-step selector:/i;
+
+function getCleanApplicantLabel(label: string): string {
+  return (label || '')
+    .replace(/\s*\(auto-calculates legal age\)/gi, '')
+    .trim();
+}
+
+function getCleanApplicantHelperText(helperText?: string): string | null {
+  const trimmed = (helperText || '').trim();
+  if (!trimmed) return null;
+  if (HIDDEN_APPLICANT_HELPER_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+function buildSamplePreviewCouple(muniId: string): CoupleRecord {
+  const nowIso = new Date().toISOString();
+  const weddingDate = buildPreviewWeddingDate();
+  return {
+    id: `preview_couple_${Date.now()}`,
+    registrationNo: 'TEST-PREVIEW-01',
+    municipalityId: muniId,
+    groomLabel: 'Juan Miguel R. Dela Cruz',
+    brideLabel: 'Maria Clara S. Santos',
+    groomAge: 27,
+    brideAge: 25,
+    targetWeddingDate: weddingDate,
+    status: 'Pending Partner Input',
+    intake: {
+      groomName: 'Juan Miguel R. Dela Cruz',
+      brideName: 'Maria Clara S. Santos',
+      groomAnswers: {
+        __nameParts: {
+          firstName: 'Juan Miguel',
+          middleName: 'Reyes',
+          middleNameNA: false,
+          lastName: 'Dela Cruz',
+          suffix: '',
+          suffixNA: true,
+        },
+        __birthDate: '1999-05-14',
+      },
+      brideAnswers: {
+        __nameParts: {
+          firstName: 'Maria Clara',
+          middleName: 'Santos',
+          middleNameNA: false,
+          lastName: 'Santos',
+          suffix: '',
+          suffixNA: true,
+        },
+        __birthDate: '2001-08-22',
+      },
+      resolutions: {},
+      part2Unlocked: true,
+      part2UnlockedAt: nowIso,
+      part2UnlockedBy: 'Preview Sandbox',
+      part2GroomPin: '1111',
+      part2BridePin: '2222',
+      part2GroomAnswers: {},
+      part2BrideAnswers: {},
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
 type IntakeScreenMode =
+  | 'select_municipality'
   | 'walkin_register'
   | 'partner_gate'
   | 'part1_form'
@@ -66,37 +225,124 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   coupleCode: initialCoupleCode,
   initialParty = null,
   walkInMunicipalityId,
+  openProvincialApply = false,
   kioskMode = false,
+  forceSandboxMode = false,
+  previewConfig,
   onExit,
   onSubmittedCouple,
 }) => {
+  const isPreview = Boolean(previewConfig);
+  const effectiveOpenProvincialApply = isPreview
+    ? previewConfig!.scenario === 'online'
+    : openProvincialApply;
+  const effectiveKioskMode = isPreview
+    ? previewConfig!.scenario === 'walkin'
+    : kioskMode;
+
   const [activeCode, setActiveCode] = useState<string>(initialCoupleCode || '');
   const [activeParty, setActiveParty] = useState<'groom' | 'bride' | null>(initialParty);
   const [screen, setScreen] = useState<IntakeScreenMode>(
-    walkInMunicipalityId && !initialCoupleCode
+    isPreview
+      ? previewConfig!.scenario === 'online'
+        ? 'select_municipality'
+        : 'walkin_register'
+      : openProvincialApply && !initialCoupleCode
+      ? 'select_municipality'
+      : walkInMunicipalityId && !initialCoupleCode
       ? 'walkin_register'
       : initialParty
       ? 'part1_form'
       : 'partner_gate'
   );
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isPreview);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [couple, setCouple] = useState<CoupleRecord | null>(null);
   const [municipality, setMunicipality] = useState<Municipality | null>(null);
-  const [form, setForm] = useState<FormTemplate | null>(null);
+  const [form, setForm] = useState<FormTemplate | null>(
+    isPreview ? previewConfig!.draftForm : null
+  );
+  const [scheduledSession, setScheduledSession] = useState<PMOCSession | null>(null);
+  const [leadCounselorName, setLeadCounselorName] = useState<string | undefined>(undefined);
 
-  // Walk-In self-registration fields
-  const [walkInGroomName, setWalkInGroomName] = useState('');
-  const [walkInBrideName, setWalkInBrideName] = useState('');
+  // Provincial Municipality Picker state (Option 2: 1 shared link -> pick municipality first)
+  const [publicMunicipalities, setPublicMunicipalities] = useState<Municipality[]>([]);
+  const [muniSearch, setMuniSearch] = useState('');
+  const [selectedMunicipalityId, setSelectedMunicipalityId] = useState<string>(
+    walkInMunicipalityId || ''
+  );
+  const [copiedGateShare, setCopiedGateShare] = useState(false);
+  const [sharedGateNative, setSharedGateNative] = useState(false);
+
+  // Walk-In / Online self-registration fields (structured names + DOB + tentative marriage date)
+  const [walkInGroomParts, setWalkInGroomParts] = useState<StructuredNameValue>({
+    ...EMPTY_STRUCTURED_NAME,
+  });
+  const [walkInGroomDob, setWalkInGroomDob] = useState('');
+  const [walkInBrideParts, setWalkInBrideParts] = useState<StructuredNameValue>({
+    ...EMPTY_STRUCTURED_NAME,
+  });
+  const [walkInBrideDob, setWalkInBrideDob] = useState('');
   const [walkInWeddingDate, setWalkInWeddingDate] = useState('');
+  const [walkInError, setWalkInError] = useState<string | null>(null);
+  const [walkInFieldError, setWalkInFieldError] = useState<{
+    target:
+      | 'weddingDate'
+      | 'groomName'
+      | 'groomDob'
+      | 'brideName'
+      | 'brideDob'
+      | 'sandboxAck';
+    nameField?: StructuredNameFieldKey;
+  } | null>(null);
   const [creatingWalkIn, setCreatingWalkIn] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateCoupleMatch[]>([]);
+  const [sandboxConfig, setSandboxConfig] = useState<SandboxConfig | null>(null);
+  const [sandboxAcknowledged, setSandboxAcknowledged] = useState(false);
+
+  const urlSandboxFlag = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const sb = params.get('sandbox');
+    return sb === '1' || sb === 'true';
+  }, []);
+
+  useEffect(() => {
+    if (isPreview) return;
+    let active = true;
+    fetchSandboxConfigPublic().then((cfg) => {
+      if (active) setSandboxConfig(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isPreview]);
+
+  const isSandboxActive = Boolean(
+    !isPreview &&
+      (forceSandboxMode ||
+        urlSandboxFlag ||
+        couple?.isSandbox ||
+        (municipality && isMunicipalityInSandboxConfig(sandboxConfig, municipality)))
+  );
+
+  useEffect(() => {
+    setSandboxAcknowledged(false);
+  }, [municipality?.id]);
 
   // Part 1 state
-  const [partnerName, setPartnerName] = useState('');
+  const [partnerNameParts, setPartnerNameParts] = useState<StructuredNameValue>({
+    ...EMPTY_STRUCTURED_NAME,
+  });
+  const [partnerBirthDate, setPartnerBirthDate] = useState('');
   const [part1Answers, setPart1Answers] = useState<Record<string, any>>({});
+  const [part1StepIdx, setPart1StepIdx] = useState(0);
   const [submittingPart1, setSubmittingPart1] = useState(false);
   const [part1Error, setPart1Error] = useState<string | null>(null);
+  const [highlightedFieldId, setHighlightedFieldId] = useState<string | null>(null);
+  const [highlightedNameField, setHighlightedNameField] =
+    useState<StructuredNameFieldKey | null>(null);
   const [draftCorrections, setDraftCorrections] = useState<Record<string, any>>({});
   const [fixingQuestionId, setFixingQuestionId] = useState<string | null>(null);
   const [checkingPartner, setCheckingPartner] = useState(false);
@@ -104,6 +350,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
   // Part 2 In-Office Blind & Shuffled Exam state
   const [pinInput, setPinInput] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [verifiedPin, setVerifiedPin] = useState<string | null>(null);
   const [verifyingPin, setVerifyingPin] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -112,23 +359,131 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const [submittingPart2, setSubmittingPart2] = useState(false);
   const [part2Error, setPart2Error] = useState<string | null>(null);
 
+  // Keep phone viewport aligned to top when moving between screens, Part 1 steps, or Part 2 questions
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [screen, part1StepIdx, part2StepIdx]);
+
+  // Initialize in-memory Preview Sandbox when previewConfig is provided (zero DB reads/writes)
+  useEffect(() => {
+    if (!previewConfig) return;
+    const availableMunis =
+      previewConfig.municipalities.length > 0
+        ? previewConfig.municipalities
+        : [previewConfig.defaultMunicipality || FALLBACK_PREVIEW_MUNICIPALITY];
+    const targetMuni =
+      previewConfig.defaultMunicipality || availableMunis[0] || FALLBACK_PREVIEW_MUNICIPALITY;
+
+    setPublicMunicipalities(availableMunis);
+    setForm(previewConfig.draftForm);
+    setLoadError(null);
+    setLoading(false);
+
+    const jump = previewConfig.initialStageJump || 'start';
+    if (jump === 'start') {
+      if (previewConfig.scenario === 'online') {
+        setMunicipality(null);
+        setSelectedMunicipalityId('');
+        setScreen('select_municipality');
+      } else {
+        setMunicipality(targetMuni);
+        setSelectedMunicipalityId(targetMuni.id);
+        setScreen('walkin_register');
+      }
+      return;
+    }
+
+    // Quick-jump directly into Part 1 or Part 2 with a pre-built ephemeral couple
+    const sampleCouple = buildSamplePreviewCouple(targetMuni.id);
+    setMunicipality(targetMuni);
+    setSelectedMunicipalityId(targetMuni.id);
+    setCouple(sampleCouple);
+    setActiveCode(sampleCouple.registrationNo);
+
+    const targetParty: 'groom' | 'bride' =
+      jump === 'part1_bride' || jump === 'part2_bride' ? 'bride' : 'groom';
+    setActiveParty(targetParty);
+
+    const ownAnswers =
+      targetParty === 'groom'
+        ? { ...sampleCouple.intake.groomAnswers }
+        : { ...sampleCouple.intake.brideAnswers };
+    const ownName =
+      targetParty === 'groom'
+        ? sampleCouple.intake.groomName || ''
+        : sampleCouple.intake.brideName || '';
+    const savedDob = typeof ownAnswers.__birthDate === 'string' ? ownAnswers.__birthDate : '';
+    const dobField = previewConfig.draftForm.fields.find(
+      (f) => getFieldStage(f) === 'part1_pre_intake' && f.type === 'date_birthdate_auto_age'
+    );
+    if (dobField && savedDob && !ownAnswers[dobField.id]) {
+      ownAnswers[dobField.id] = savedDob;
+    }
+
+    setPartnerNameParts(
+      hydrateStructuredName(ownName, ownAnswers.__nameParts || null, targetParty !== 'bride')
+    );
+    setPartnerBirthDate(savedDob);
+    setPart1Answers(ownAnswers);
+    setPart1StepIdx(0);
+
+    if (jump === 'part2_groom' || jump === 'part2_bride') {
+      setVerifiedPin(targetParty === 'groom' ? '1111' : '2222');
+      setPart2Answers({});
+      setPart2StepIdx(0);
+      setScreen('part2_exam');
+    } else {
+      setScreen('part1_form');
+    }
+  }, [previewConfig]);
+
+  // Load all registered municipalities when opened via shared provincial apply link (?apply=1)
+  useEffect(() => {
+    if (isPreview || !openProvincialApply || activeCode) return;
+    setLoading(true);
+    setLoadError(null);
+    fetchPublicMunicipalities().then((res) => {
+      if (res.error) {
+        setLoadError(res.error);
+      } else {
+        setPublicMunicipalities(res.municipalities);
+      }
+      setLoading(false);
+    });
+  }, [isPreview, openProvincialApply, activeCode]);
+
   // Load Walk-In municipality header if opened via ?walkin=MUNI-ID
   useEffect(() => {
-    if (!walkInMunicipalityId || activeCode) return;
+    if (isPreview || !walkInMunicipalityId || openProvincialApply || activeCode) return;
     setLoading(true);
     fetchMunicipalityPublic(walkInMunicipalityId).then((res) => {
       if (res.error || !res.municipality) {
         setLoadError(res.error || 'Municipality walk-in link is invalid.');
       } else {
         setMunicipality(res.municipality);
+        setSelectedMunicipalityId(res.municipality.id);
       }
       setLoading(false);
     });
-  }, [walkInMunicipalityId, activeCode]);
+  }, [isPreview, walkInMunicipalityId, openProvincialApply, activeCode]);
+
+  // Keep latest form & party in refs so loading a Couple Code never triggers a React effect loop
+  const formRef = useRef<FormTemplate | null>(form);
+  formRef.current = form;
+  const activePartyRef = useRef<'groom' | 'bride' | null>(activeParty);
+  activePartyRef.current = activeParty;
+  const bundleRequestSeqRef = useRef(0);
 
   const hydratePartyFromBundle = useCallback(
-    (c: CoupleRecord, party: 'groom' | 'bride', forceHomeScreen = false) => {
-      const ownAnswers = party === 'groom' ? c.intake.groomAnswers : c.intake.brideAnswers;
+    (
+      c: CoupleRecord,
+      party: 'groom' | 'bride',
+      forceHomeScreen = false,
+      bundleForm?: FormTemplate | null
+    ) => {
+      const ownAnswers = {
+        ...((party === 'groom' ? c.intake.groomAnswers : c.intake.brideAnswers) || {}),
+      };
       const ownName =
         party === 'groom' ? c.intake.groomName || '' : c.intake.brideName || '';
       const alreadySubmittedPart1 =
@@ -140,15 +495,28 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           ? Boolean(c.intake.part2GroomSubmittedAt)
           : Boolean(c.intake.part2BrideSubmittedAt);
 
-      setPartnerName(
-        ownName &&
-          !ownName.includes('Pending') &&
-          !ownName.includes('Awaiting') &&
-          !ownName.includes('Walk-In')
-          ? ownName
-          : ''
+      const template = bundleForm || formRef.current;
+      const dobField = template?.fields.find(
+        (f) =>
+          getFieldStage(f) === 'part1_pre_intake' && f.type === 'date_birthdate_auto_age'
       );
-      setPart1Answers(ownAnswers || {});
+      const savedDob =
+        (dobField && typeof ownAnswers[dobField.id] === 'string' && ownAnswers[dobField.id]) ||
+        (typeof ownAnswers.__birthDate === 'string' ? ownAnswers.__birthDate : '');
+
+      if (dobField && savedDob && !ownAnswers[dobField.id]) {
+        ownAnswers[dobField.id] = savedDob;
+      }
+
+      setPartnerNameParts(
+        hydrateStructuredName(
+          ownName,
+          ownAnswers && typeof ownAnswers.__nameParts === 'object' ? ownAnswers.__nameParts : null,
+          party !== 'bride'
+        )
+      );
+      setPartnerBirthDate(savedDob || '');
+      setPart1Answers(ownAnswers);
 
       if (alreadySubmittedPart2) {
         setScreen('part2_sealed');
@@ -163,12 +531,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
   const loadBundle = useCallback(
     async (initialLoad = false) => {
+      if (isPreview) return;
       if (!activeCode) return;
+      const reqId = ++bundleRequestSeqRef.current;
       if (initialLoad) {
         setLoading(true);
         setLoadError(null);
       }
       const bundle = await fetchIntakeBundleByCode(activeCode);
+      if (reqId !== bundleRequestSeqRef.current) return;
 
       if (bundle.error || !bundle.couple) {
         if (initialLoad) {
@@ -181,27 +552,41 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       setCouple(bundle.couple);
       setMunicipality(bundle.municipality);
       setForm(bundle.form);
+      setScheduledSession(bundle.session || null);
+      setLeadCounselorName(bundle.leadCounselorName);
+
+      if (!effectiveKioskMode) {
+        saveRecentCouple({
+          code: bundle.couple.registrationNo,
+          municipalityName: bundle.municipality?.name,
+          groomLabel: bundle.couple.groomLabel,
+          brideLabel: bundle.couple.brideLabel,
+        });
+      }
 
       if (initialLoad) {
-        if (activeParty) {
-          hydratePartyFromBundle(bundle.couple, activeParty, true);
+        const currentParty = activePartyRef.current;
+        if (currentParty) {
+          hydratePartyFromBundle(bundle.couple, currentParty, true, bundle.form);
         } else {
           setScreen('partner_gate');
         }
         setLoading(false);
       }
     },
-    [activeCode, activeParty, hydratePartyFromBundle]
+    [isPreview, effectiveKioskMode, activeCode, hydratePartyFromBundle]
   );
 
   useEffect(() => {
+    if (isPreview) return;
     if (activeCode) {
       loadBundle(true);
     }
-  }, [activeCode, loadBundle]);
+  }, [isPreview, activeCode, loadBundle]);
 
   // Background check on status hub for Part 1 sync + Office Part 2 unlock
   useEffect(() => {
+    if (isPreview) return;
     if (screen !== 'status_hub' || !couple || !activeParty) return;
     const otherSubmitted =
       activeParty === 'groom'
@@ -217,24 +602,120 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       loadBundle(false);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [screen, couple, activeParty, loadBundle]);
+  }, [isPreview, screen, couple, activeParty, loadBundle]);
 
   const part1VisibleFields: FormQuestionField[] = useMemo(() => {
     if (!form || !activeParty) return [];
     return form.fields.filter((f) => {
       if (getFieldStage(f) !== 'part1_pre_intake') return false;
-      if (f.audience === 'groom_only' && activeParty !== 'groom') return false;
-      if (f.audience === 'bride_only' && activeParty !== 'bride') return false;
+      if (!isFieldAvailableForParty(f, activeParty)) return false;
       return evaluateConditionalRule(f.conditionalDisplay, part1Answers);
     });
   }, [form, activeParty, part1Answers]);
+
+  // Dynamic category-based wizard steps derived from live conditional visibility.
+  // All answers stay in the shared `part1Answers` map so cross-step logic never breaks,
+  // and any category whose conditional questions are all currently hidden auto-skips.
+  const part1Steps = useMemo(() => {
+    const groups: Array<{
+      id: string;
+      title: string;
+      includeLegalName: boolean;
+      fields: FormQuestionField[];
+    }> = [];
+    const byCategory = new Map<string, FormQuestionField[]>();
+
+    for (const field of part1VisibleFields) {
+      const cat = (field.category || 'General').trim() || 'General';
+      if (!byCategory.has(cat)) {
+        byCategory.set(cat, []);
+      }
+      byCategory.get(cat)!.push(field);
+    }
+
+    if (byCategory.size === 0) {
+      return [
+        {
+          id: 'Basic Information',
+          title: 'Basic Information',
+          includeLegalName: true,
+          fields: [] as FormQuestionField[],
+        },
+      ];
+    }
+
+    let idx = 0;
+    for (const [cat, fields] of byCategory.entries()) {
+      groups.push({
+        id: cat,
+        title: cat,
+        includeLegalName: idx === 0,
+        fields,
+      });
+      idx += 1;
+    }
+    return groups;
+  }, [part1VisibleFields]);
+
+  const part1GlobalIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    part1VisibleFields.forEach((f, idx) => map.set(f.id, idx + 1));
+    return map;
+  }, [part1VisibleFields]);
+
+  const safePart1StepIdx = Math.min(part1StepIdx, Math.max(0, part1Steps.length - 1));
+  const currentPart1Step = part1Steps[safePart1StepIdx] || part1Steps[0];
+
+  const part1Progress = useMemo(() => {
+    const total = part1VisibleFields.length;
+    if (total === 0) return { answered: 0, total: 0, pct: 100 };
+    const addrMetaBag =
+      part1Answers.__addressMeta && typeof part1Answers.__addressMeta === 'object'
+        ? (part1Answers.__addressMeta as Record<string, StructuredAddressMeta | null>)
+        : {};
+    const occMetaBag =
+      part1Answers.__occupationMeta && typeof part1Answers.__occupationMeta === 'object'
+        ? (part1Answers.__occupationMeta as Record<string, StructuredOccupationMeta | null>)
+        : {};
+    const relMetaBag =
+      part1Answers.__religionMeta && typeof part1Answers.__religionMeta === 'object'
+        ? (part1Answers.__religionMeta as Record<string, StructuredReligionMeta | null>)
+        : {};
+
+    let answered = 0;
+    for (const q of part1VisibleFields) {
+      const val = part1Answers[q.id];
+      if (q.type === 'address_ph_foreign') {
+        if (!validateStructuredAddress(addrMetaBag[q.id], val, q.label)) answered++;
+      } else if (q.type === 'occupation_sector') {
+        if (!validateStructuredOccupation(occMetaBag[q.id], val, q.label, q.guidedOptions)) answered++;
+      } else if (q.type === 'religion_group') {
+        if (!validateStructuredReligion(relMetaBag[q.id], val, q.label, q.guidedOptions)) answered++;
+      } else if (q.type === 'likert_matrix') {
+        if (!validateMatrixAnswer(q, val)) answered++;
+      } else if (isPhilippineContactField(q)) {
+        const naVal = q.allowNotApplicable
+          ? (q.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+          : undefined;
+        if (validatePhilippineMobileNumber(val, undefined, naVal).valid) answered++;
+      } else if (Array.isArray(val)) {
+        if (val.length > 0) answered++;
+      } else if (val !== undefined && val !== null && String(val).trim() !== '') {
+        answered++;
+      }
+    }
+    return {
+      answered,
+      total,
+      pct: Math.round((answered / total) * 100),
+    };
+  }, [part1VisibleFields, part1Answers]);
 
   const part2FieldsForPartner: FormQuestionField[] = useMemo(() => {
     if (!form || !activeParty || !couple) return [];
     const basePart2 = form.fields.filter((f) => {
       if (getFieldStage(f) !== 'part2_office_exam') return false;
-      if (f.audience === 'groom_only' && activeParty !== 'groom') return false;
-      if (f.audience === 'bride_only' && activeParty !== 'bride') return false;
+      if (!isFieldAvailableForParty(f, activeParty)) return false;
       return true;
     });
     // Deterministic anti-cheating shuffle unique per partner
@@ -256,13 +737,34 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     [form]
   );
 
+  const minTentativeMarriageDate = useMemo(() => getMinTentativeMarriageDate(), []);
+
+  const part1DobField = useMemo(
+    () => part1VisibleFields.find((f) => f.type === 'date_birthdate_auto_age') || null,
+    [part1VisibleFields]
+  );
+
+  const effectivePart1MarriageDate = useMemo(() => {
+    const customWeddingField = part1VisibleFields.find((f) => isTentativeMarriageDateField(f));
+    const customVal = customWeddingField ? part1Answers[customWeddingField.id] : '';
+    if (typeof customVal === 'string' && customVal.trim()) return customVal.trim();
+    return couple?.targetWeddingDate || '';
+  }, [part1VisibleFields, part1Answers, couple?.targetWeddingDate]);
+
+  const effectivePart1BirthDate = useMemo(() => {
+    if (part1DobField && typeof part1Answers[part1DobField.id] === 'string' && part1Answers[part1DobField.id]) {
+      return part1Answers[part1DobField.id];
+    }
+    return partnerBirthDate;
+  }, [part1DobField, part1Answers, partnerBirthDate]);
+
   const detectedAge = useMemo(() => {
-    if (!form) return undefined;
-    const dobField = form.fields.find((f) => f.type === 'date_birthdate_auto_age');
-    if (!dobField) return undefined;
-    const age = calculateAge(part1Answers[dobField.id]);
+    const age = calculateAgeOnDate(
+      effectivePart1BirthDate,
+      effectivePart1MarriageDate || undefined
+    );
     return age === null ? undefined : age;
-  }, [form, part1Answers]);
+  }, [effectivePart1BirthDate, effectivePart1MarriageDate]);
 
   const conflictReport = useMemo(() => {
     if (!form || !couple) {
@@ -274,6 +776,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const handleSelectPartyFromGate = (party: 'groom' | 'bride') => {
     if (!couple) return;
     setActiveParty(party);
+    setPart1StepIdx(0);
+    setPart1Error(null);
+    setHighlightedFieldId(null);
     setPinInput('');
     setVerifiedPin(null);
     setPinError(null);
@@ -282,58 +787,494 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     hydratePartyFromBundle(couple, party, true);
   };
 
-  const handleCreateWalkIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!walkInMunicipalityId) return;
+  const focusWalkInError = (
+    msg: string,
+    target:
+      | 'weddingDate'
+      | 'groomName'
+      | 'groomDob'
+      | 'brideName'
+      | 'brideDob'
+      | 'sandboxAck',
+    nameField?: StructuredNameFieldKey
+  ) => {
+    setWalkInError(msg);
+    setWalkInFieldError({ target, nameField });
+    const elementId =
+      target === 'weddingDate'
+        ? 'walkin-wedding-date'
+        : target === 'groomName'
+        ? nameField
+          ? `walkin-groom-${nameField}`
+          : 'walkin-groom-card'
+        : target === 'groomDob'
+        ? 'walkin-groom-dob'
+        : target === 'brideName'
+        ? nameField
+          ? `walkin-bride-${nameField}`
+          : 'walkin-bride-card'
+        : target === 'brideDob'
+        ? 'walkin-bride-dob'
+        : 'walkin-sandbox-ack';
+    window.setTimeout(() => {
+      document.getElementById(elementId)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 30);
+  };
+
+  const performWalkInCreate = async (bypassDuplicateCheck = false) => {
+    const targetMuniId = selectedMunicipalityId || walkInMunicipalityId || municipality?.id;
+    if (!targetMuniId) return;
+
+    const weddingErr = validateTentativeMarriageDate(walkInWeddingDate);
+    if (weddingErr) {
+      focusWalkInError(weddingErr, 'weddingDate');
+      return;
+    }
+
+    const groomErr = getStructuredNameFieldError(walkInGroomParts, 'Groom', true);
+    if (groomErr) {
+      focusWalkInError(groomErr.message, 'groomName', groomErr.field);
+      return;
+    }
+    const groomDobErr = validateBirthDateAgainstMarriageDate(
+      walkInGroomDob,
+      walkInWeddingDate,
+      'Groom'
+    );
+    if (groomDobErr) {
+      focusWalkInError(groomDobErr, 'groomDob');
+      return;
+    }
+
+    const brideErr = getStructuredNameFieldError(walkInBrideParts, 'Bride', false);
+    if (brideErr) {
+      focusWalkInError(brideErr.message, 'brideName', brideErr.field);
+      return;
+    }
+    const brideDobErr = validateBirthDateAgainstMarriageDate(
+      walkInBrideDob,
+      walkInWeddingDate,
+      'Bride'
+    );
+    if (brideDobErr) {
+      focusWalkInError(brideDobErr, 'brideDob');
+      return;
+    }
+
+    const groomAgeOnWedding = calculateAgeOnDate(walkInGroomDob, walkInWeddingDate) ?? undefined;
+    const brideAgeOnWedding = calculateAgeOnDate(walkInBrideDob, walkInWeddingDate) ?? undefined;
+    const groomFull = formatStructuredName(walkInGroomParts, true);
+    const brideFull = formatStructuredName(walkInBrideParts, false);
+
+    if (isPreview && previewConfig) {
+      const nowIso = new Date().toISOString();
+      const previewCouple: CoupleRecord = {
+        id: `preview_couple_${Date.now()}`,
+        registrationNo: 'TEST-PREVIEW-01',
+        municipalityId: targetMuniId,
+        groomLabel: groomFull,
+        brideLabel: brideFull,
+        groomAge: groomAgeOnWedding,
+        brideAge: brideAgeOnWedding,
+        targetWeddingDate: walkInWeddingDate,
+        status: 'Pending Partner Input',
+        intake: {
+          groomName: groomFull,
+          brideName: brideFull,
+          groomAnswers: {
+            __nameParts: walkInGroomParts,
+            __birthDate: walkInGroomDob,
+          },
+          brideAnswers: {
+            __nameParts: walkInBrideParts,
+            __birthDate: walkInBrideDob,
+          },
+          resolutions: {},
+          part2Unlocked: true,
+          part2UnlockedAt: nowIso,
+          part2UnlockedBy: 'Preview Sandbox',
+          part2GroomPin: '1111',
+          part2BridePin: '2222',
+          part2GroomAnswers: {},
+          part2BrideAnswers: {},
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setWalkInError(null);
+      setWalkInFieldError(null);
+      setDuplicateMatches([]);
+      setCouple(previewCouple);
+      setForm(previewConfig.draftForm);
+      setActiveCode(previewCouple.registrationNo);
+      setActiveParty(null);
+      setScreen('partner_gate');
+      return;
+    }
+
+    if (isSandboxActive && !sandboxAcknowledged) {
+      focusWalkInError(
+        'Please check the Sandbox / Training Mode confirmation box below before creating a test Couple Code.',
+        'sandboxAck'
+      );
+      return;
+    }
+
     setCreatingWalkIn(true);
-    setLoadError(null);
+    setWalkInError(null);
+    setWalkInFieldError(null);
+
+    if (!bypassDuplicateCheck) {
+      const matches = await findPossibleDuplicateCouplesRemote({
+        municipalityId: targetMuniId,
+        groomName: groomFull,
+        brideName: brideFull,
+        targetWeddingDate: walkInWeddingDate,
+        isSandbox: isSandboxActive,
+      });
+      if (matches.length > 0) {
+        setDuplicateMatches(matches);
+        setCreatingWalkIn(false);
+        return;
+      }
+    }
+
+    setDuplicateMatches([]);
     const res = await registerWalkInCoupleRemote({
-      municipalityId: walkInMunicipalityId,
-      groomName: walkInGroomName,
-      brideName: walkInBrideName,
-      targetWeddingDate: walkInWeddingDate || undefined,
+      municipalityId: targetMuniId,
+      groomName: groomFull,
+      brideName: brideFull,
+      groomBirthDate: walkInGroomDob,
+      brideBirthDate: walkInBrideDob,
+      groomAge: groomAgeOnWedding,
+      brideAge: brideAgeOnWedding,
+      groomNameParts: walkInGroomParts,
+      brideNameParts: walkInBrideParts,
+      targetWeddingDate: walkInWeddingDate,
+      isSandbox: isSandboxActive,
     });
     setCreatingWalkIn(false);
     if (res.error || !res.couple) {
-      setLoadError(res.error || 'Could not register walk-in couple.');
+      setWalkInError(res.error || 'Could not register couple application.');
       return;
     }
-    setActiveCode(res.couple.registrationNo);
+
+    if (!effectiveKioskMode) {
+      saveRecentCouple({
+        code: res.couple.registrationNo,
+        municipalityName: municipality?.name,
+        groomLabel: res.couple.groomLabel,
+        brideLabel: res.couple.brideLabel,
+      });
+    }
+
+    setCouple(res.couple);
     setActiveParty(null);
+    setActiveCode(res.couple.registrationNo);
     setScreen('partner_gate');
+  };
+
+  const handleCreateWalkIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performWalkInCreate(false);
+  };
+
+  const validateSinglePart1Field = (q: FormQuestionField): string | null => {
+    const val = part1Answers[q.id];
+    const cleanLabel = getCleanApplicantLabel(q.label);
+    const activeOwnerLabel = activeParty === 'groom' ? 'Groom' : 'Bride';
+    const isRequired = Boolean(q.required);
+
+    if (q.type === 'address_ph_foreign') {
+      const metaBag =
+        part1Answers.__addressMeta && typeof part1Answers.__addressMeta === 'object'
+          ? (part1Answers.__addressMeta as Record<string, StructuredAddressMeta | null>)
+          : {};
+      const meta = metaBag[q.id];
+      const hasAddressInput =
+        (typeof val === 'string' && val.trim().length > 0) ||
+        Boolean(
+          meta &&
+            (meta.municipality ||
+              meta.barangay ||
+              meta.provinceOrCity ||
+              meta.foreignAddress)
+        );
+      if (!isRequired && !hasAddressInput) return null;
+      return validateStructuredAddress(meta, val, cleanLabel);
+    }
+
+    if (q.type === 'occupation_sector') {
+      const occMetaBag =
+        part1Answers.__occupationMeta && typeof part1Answers.__occupationMeta === 'object'
+          ? (part1Answers.__occupationMeta as Record<string, StructuredOccupationMeta | null>)
+          : {};
+      const meta = occMetaBag[q.id];
+      const hasOccInput =
+        (typeof val === 'string' && val.trim().length > 0) ||
+        Boolean(meta && (meta.sector || meta.specificWork));
+      if (!isRequired && !hasOccInput) return null;
+      return validateStructuredOccupation(meta, val, cleanLabel, q.guidedOptions);
+    }
+
+    if (q.type === 'religion_group') {
+      const relMetaBag =
+        part1Answers.__religionMeta && typeof part1Answers.__religionMeta === 'object'
+          ? (part1Answers.__religionMeta as Record<string, StructuredReligionMeta | null>)
+          : {};
+      const meta = relMetaBag[q.id];
+      const hasRelInput =
+        (typeof val === 'string' && val.trim().length > 0) ||
+        Boolean(meta && (meta.group || meta.specificReligion));
+      if (!isRequired && !hasRelInput) return null;
+      return validateStructuredReligion(meta, val, cleanLabel, q.guidedOptions);
+    }
+
+    if (q.type === 'likert_matrix') {
+      if (!isRequired) {
+        const parsed = parseMatrixAnswerValue(val);
+        const hasAnyMatrixEntry = Object.values(parsed).some(
+          (row) => Boolean(row?.rating?.trim()) || Boolean(row?.reason?.trim())
+        );
+        if (!hasAnyMatrixEntry) return null;
+      }
+      return validateMatrixAnswer(q, val, cleanLabel);
+    }
+
+    if (isPhilippineContactField(q)) {
+      if (!isRequired && (val === undefined || val === null || String(val).trim() === '')) {
+        return null;
+      }
+      const naVal = q.allowNotApplicable
+        ? (q.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+        : undefined;
+      const phoneCheck = validatePhilippineMobileNumber(val, cleanLabel, naVal);
+      if (!phoneCheck.valid) {
+        return phoneCheck.error || `Please enter a valid Philippine mobile number for "${cleanLabel}".`;
+      }
+      return null;
+    }
+
+    const missing =
+      val === undefined ||
+      val === null ||
+      (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
+    if (missing) {
+      if (!isRequired) return null;
+      return `Please answer: "${cleanLabel}"`;
+    }
+
+    if (isTentativeMarriageDateField(q)) {
+      const marriageErr = validateTentativeMarriageDate(String(val));
+      if (marriageErr) return marriageErr;
+    }
+
+    if (q.type === 'date_birthdate_auto_age') {
+      const dobErr = validateBirthDateAgainstMarriageDate(
+        String(val),
+        effectivePart1MarriageDate,
+        activeOwnerLabel
+      );
+      if (dobErr) return dobErr;
+    }
+
+    return null;
+  };
+
+  const validatePart1Step = (step: {
+    includeLegalName: boolean;
+    fields: FormQuestionField[];
+  }): { message: string; fieldId: string; nameField?: StructuredNameFieldKey } | null => {
+    const includeSuffix = activeParty !== 'bride';
+    const activeOwnerLabel = activeParty === 'groom' ? 'Groom' : 'Bride';
+
+    if (step.includeLegalName) {
+      const nameErr = getStructuredNameFieldError(partnerNameParts, undefined, includeSuffix);
+      if (nameErr) {
+        return { message: nameErr.message, fieldId: 'legal-name', nameField: nameErr.field };
+      }
+
+      if (!part1DobField) {
+        const dobErr = validateBirthDateAgainstMarriageDate(
+          effectivePart1BirthDate,
+          effectivePart1MarriageDate,
+          activeOwnerLabel
+        );
+        if (dobErr) return { message: dobErr, fieldId: 'legal-name' };
+      }
+    }
+
+    for (const q of step.fields) {
+      const err = validateSinglePart1Field(q);
+      if (err) return { message: err, fieldId: q.id };
+    }
+
+    return null;
+  };
+
+  const focusPart1FieldError = (
+    msg: string,
+    fieldId?: string,
+    nameField?: StructuredNameFieldKey
+  ) => {
+    setPart1Error(msg);
+    if (!fieldId) return;
+
+    const ownerStepIdx =
+      fieldId === 'legal-name'
+        ? 0
+        : part1Steps.findIndex((s) => s.fields.some((f) => f.id === fieldId));
+
+    const switchedStep = ownerStepIdx >= 0 && ownerStepIdx !== safePart1StepIdx;
+    if (switchedStep) {
+      setPart1StepIdx(ownerStepIdx);
+    }
+
+    setHighlightedFieldId(fieldId);
+    setHighlightedNameField(fieldId === 'legal-name' ? nameField || null : null);
+    const scrollTargetId =
+      fieldId === 'legal-name' && nameField
+        ? `part1-name-${nameField}`
+        : `intake-q-${fieldId}`;
+    window.setTimeout(
+      () => {
+        document.getElementById(scrollTargetId)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      },
+      switchedStep ? 120 : 30
+    );
+  };
+
+  const handlePart1NextStep = () => {
+    if (!currentPart1Step) return;
+    setPart1Error(null);
+    setHighlightedFieldId(null);
+    setHighlightedNameField(null);
+
+    const stepIssue = validatePart1Step(currentPart1Step);
+    if (stepIssue) {
+      focusPart1FieldError(stepIssue.message, stepIssue.fieldId, stepIssue.nameField);
+      return;
+    }
+
+    if (safePart1StepIdx < part1Steps.length - 1) {
+      setPart1StepIdx(safePart1StepIdx + 1);
+    }
+  };
+
+  const handlePart1JumpToStep = (targetIdx: number) => {
+    if (targetIdx === safePart1StepIdx) return;
+    setPart1Error(null);
+    setHighlightedFieldId(null);
+
+    if (targetIdx < safePart1StepIdx) {
+      setPart1StepIdx(targetIdx);
+      return;
+    }
+
+    // Validate intermediate steps before jumping forward so required answers aren't skipped
+    for (let i = safePart1StepIdx; i < targetIdx; i += 1) {
+      const issue = validatePart1Step(part1Steps[i]);
+      if (issue) {
+        focusPart1FieldError(issue.message, issue.fieldId, issue.nameField);
+        return;
+      }
+    }
+    setPart1StepIdx(targetIdx);
   };
 
   const handleSubmitPart1 = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!couple || !form || !activeParty) return;
-    setPart1Error(null);
 
-    if (!partnerName.trim()) {
-      setPart1Error('Please enter your full name before submitting.');
+    // On non-final steps, pressing Enter / submitting advances cleanly to the next section
+    if (safePart1StepIdx < part1Steps.length - 1) {
+      handlePart1NextStep();
       return;
     }
 
-    for (const q of part1VisibleFields) {
-      if (q.required) {
-        const val = part1Answers[q.id];
-        const missing =
-          val === undefined ||
-          val === null ||
-          (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
-        if (missing) {
-          setPart1Error(`Please answer required question: "${q.label}"`);
-          return;
-        }
+    setPart1Error(null);
+    setHighlightedFieldId(null);
+    setHighlightedNameField(null);
+
+    const includeSuffix = activeParty !== 'bride';
+    const activeOwnerLabel = activeParty === 'groom' ? 'Groom' : 'Bride';
+
+    for (const step of part1Steps) {
+      const issue = validatePart1Step(step);
+      if (issue) {
+        focusPart1FieldError(issue.message, issue.fieldId, issue.nameField);
+        return;
       }
+    }
+
+    const dobErr = validateBirthDateAgainstMarriageDate(
+      effectivePart1BirthDate,
+      effectivePart1MarriageDate,
+      activeOwnerLabel
+    );
+    if (dobErr) {
+      focusPart1FieldError(dobErr, part1DobField?.id || 'legal-name');
+      return;
+    }
+
+    const assembledName = formatStructuredName(partnerNameParts, includeSuffix);
+    const payloadAnswers = {
+      ...part1Answers,
+      __nameParts: partnerNameParts,
+      __birthDate: effectivePart1BirthDate,
+    };
+
+    if (isPreview) {
+      const nowIso = new Date().toISOString();
+      const nextIntake = {
+        ...couple.intake,
+        ...(activeParty === 'groom'
+          ? {
+              groomName: assembledName,
+              groomSubmittedAt: nowIso,
+              groomAnswers: { ...couple.intake.groomAnswers, ...payloadAnswers },
+            }
+          : {
+              brideName: assembledName,
+              brideSubmittedAt: nowIso,
+              brideAnswers: { ...couple.intake.brideAnswers, ...payloadAnswers },
+            }),
+      };
+      const bothDone = Boolean(nextIntake.groomSubmittedAt && nextIntake.brideSubmittedAt);
+      const report = evaluatePartnerDiscrepancies(form.fields, nextIntake);
+      const nextStatus: CoupleRecord['status'] = !bothDone
+        ? 'Pending Partner Input'
+        : report.unresolvedCount > 0
+        ? 'Conflict Detected'
+        : 'Verified & Ready';
+
+      setCouple({
+        ...couple,
+        groomLabel: activeParty === 'groom' ? assembledName : couple.groomLabel,
+        brideLabel: activeParty === 'bride' ? assembledName : couple.brideLabel,
+        groomAge: activeParty === 'groom' ? detectedAge : couple.groomAge,
+        brideAge: activeParty === 'bride' ? detectedAge : couple.brideAge,
+        status: nextStatus,
+        intake: nextIntake,
+        updatedAt: nowIso,
+      });
+      setScreen('status_hub');
+      return;
     }
 
     setSubmittingPart1(true);
     const res = await submitPartnerAnswersRemote({
       coupleId: couple.id,
       party: activeParty,
-      partnerName: partnerName.trim(),
+      partnerName: assembledName,
       partnerAge: detectedAge,
-      answers: part1Answers,
+      answers: payloadAnswers,
       fields: form.fields,
       evaluateConflicts: (fields, intake) => evaluatePartnerDiscrepancies(fields, intake),
     });
@@ -358,13 +1299,41 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       (Array.isArray(newValue) ? newValue.length === 0 : String(newValue).trim() === '');
     if (missing) return;
 
+    if (isPhilippineContactField(item.question)) {
+      const naVal = item.question.allowNotApplicable
+        ? (item.question.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+        : undefined;
+      if (!validatePhilippineMobileNumber(newValue, undefined, naVal).valid) return;
+    }
+
     setFixingQuestionId(qId);
     setPart1Answers((prev) => ({ ...prev, [qId]: newValue }));
+
+    if (isPreview) {
+      const nowIso = new Date().toISOString();
+      const nextIntake = {
+        ...couple.intake,
+        ...(activeParty === 'groom'
+          ? { groomAnswers: { ...couple.intake.groomAnswers, [qId]: newValue } }
+          : { brideAnswers: { ...couple.intake.brideAnswers, [qId]: newValue } }),
+      };
+      const report = evaluatePartnerDiscrepancies(form.fields, nextIntake);
+      setCouple({
+        ...couple,
+        status: report.unresolvedCount > 0 ? 'Conflict Detected' : 'Verified & Ready',
+        intake: nextIntake,
+        updatedAt: nowIso,
+      });
+      setFixingQuestionId(null);
+      return;
+    }
 
     const res = await submitPartnerAnswersRemote({
       coupleId: couple.id,
       party: activeParty,
-      partnerName: partnerName.trim() || (activeParty === 'groom' ? 'Groom' : 'Bride'),
+      partnerName:
+        formatStructuredName(partnerNameParts, activeParty !== 'bride') ||
+        (activeParty === 'groom' ? 'Groom' : 'Bride'),
       partnerAge: detectedAge,
       answers: { [qId]: newValue },
       fields: form.fields,
@@ -382,6 +1351,21 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     e.preventDefault();
     if (!couple || !activeParty) return;
     setPinError(null);
+
+    if (isPreview) {
+      const expectedPin = activeParty === 'groom' ? '1111' : '2222';
+      if (pinInput.trim() !== expectedPin) {
+        setPinError(`Preview mode test PIN for ${activeParty === 'groom' ? 'Groom' : 'Bride'} is ${expectedPin}.`);
+        return;
+      }
+      setVerifiedPin(pinInput.trim());
+      setPart2Answers({});
+      setPart2StepIdx(0);
+      setPart2Error(null);
+      setScreen('part2_exam');
+      return;
+    }
+
     setVerifyingPin(true);
     const res = await verifyPart2PinRemote({
       coupleId: couple.id,
@@ -405,19 +1389,112 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     setPart2Error(null);
 
     for (const q of part2VisibleFields) {
-      if (q.required) {
-        const val = part2Answers[q.id];
-        const missing =
-          val === undefined ||
-          val === null ||
-          (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
-        if (missing) {
-          const missingIdx = part2VisibleFields.findIndex((x) => x.id === q.id);
+      const val = part2Answers[q.id];
+      const missingIdx = part2VisibleFields.findIndex((x) => x.id === q.id);
+
+      if (q.type === 'address_ph_foreign') {
+        const metaBag =
+          part2Answers.__addressMeta && typeof part2Answers.__addressMeta === 'object'
+            ? (part2Answers.__addressMeta as Record<string, StructuredAddressMeta | null>)
+            : {};
+        const addrErr = validateStructuredAddress(metaBag[q.id], val, q.label);
+        if (addrErr) {
           if (missingIdx >= 0) setPart2StepIdx(missingIdx);
-          setPart2Error(`Please answer required question: "${q.label}"`);
+          setPart2Error(addrErr);
           return;
         }
+        continue;
       }
+
+      if (q.type === 'occupation_sector') {
+        const occMetaBag =
+          part2Answers.__occupationMeta && typeof part2Answers.__occupationMeta === 'object'
+            ? (part2Answers.__occupationMeta as Record<string, StructuredOccupationMeta | null>)
+            : {};
+        const occErr = validateStructuredOccupation(
+          occMetaBag[q.id],
+          val,
+          q.label,
+          q.guidedOptions
+        );
+        if (occErr) {
+          if (missingIdx >= 0) setPart2StepIdx(missingIdx);
+          setPart2Error(occErr);
+          return;
+        }
+        continue;
+      }
+
+      if (q.type === 'religion_group') {
+        const relMetaBag =
+          part2Answers.__religionMeta && typeof part2Answers.__religionMeta === 'object'
+            ? (part2Answers.__religionMeta as Record<string, StructuredReligionMeta | null>)
+            : {};
+        const relErr = validateStructuredReligion(
+          relMetaBag[q.id],
+          val,
+          q.label,
+          q.guidedOptions
+        );
+        if (relErr) {
+          if (missingIdx >= 0) setPart2StepIdx(missingIdx);
+          setPart2Error(relErr);
+          return;
+        }
+        continue;
+      }
+
+      if (q.type === 'likert_matrix') {
+        const matrixErr = validateMatrixAnswer(q, val, q.label);
+        if (matrixErr) {
+          if (missingIdx >= 0) setPart2StepIdx(missingIdx);
+          setPart2Error(matrixErr);
+          return;
+        }
+        continue;
+      }
+
+      if (isPhilippineContactField(q)) {
+        const naVal = q.allowNotApplicable
+          ? (q.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+          : undefined;
+        const phoneCheck = validatePhilippineMobileNumber(val, q.label, naVal);
+        if (!phoneCheck.valid) {
+          if (missingIdx >= 0) setPart2StepIdx(missingIdx);
+          setPart2Error(phoneCheck.error || `Please enter a valid Philippine mobile number for "${q.label}".`);
+          return;
+        }
+        continue;
+      }
+
+      const missing =
+        val === undefined ||
+        val === null ||
+        (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
+      if (missing) {
+        if (missingIdx >= 0) setPart2StepIdx(missingIdx);
+        setPart2Error(`Please answer required question: "${q.label}"`);
+        return;
+      }
+    }
+
+    if (isPreview) {
+      const nowIso = new Date().toISOString();
+      setPart2Answers({});
+      setVerifiedPin(null);
+      setPinInput('');
+      setCouple({
+        ...couple,
+        intake: {
+          ...couple.intake,
+          ...(activeParty === 'groom'
+            ? { part2GroomSubmittedAt: nowIso }
+            : { part2BrideSubmittedAt: nowIso }),
+        },
+        updatedAt: nowIso,
+      });
+      setScreen('part2_sealed');
+      return;
     }
 
     setSubmittingPart2(true);
@@ -426,7 +1503,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       party: activeParty,
       pin: verifiedPin,
       answers: part2Answers,
-      via: kioskMode ? 'kiosk' : 'phone',
+      via: effectiveKioskMode ? 'kiosk' : 'phone',
     });
     setSubmittingPart2(false);
 
@@ -465,6 +1542,49 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     setScreen('partner_gate');
   };
 
+  const handleSafeExit = useCallback(() => {
+    setPart2Answers({});
+    setVerifiedPin(null);
+    setPinInput('');
+    setPinError(null);
+    onExit();
+  }, [onExit]);
+
+  const renderExitButton = (label = 'Exit') => (
+    <button
+      type="button"
+      onClick={handleSafeExit}
+      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+      aria-label="Exit questionnaire and return to login"
+      title="Exit questionnaire and return to login"
+    >
+      <LogOut className="w-3.5 h-3.5 shrink-0" />
+      <span>{label}</span>
+    </button>
+  );
+
+  const renderSandboxBanner = (forceShow = false) => {
+    if (isPreview) return null;
+    if (!forceShow && !isSandboxActive) return null;
+    return (
+      <div
+        role="alert"
+        className="bg-amber-500 text-slate-950 border-b border-amber-600/40 px-4 py-2.5 text-xs"
+      >
+        <div className="max-w-xl mx-auto flex items-start gap-2">
+          <FlaskConical className="w-4 h-4 shrink-0 mt-0.5" />
+          <p className="leading-snug">
+            <strong className="uppercase tracking-wide">
+              SANDBOX / TRAINING MODE — NOT FOR OFFICIAL MARRIAGE LICENSE.
+            </strong>{' '}
+            Test applications, schedules, and certificates submitted here will{' '}
+            <strong>NOT</strong> be carried over to Live and will be permanently deleted once Sandbox ends.
+          </p>
+        </div>
+      </div>
+    );
+  };
+
   const handleCopyOwnLink = () => {
     if (!activeParty || !couple) return;
     const base = window.location.origin + window.location.pathname;
@@ -485,7 +1605,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     const renderNaCheckbox = () =>
       q.allowNotApplicable ? (
         <label
-          className={`min-h-[44px] px-3.5 py-2 border rounded-xl flex items-center gap-2.5 cursor-pointer text-xs font-medium transition ${
+          className={`min-h-[48px] px-3.5 py-2.5 border rounded-xl flex items-center gap-3 cursor-pointer text-sm font-medium transition active:scale-[0.99] ${
             isNaChecked
               ? 'border-slate-900 bg-slate-50 text-slate-900 font-semibold'
               : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
@@ -495,11 +1615,96 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             type="checkbox"
             checked={isNaChecked}
             onChange={(e) => onChangeVal(e.target.checked ? naValue : '')}
-            className="accent-slate-900 w-4 h-4 rounded"
+            className="accent-slate-900 w-5 h-5 rounded shrink-0"
           />
           <span>{naValue}</span>
         </label>
       ) : null;
+
+    if (isPhilippineContactField(q)) {
+      const phoneCheck = validatePhilippineMobileNumber(
+        isNaChecked ? naValue : currentVal,
+        undefined,
+        q.allowNotApplicable ? naValue : undefined
+      );
+      const hasInput = !isNaChecked && String(currentVal || '').trim().length > 0;
+      const showLiveError =
+        hasInput &&
+        (phoneCheck.prefixInvalid ||
+          phoneCheck.digitCount > 11 ||
+          (phoneCheck.digitCount > 0 && phoneCheck.digitCount < 11));
+
+      return (
+        <div className="space-y-2">
+          <div className="relative">
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel-national"
+              disabled={isNaChecked}
+              value={isNaChecked ? '' : String(currentVal || '')}
+              onChange={(e) => {
+                const formatted = formatPhilippinePhoneInput(e.target.value);
+                onChangeVal(formatted);
+              }}
+              placeholder={isNaChecked ? naValue : q.placeholder || '0917-123-4567'}
+              className={`w-full min-h-[48px] px-3.5 pr-16 py-3 text-base sm:text-sm font-mono-tabular placeholder:text-slate-400 border rounded-xl focus:outline-none focus:ring-2 ${
+                isNaChecked
+                  ? 'bg-slate-100 text-slate-400 border-slate-300'
+                  : phoneCheck.valid && hasInput
+                  ? 'bg-white text-slate-900 border-emerald-300 focus:ring-emerald-600'
+                  : hasInput && (phoneCheck.prefixInvalid || phoneCheck.digitCount > 11)
+                  ? 'bg-white text-slate-900 border-rose-400 focus:ring-rose-500'
+                  : 'bg-white text-slate-900 border-slate-300 focus:ring-slate-900'
+              }`}
+            />
+            {!isNaChecked && (
+              <span
+                className={`absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono-tabular font-bold pointer-events-none ${
+                  phoneCheck.digitCount === 11 && phoneCheck.valid
+                    ? 'text-emerald-700'
+                    : phoneCheck.digitCount > 11 || phoneCheck.prefixInvalid
+                    ? 'text-rose-600'
+                    : 'text-slate-500'
+                }`}
+              >
+                {phoneCheck.digitCount}/11
+              </span>
+            )}
+          </div>
+
+          {!isNaChecked && hasInput && phoneCheck.valid && (
+            <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Valid PH mobile number{phoneCheck.network ? ` (${phoneCheck.network})` : ''} · 11/11 digits
+              </span>
+            </p>
+          )}
+
+          {!isNaChecked && showLiveError && phoneCheck.error && (
+            <p
+              className={`text-xs font-semibold flex items-start gap-1.5 ${
+                phoneCheck.prefixInvalid || phoneCheck.digitCount > 11
+                  ? 'text-rose-700'
+                  : 'text-amber-700'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{phoneCheck.error}</span>
+            </p>
+          )}
+
+          {!isNaChecked && !hasInput && (
+            <p className="text-xs text-slate-500">
+              Philippine mobile format: 11 digits starting with a valid PH prefix (e.g., 0917-123-4567).
+            </p>
+          )}
+
+          {renderNaCheckbox()}
+        </div>
+      );
+    }
 
     if (q.type === 'text') {
       return (
@@ -510,8 +1715,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             value={isNaChecked ? '' : currentVal || ''}
             onChange={(e) => onChangeVal(e.target.value)}
             placeholder={isNaChecked ? naValue : q.placeholder || 'Type your answer...'}
-            className={`w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
-              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white'
+            className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm placeholder:text-slate-400 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white text-slate-900'
             }`}
           />
           {renderNaCheckbox()}
@@ -528,8 +1733,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             value={isNaChecked ? '' : currentVal || ''}
             onChange={(e) => onChangeVal(e.target.value)}
             placeholder={isNaChecked ? naValue : q.placeholder || 'Write your answer...'}
-            className={`w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
-              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white'
+            className={`w-full px-3.5 py-3 text-base sm:text-sm placeholder:text-slate-400 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white text-slate-900'
             }`}
           />
           {renderNaCheckbox()}
@@ -542,12 +1747,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         <div className="space-y-2">
           <input
             type="number"
+            inputMode="numeric"
             disabled={isNaChecked}
             value={isNaChecked ? '' : currentVal ?? ''}
             onChange={(e) => onChangeVal(e.target.value)}
             placeholder={isNaChecked ? naValue : q.placeholder || '0'}
-            className={`w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono-tabular border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
-              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white'
+            className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular placeholder:text-slate-400 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white text-slate-900'
             }`}
           />
           {renderNaCheckbox()}
@@ -556,32 +1762,48 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     }
 
     if (q.type === 'date' || q.type === 'date_birthdate_auto_age') {
+      const isDob = q.type === 'date_birthdate_auto_age';
+      const isMarriageDate = isTentativeMarriageDateField(q);
+      const maxDob = isDob
+        ? getMaxBirthDateForMarriageDate(effectivePart1MarriageDate)
+        : undefined;
       return (
         <div className="space-y-2">
           <input
             type="date"
             disabled={isNaChecked}
+            min={isMarriageDate ? minTentativeMarriageDate : undefined}
+            max={maxDob}
             value={isNaChecked ? '' : currentVal || ''}
-            onChange={(e) => onChangeVal(e.target.value)}
-            className={`w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono-tabular border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
-              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white'
+            onChange={(e) => {
+              onChangeVal(e.target.value);
+              if (isDob) setPartnerBirthDate(e.target.value);
+            }}
+            className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+              isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white text-slate-900'
             }`}
           />
+          {isMarriageDate && (
+            <p className="text-xs text-slate-500">
+              Earliest allowed date: {minTentativeMarriageDate}
+            </p>
+          )}
           {q.type === 'date' ? renderNaCheckbox() : null}
         </div>
       );
     }
 
     if (q.type === 'radio' && q.options) {
+      const visibleOpts = getVisibleOptionsForParty(q, activeParty);
       return (
-        <div className="space-y-2">
-          {q.options.map((opt) => (
+        <div className="space-y-2.5">
+          {visibleOpts.map((opt) => (
             <label
               key={opt}
-              className={`min-h-[44px] px-3.5 py-2.5 border rounded-xl flex items-center gap-3 cursor-pointer text-sm transition ${
+              className={`min-h-[48px] px-3.5 py-3 border rounded-xl flex items-center gap-3 cursor-pointer text-base sm:text-sm transition active:scale-[0.99] ${
                 currentVal === opt
-                  ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
-                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  ? 'border-slate-900 bg-slate-900/5 font-semibold text-slate-900 ring-1 ring-slate-900/15'
+                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
               }`}
             >
               <input
@@ -589,9 +1811,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 name={`input_${q.id}`}
                 checked={currentVal === opt}
                 onChange={() => onChangeVal(opt)}
-                className="accent-slate-900 w-4 h-4"
+                className="accent-slate-900 w-5 h-5 shrink-0"
               />
-              <span>{opt}</span>
+              <span className="leading-snug">{opt}</span>
             </label>
           ))}
         </div>
@@ -599,18 +1821,19 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     }
 
     if (q.type === 'checkbox' && q.options) {
+      const visibleOpts = getVisibleOptionsForParty(q, activeParty);
       const arr = Array.isArray(currentVal) ? currentVal : [];
       return (
-        <div className="space-y-2">
-          {q.options.map((opt) => {
+        <div className="space-y-2.5">
+          {visibleOpts.map((opt) => {
             const checked = arr.includes(opt);
             return (
               <label
                 key={opt}
-                className={`min-h-[44px] px-3.5 py-2.5 border rounded-xl flex items-center gap-3 cursor-pointer text-sm transition ${
+                className={`min-h-[48px] px-3.5 py-3 border rounded-xl flex items-center gap-3 cursor-pointer text-base sm:text-sm transition active:scale-[0.99] ${
                   checked
-                    ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
-                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                    ? 'border-slate-900 bg-slate-900/5 font-semibold text-slate-900 ring-1 ring-slate-900/15'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
                 }`}
               >
                 <input
@@ -620,9 +1843,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                     const exists = arr.includes(opt);
                     onChangeVal(exists ? arr.filter((x: string) => x !== opt) : [...arr, opt]);
                   }}
-                  className="accent-slate-900 w-4 h-4 rounded"
+                  className="accent-slate-900 w-5 h-5 rounded shrink-0"
                 />
-                <span>{opt}</span>
+                <span className="leading-snug">{opt}</span>
               </label>
             );
           })}
@@ -631,14 +1854,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     }
 
     if (q.type === 'select' && q.options) {
+      const visibleOpts = getVisibleOptionsForParty(q, activeParty);
       return (
         <select
           value={currentVal || ''}
           onChange={(e) => onChangeVal(e.target.value)}
-          className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+          className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm text-slate-900 border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
         >
           <option value="">Select an option...</option>
-          {q.options.map((opt) => (
+          {visibleOpts.map((opt) => (
             <option key={opt} value={opt}>
               {opt}
             </option>
@@ -655,7 +1879,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               key={choice}
               type="button"
               onClick={() => onChangeVal(choice)}
-              className={`min-h-[44px] py-2.5 text-sm font-semibold rounded-xl border transition cursor-pointer ${
+              className={`min-h-[48px] py-3 text-base sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] ${
                 currentVal === choice
                   ? 'bg-slate-900 border-slate-900 text-white'
                   : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
@@ -668,6 +1892,286 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       );
     }
 
+    if (q.type === 'likert_matrix') {
+      const mCfg = getMatrixConfig(q);
+      const statements = mCfg.statements.map((s) => s.trim()).filter(Boolean);
+      const scaleOptions = mCfg.scaleOptions;
+      const matrixVal = parseMatrixAnswerValue(currentVal);
+      const ratedCount = statements.filter((s) => Boolean(matrixVal[s]?.rating)).length;
+
+      const getRatingActiveClass = (opt: string) => {
+        const lower = opt.trim().toLowerCase();
+        if (lower === 'agree' || lower === 'strongly agree') {
+          return 'bg-emerald-700 border-emerald-700 text-white';
+        }
+        if (lower === 'disagree' || lower === 'strongly disagree') {
+          return 'bg-rose-700 border-rose-700 text-white';
+        }
+        if (lower === 'neutral' || lower === 'undecided') {
+          return 'bg-slate-800 border-slate-800 text-white';
+        }
+        return 'bg-slate-900 border-slate-900 text-white';
+      };
+
+      const gridColsClass =
+        scaleOptions.length === 2
+          ? 'grid-cols-2'
+          : scaleOptions.length === 3
+          ? 'grid-cols-3'
+          : scaleOptions.length === 4
+          ? 'grid-cols-2 sm:grid-cols-4'
+          : 'grid-cols-2 sm:grid-cols-5';
+
+      // When only 1 statement is configured under a Statement Rating Grid,
+      // render it directly as 1 unified question (no matrix counter header or "1." sub-row).
+      if (statements.length === 1) {
+        const stmt = statements[0];
+        const rowAns = matrixVal[stmt] || { rating: '', reason: '' };
+        const showReasonBox =
+          mCfg.allowReason &&
+          (Boolean(rowAns.rating) ||
+            Boolean(rowAns.reason && rowAns.reason.trim()) ||
+            Boolean(mCfg.requireReason));
+
+        return (
+          <div className="space-y-3">
+            <div className={`grid ${gridColsClass} gap-2`}>
+              {scaleOptions.map((opt) => {
+                const isSelected = rowAns.rating === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => {
+                      onChangeVal({
+                        ...matrixVal,
+                        [stmt]: {
+                          ...rowAns,
+                          rating: opt,
+                        },
+                      });
+                    }}
+                    className={`min-h-[48px] px-3 py-2.5 text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] leading-tight ${
+                      isSelected
+                        ? getRatingActiveClass(opt)
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+
+            {showReasonBox && (
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-slate-500">
+                  Reason{mCfg.requireReason ? ' (required)' : ' (optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={rowAns.reason || ''}
+                  onChange={(e) => {
+                    onChangeVal({
+                      ...matrixVal,
+                      [stmt]: {
+                        ...rowAns,
+                        rating: rowAns.rating || '',
+                        reason: e.target.value,
+                      },
+                    });
+                  }}
+                  placeholder={
+                    mCfg.reasonPlaceholder ||
+                    (mCfg.requireReason
+                      ? 'Please state your reason...'
+                      : 'State your reason (optional)...')
+                  }
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      return (
+        <div className="border border-slate-200 rounded-xl bg-white overflow-hidden divide-y divide-slate-200">
+          <div className="px-3.5 py-2 bg-slate-50 flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500">
+            <span>Select one rating per statement</span>
+            <span className="font-mono-tabular font-semibold text-slate-700">
+              {ratedCount} / {statements.length} rated
+            </span>
+          </div>
+
+          {statements.map((stmt, sIdx) => {
+            const rowAns = matrixVal[stmt] || { rating: '', reason: '' };
+            const showReasonBox =
+              mCfg.allowReason &&
+              (Boolean(rowAns.rating) ||
+                Boolean(rowAns.reason && rowAns.reason.trim()) ||
+                Boolean(mCfg.requireReason));
+
+            return (
+              <div key={`${sIdx}_${stmt}`} className="p-3.5 space-y-2.5">
+                <p className="text-sm font-medium text-slate-900 leading-snug">
+                  <span className="font-mono-tabular text-xs text-slate-400 mr-1.5">
+                    {sIdx + 1}.
+                  </span>
+                  {stmt}
+                </p>
+
+                <div className={`grid ${gridColsClass} gap-2`}>
+                  {scaleOptions.map((opt) => {
+                    const isSelected = rowAns.rating === opt;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          onChangeVal({
+                            ...matrixVal,
+                            [stmt]: {
+                              ...rowAns,
+                              rating: opt,
+                            },
+                          });
+                        }}
+                        className={`min-h-[46px] px-2.5 py-2 text-xs sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] leading-tight ${
+                          isSelected
+                            ? getRatingActiveClass(opt)
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {showReasonBox && (
+                  <div className="pt-0.5 space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-500">
+                      Reason{mCfg.requireReason ? ' (required)' : ' (optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={rowAns.reason || ''}
+                      onChange={(e) => {
+                        onChangeVal({
+                          ...matrixVal,
+                          [stmt]: {
+                            ...rowAns,
+                            rating: rowAns.rating || '',
+                            reason: e.target.value,
+                          },
+                        });
+                      }}
+                      placeholder={
+                        mCfg.reasonPlaceholder ||
+                        (mCfg.requireReason
+                          ? 'Please state your reason...'
+                          : 'State your reason (optional)...')
+                      }
+                      className="w-full min-h-[44px] px-3 py-2 text-base sm:text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (q.type === 'address_ph_foreign') {
+      const isPart2Field = getFieldStage(q) === 'part2_office_exam';
+      const activeBag = isPart2Field ? part2Answers : part1Answers;
+      const setActiveBag = isPart2Field ? setPart2Answers : setPart1Answers;
+      const metaBag =
+        activeBag.__addressMeta && typeof activeBag.__addressMeta === 'object'
+          ? (activeBag.__addressMeta as Record<string, StructuredAddressMeta | null>)
+          : {};
+      return (
+        <StepByStepAddressInput
+          value={typeof currentVal === 'string' ? currentVal : ''}
+          meta={metaBag[q.id] || null}
+          applyingMunicipalityName={municipality?.name || null}
+          addressConfig={q.addressConfig}
+          onChange={(canonicalValue, nextMeta) => {
+            onChangeVal(canonicalValue);
+            setActiveBag((prev) => ({
+              ...prev,
+              __addressMeta: {
+                ...(prev.__addressMeta && typeof prev.__addressMeta === 'object'
+                  ? prev.__addressMeta
+                  : {}),
+                [q.id]: nextMeta,
+              },
+            }));
+          }}
+        />
+      );
+    }
+
+    if (q.type === 'occupation_sector') {
+      const isPart2Field = getFieldStage(q) === 'part2_office_exam';
+      const activeBag = isPart2Field ? part2Answers : part1Answers;
+      const setActiveBag = isPart2Field ? setPart2Answers : setPart1Answers;
+      const occMetaBag =
+        activeBag.__occupationMeta && typeof activeBag.__occupationMeta === 'object'
+          ? (activeBag.__occupationMeta as Record<string, StructuredOccupationMeta | null>)
+          : {};
+      return (
+        <StepByStepOccupationInput
+          value={typeof currentVal === 'string' ? currentVal : ''}
+          meta={occMetaBag[q.id] || null}
+          customOptions={q.guidedOptions}
+          onChange={(canonicalValue, nextMeta) => {
+            onChangeVal(canonicalValue);
+            setActiveBag((prev) => ({
+              ...prev,
+              __occupationMeta: {
+                ...(prev.__occupationMeta && typeof prev.__occupationMeta === 'object'
+                  ? prev.__occupationMeta
+                  : {}),
+                [q.id]: nextMeta,
+              },
+            }));
+          }}
+        />
+      );
+    }
+
+    if (q.type === 'religion_group') {
+      const isPart2Field = getFieldStage(q) === 'part2_office_exam';
+      const activeBag = isPart2Field ? part2Answers : part1Answers;
+      const setActiveBag = isPart2Field ? setPart2Answers : setPart1Answers;
+      const relMetaBag =
+        activeBag.__religionMeta && typeof activeBag.__religionMeta === 'object'
+          ? (activeBag.__religionMeta as Record<string, StructuredReligionMeta | null>)
+          : {};
+      return (
+        <StepByStepReligionInput
+          value={typeof currentVal === 'string' ? currentVal : ''}
+          meta={relMetaBag[q.id] || null}
+          customOptions={q.guidedOptions}
+          onChange={(canonicalValue, nextMeta) => {
+            onChangeVal(canonicalValue);
+            setActiveBag((prev) => ({
+              ...prev,
+              __religionMeta: {
+                ...(prev.__religionMeta && typeof prev.__religionMeta === 'object'
+                  ? prev.__religionMeta
+                  : {}),
+                [q.id]: nextMeta,
+              },
+            }));
+          }}
+        />
+      );
+    }
+
     if (q.type === 'scale_1_5') {
       return (
         <div className="grid grid-cols-5 gap-2">
@@ -676,7 +2180,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               key={num}
               type="button"
               onClick={() => onChangeVal(num)}
-              className={`min-h-[44px] py-2.5 text-sm font-bold font-mono-tabular rounded-xl border transition cursor-pointer ${
+              className={`min-h-[48px] py-3 text-base sm:text-sm font-bold font-mono-tabular rounded-xl border transition cursor-pointer active:scale-[0.98] ${
                 String(currentVal) === num
                   ? 'bg-slate-900 border-slate-900 text-white'
                   : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
@@ -694,9 +2198,10 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-slate-600 gap-3">
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-slate-600 gap-4">
         <Loader2 className="w-6 h-6 animate-spin text-slate-900" />
         <span className="text-sm font-medium">Loading i-UPOD Couple Portal...</span>
+        {renderExitButton('Exit to Login')}
       </div>
     );
   }
@@ -712,109 +2217,518 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           <p className="text-sm text-slate-600">{loadError}</p>
           <button
             type="button"
-            onClick={onExit}
+            onClick={handleSafeExit}
             className="w-full min-h-[44px] py-2.5 px-4 bg-slate-900 text-white text-sm font-semibold rounded-xl cursor-pointer"
           >
-            Back to i-UPOD Portal
+            Exit to i-UPOD Login
           </button>
         </div>
       </div>
     );
   }
 
-  // SCREEN 0: Walk-In Municipal Poster QR Registration
+  // SCREEN 0A: Shared Provincial Online Application — Step 1: Pick Municipality
+  if (screen === 'select_municipality') {
+    const query = muniSearch.trim().toLowerCase();
+    const filteredMunis = publicMunicipalities.filter((m) => {
+      if (!query) return true;
+      return (
+        m.name.toLowerCase().includes(query) ||
+        (m.district || '').toLowerCase().includes(query)
+      );
+    });
+
+    return (
+      <div className="min-h-screen bg-slate-50 pb-12">
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleSafeExit}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-900 -ml-2 cursor-pointer"
+            aria-label="Back to Login"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <IupodOfficialLogo variant="compact" className="h-6 w-auto shrink-0" />
+            <p className="text-sm font-bold text-slate-900 truncate">
+              PMOC Online Application
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline text-[11px] font-semibold text-slate-500">
+              Step 1 of 2
+            </span>
+            {renderExitButton()}
+          </div>
+        </header>
+
+        {renderSandboxBanner(Boolean(forceSandboxMode || urlSandboxFlag))}
+
+        <div className="max-w-lg mx-auto px-4 pt-7 space-y-5">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-sky-800 inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Province of Iloilo · i-UPOD</span>
+              </p>
+              <h1 className="text-xl font-bold text-slate-900">
+                Which municipality are you applying to?
+              </h1>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Select the municipality where you are applying for your marriage license. Your couple record will be sent exclusively to that municipality&apos;s PMOC office for scheduling.
+              </p>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={muniSearch}
+                onChange={(e) => setMuniSearch(e.target.value)}
+                placeholder="Search municipality (e.g., Leganes, Leon, Zarraga)..."
+                className="w-full min-h-[48px] pl-10 pr-3.5 py-3 text-base sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+
+            {publicMunicipalities.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                No active municipalities are registered yet. Please contact the Provincial PMOC Office.
+              </div>
+            ) : filteredMunis.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                No municipality matched &ldquo;{muniSearch}&rdquo;. Try another spelling.
+              </div>
+            ) : (
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                {filteredMunis.map((m) => {
+                  const muniInSandbox =
+                    !isPreview &&
+                    (forceSandboxMode ||
+                      urlSandboxFlag ||
+                      isMunicipalityInSandboxConfig(sandboxConfig, m));
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setMunicipality(m);
+                        setSelectedMunicipalityId(m.id);
+                        setScreen('walkin_register');
+                      }}
+                      className="w-full px-4 py-3.5 bg-white hover:bg-slate-50 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {m.logoUrl && isSafeImageUrl(m.logoUrl) ? (
+                          <img
+                            src={m.logoUrl}
+                            alt={`${m.name} Seal`}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-full object-contain border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                            <Building2 className="w-4 h-4 text-slate-500" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-bold text-slate-900 truncate">
+                              Municipality of {m.name}
+                            </p>
+                            {muniInSandbox && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-bold uppercase tracking-wide shrink-0">
+                                Sandbox Training
+                              </span>
+                            )}
+                          </div>
+                          {m.district && (
+                            <p className="text-[11px] text-slate-500 truncate">{m.district}</p>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // SCREEN 0B: Walk-In / Online Couple Registration (Locked to Chosen Municipality)
   if (screen === 'walkin_register' && municipality) {
     return (
       <div className="min-h-screen bg-slate-50 pb-12">
         <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onExit}
+            onClick={() => {
+              if (effectiveOpenProvincialApply) {
+                setScreen('select_municipality');
+              } else {
+                handleSafeExit();
+              }
+            }}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-900 -ml-2 cursor-pointer"
             aria-label="Back"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <p className="text-sm font-bold text-slate-900 truncate">
-            {municipality.name} Walk-In Registration
+            {municipality.name} · Couple Registration
           </p>
-          <span className="w-8" />
+          <div className="flex items-center gap-2 shrink-0">
+            {effectiveOpenProvincialApply && (
+              <span className="hidden sm:inline text-[11px] font-semibold text-slate-500">
+                Step 2 of 2
+              </span>
+            )}
+            {renderExitButton()}
+          </div>
         </header>
 
-        <form onSubmit={handleCreateWalkIn} className="max-w-lg mx-auto px-4 pt-8 space-y-5">
+        {renderSandboxBanner()}
+
+        <form noValidate onSubmit={handleCreateWalkIn} className="max-w-lg mx-auto px-4 pt-8 space-y-5">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              {municipality.logoUrl && isSafeImageUrl(municipality.logoUrl) && (
-                <img
-                  src={municipality.logoUrl}
-                  alt={`${municipality.name} Seal`}
-                  referrerPolicy="no-referrer"
-                  className="w-11 h-11 rounded-full object-contain border border-slate-200 shrink-0"
-                />
-              )}
-              <div>
-                <p className="text-xs font-semibold text-sky-800">
-                  Municipality of {municipality.name}, Iloilo
-                </p>
-                <h1 className="text-lg font-bold text-slate-900">
-                  Walk-In Couple Registration
-                </h1>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {municipality.logoUrl && isSafeImageUrl(municipality.logoUrl) && (
+                  <img
+                    src={municipality.logoUrl}
+                    alt={`${municipality.name} Seal`}
+                    referrerPolicy="no-referrer"
+                    className="w-11 h-11 rounded-full object-contain border border-slate-200 shrink-0"
+                  />
+                )}
+                <div>
+                  <p className="text-xs font-semibold text-sky-800">
+                    Municipality of {municipality.name}, Iloilo
+                  </p>
+                  <h1 className="text-lg font-bold text-slate-900">
+                    {effectiveOpenProvincialApply ? 'Online Couple Registration' : 'Walk-In Couple Registration'}
+                  </h1>
+                </div>
               </div>
+
+              {effectiveOpenProvincialApply && (
+                <button
+                  type="button"
+                  onClick={() => setScreen('select_municipality')}
+                  className="text-xs font-semibold text-sky-700 hover:text-sky-900 underline shrink-0 cursor-pointer"
+                >
+                  Change
+                </button>
+              )}
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Welcome to the PMOC Office. Register your couple profile below to receive your Couple Code and start Part 1 right on your phone.
+              Register your couple profile once to generate your shared Couple Code for <strong>Municipality of {municipality.name}</strong>. Both Groom and Bride will use this same code to answer Part 1 independently.
             </p>
 
-            <div className="space-y-3 pt-1">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Groom Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={walkInGroomName}
-                  onChange={(e) => setWalkInGroomName(e.target.value)}
-                  placeholder="First Name, Middle Name, Last Name"
-                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
-                />
-              </div>
+            <div className="space-y-5 pt-1">
+              {(() => {
+                const walkInMaxDob = getMaxBirthDateForMarriageDate(walkInWeddingDate);
+                const walkInWeddingValidation = walkInWeddingDate
+                  ? validateTentativeMarriageDate(walkInWeddingDate)
+                  : null;
+                const groomAgeOnWedding = walkInGroomDob
+                  ? calculateAgeOnDate(walkInGroomDob, walkInWeddingDate || undefined)
+                  : null;
+                const brideAgeOnWedding = walkInBrideDob
+                  ? calculateAgeOnDate(walkInBrideDob, walkInWeddingDate || undefined)
+                  : null;
+                const weddingDateErr = walkInFieldError?.target === 'weddingDate';
+                const groomDobErr = walkInFieldError?.target === 'groomDob';
+                const brideDobErr = walkInFieldError?.target === 'brideDob';
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Bride Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={walkInBrideName}
-                  onChange={(e) => setWalkInBrideName(e.target.value)}
-                  placeholder="First Name, Middle Name, Last Name"
-                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
-                />
-              </div>
+                return (
+                  <>
+                    <div
+                      id="walkin-wedding-date"
+                      className={`scroll-mt-28 p-4 rounded-xl border space-y-2 transition-colors ${
+                        weddingDateErr
+                          ? 'bg-rose-50/70 border-rose-400 ring-2 ring-rose-100'
+                          : 'bg-sky-50/60 border-sky-200'
+                      }`}
+                    >
+                      <label className="block text-xs font-bold text-slate-800">
+                        Tentative Marriage Date <span className="text-rose-600">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        min={minTentativeMarriageDate}
+                        value={walkInWeddingDate}
+                        onChange={(e) => {
+                          setWalkInWeddingDate(e.target.value);
+                          if (walkInError) setWalkInError(null);
+                          if (walkInFieldError?.target === 'weddingDate') setWalkInFieldError(null);
+                        }}
+                        className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border rounded-xl bg-white ${
+                          weddingDateErr ? 'border-rose-500 ring-2 ring-rose-100' : 'border-slate-300'
+                        }`}
+                      />
+                      <p className="text-xs text-slate-600">
+                        Earliest allowed date:{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-800">
+                          {minTentativeMarriageDate}
+                        </span>
+                      </p>
+                      {(walkInWeddingValidation || weddingDateErr) && (
+                        <p className="text-xs font-semibold text-rose-700">
+                          {walkInWeddingValidation ||
+                            walkInError ||
+                            `Please choose a Tentative Marriage Date on or after ${minTentativeMarriageDate}.`}
+                        </p>
+                      )}
+                    </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Target Wedding Date (Optional)
-                </label>
-                <input
-                  type="date"
-                  value={walkInWeddingDate}
-                  onChange={(e) => setWalkInWeddingDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono-tabular border border-slate-300 rounded-xl"
-                />
-              </div>
+                    <div
+                      id="walkin-groom-card"
+                      className="scroll-mt-28 p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-3"
+                    >
+                      <StructuredNameFields
+                        title="Groom's Legal Name"
+                        value={walkInGroomParts}
+                        onChange={(v) => {
+                          setWalkInGroomParts(v);
+                          if (walkInError) setWalkInError(null);
+                          if (walkInFieldError?.target === 'groomName') setWalkInFieldError(null);
+                        }}
+                        includeSuffix={true}
+                        fieldIdPrefix="walkin-groom"
+                        highlightedField={
+                          walkInFieldError?.target === 'groomName'
+                            ? walkInFieldError.nameField || null
+                            : null
+                        }
+                      />
+                      <div
+                        id="walkin-groom-dob"
+                        className={`scroll-mt-28 pt-2 border-t space-y-1.5 rounded-xl transition-colors ${
+                          groomDobErr
+                            ? 'border-rose-300 bg-rose-50/80 p-3 -mx-1 ring-2 ring-rose-100'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Groom&apos;s Date of Birth <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          max={walkInMaxDob}
+                          value={walkInGroomDob}
+                          onChange={(e) => {
+                            setWalkInGroomDob(e.target.value);
+                            if (walkInError) setWalkInError(null);
+                            if (walkInFieldError?.target === 'groomDob') setWalkInFieldError(null);
+                          }}
+                          className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border rounded-xl bg-white ${
+                            groomDobErr ? 'border-rose-500 ring-2 ring-rose-100' : 'border-slate-300'
+                          }`}
+                        />
+                        {groomAgeOnWedding !== null && groomAgeOnWedding < 18 ? (
+                          <div className="p-2.5 rounded-lg border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
+                            Must be at least 18 years old.
+                          </div>
+                        ) : groomDobErr ? (
+                          <p className="text-xs font-semibold text-rose-700">
+                            {walkInError || "Please enter Groom's Date of Birth."}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div
+                      id="walkin-bride-card"
+                      className="scroll-mt-28 p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-3"
+                    >
+                      <StructuredNameFields
+                        title="Bride's Legal Name"
+                        value={walkInBrideParts}
+                        onChange={(v) => {
+                          setWalkInBrideParts(v);
+                          if (walkInError) setWalkInError(null);
+                          if (walkInFieldError?.target === 'brideName') setWalkInFieldError(null);
+                        }}
+                        includeSuffix={false}
+                        fieldIdPrefix="walkin-bride"
+                        highlightedField={
+                          walkInFieldError?.target === 'brideName'
+                            ? walkInFieldError.nameField || null
+                            : null
+                        }
+                      />
+                      <div
+                        id="walkin-bride-dob"
+                        className={`scroll-mt-28 pt-2 border-t space-y-1.5 rounded-xl transition-colors ${
+                          brideDobErr
+                            ? 'border-rose-300 bg-rose-50/80 p-3 -mx-1 ring-2 ring-rose-100'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Bride&apos;s Date of Birth <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          max={walkInMaxDob}
+                          value={walkInBrideDob}
+                          onChange={(e) => {
+                            setWalkInBrideDob(e.target.value);
+                            if (walkInError) setWalkInError(null);
+                            if (walkInFieldError?.target === 'brideDob') setWalkInFieldError(null);
+                          }}
+                          className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border rounded-xl bg-white ${
+                            brideDobErr ? 'border-rose-500 ring-2 ring-rose-100' : 'border-slate-300'
+                          }`}
+                        />
+                        {brideAgeOnWedding !== null && brideAgeOnWedding < 18 ? (
+                          <div className="p-2.5 rounded-lg border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
+                            Must be at least 18 years old.
+                          </div>
+                        ) : brideDobErr ? (
+                          <p className="text-xs font-semibold text-rose-700">
+                            {walkInError || "Please enter Bride's Date of Birth."}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
+
+            {duplicateMatches.length > 0 && (
+              <div className="p-4 rounded-xl bg-amber-50 border-2 border-amber-300 space-y-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-bold text-sm text-amber-950">
+                      Possible Existing Application Found
+                    </p>
+                    <p className="leading-relaxed">
+                      We found an existing application in <strong>{municipality.name}</strong> with similar partner details. To avoid duplicate records, please open your existing Couple Code instead — or continue only if this is a different couple.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {duplicateMatches.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-3 rounded-lg bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono-tabular font-bold text-slate-900">
+                          {m.registrationNo}
+                        </p>
+                        <p className="text-slate-700 truncate">
+                          {m.groomLabel} &amp; {m.brideLabel}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Status: {m.status}
+                          {m.targetWeddingDate ? ` · Target Wedding: ${m.targetWeddingDate}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDuplicateMatches([]);
+                          setActiveCode(m.registrationNo);
+                          setActiveParty(null);
+                          setScreen('partner_gate');
+                        }}
+                        className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Open Existing Code
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={creatingWalkIn}
+                  onClick={() => performWalkInCreate(true)}
+                  className="w-full py-2 px-3 bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  This Is a Different Couple · Create New Record Anyway
+                </button>
+              </div>
+            )}
+
+            {isSandboxActive && (
+              <label
+                id="walkin-sandbox-ack"
+                className={`scroll-mt-28 p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer text-xs transition ${
+                  walkInFieldError?.target === 'sandboxAck'
+                    ? 'bg-rose-50 border-rose-500 text-rose-950 ring-2 ring-rose-200'
+                    : sandboxAcknowledged
+                    ? 'bg-amber-50 border-amber-500 text-amber-950'
+                    : 'bg-amber-50/70 border-amber-300 text-amber-950'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={sandboxAcknowledged}
+                  onChange={(e) => {
+                    setSandboxAcknowledged(e.target.checked);
+                    if (walkInError) setWalkInError(null);
+                    if (walkInFieldError?.target === 'sandboxAck') setWalkInFieldError(null);
+                  }}
+                  className={`mt-0.5 w-4 h-4 rounded shrink-0 ${
+                    walkInFieldError?.target === 'sandboxAck'
+                      ? 'accent-rose-600'
+                      : 'accent-amber-700'
+                  }`}
+                />
+                <span className="leading-relaxed">
+                  <strong>Sandbox / Training Mode Confirmation (Required):</strong> I understand that{' '}
+                  <strong>{municipality.name}</strong> ({municipality.district}) is currently in{' '}
+                  <strong>SANDBOX / TRAINING MODE</strong>. This test application will{' '}
+                  <strong>NOT</strong> be carried over to Live, will be permanently deleted when
+                  Sandbox ends, and is <strong>NOT valid for an official Marriage License</strong>.
+                  {walkInFieldError?.target === 'sandboxAck' && (
+                    <span className="block mt-1.5 font-bold text-rose-700">
+                      Please check this box to continue.
+                    </span>
+                  )}
+                </span>
+              </label>
+            )}
+
+            {walkInError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{walkInError}</span>
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={creatingWalkIn}
-              className="w-full h-12 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className={`w-full h-12 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+                isSandboxActive
+                  ? 'bg-amber-700 hover:bg-amber-800'
+                  : 'bg-slate-900 hover:bg-slate-800'
+              }`}
             >
               {creatingWalkIn ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              <span>{creatingWalkIn ? 'Creating Couple Code...' : 'Create Couple Code & Begin'}</span>
+              <span>
+                {creatingWalkIn
+                  ? 'Checking & Creating Code...'
+                  : isSandboxActive
+                  ? 'Create Sandbox Test Code & Begin'
+                  : 'Create Couple Code & Begin'}
+              </span>
             </button>
           </div>
         </form>
@@ -830,25 +2744,36 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     const brideP1Done = Boolean(couple.intake.brideSubmittedAt);
     const groomP2Done = Boolean(couple.intake.part2GroomSubmittedAt);
     const brideP2Done = Boolean(couple.intake.part2BrideSubmittedAt);
+    const partnerShareUrl = `${window.location.origin}${window.location.pathname}?intake=${encodeURIComponent(
+      couple.registrationNo
+    )}`;
 
     return (
       <div className="min-h-screen bg-slate-50 pb-12">
         <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onExit}
+            onClick={handleSafeExit}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-900 -ml-2 cursor-pointer"
-            aria-label="Back"
+            aria-label="Exit to Login"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <p className="text-sm font-bold text-slate-900 truncate">
-            {kioskMode ? 'Office Kiosk Mode' : 'i-UPOD Couple Portal'}
-          </p>
-          <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
-            {couple.registrationNo}
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <IupodOfficialLogo variant="compact" className="h-6 w-auto shrink-0" />
+            <p className="text-sm font-bold text-slate-900 truncate">
+              {kioskMode ? 'Office Kiosk Mode' : 'Couple Portal'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
+              {couple.registrationNo}
+            </span>
+            {renderExitButton()}
+          </div>
         </header>
+
+        {renderSandboxBanner()}
 
         <div className="max-w-lg mx-auto px-4 pt-8 space-y-5">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
@@ -871,6 +2796,82 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               </div>
             </div>
 
+            {!effectiveKioskMode && (
+              <div className="p-4 rounded-xl bg-sky-50 border-2 border-sky-200 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-sky-900">
+                      Save / Screenshot &amp; Share Your Couple Code
+                    </p>
+                    <p className="font-mono-tabular text-xl font-extrabold text-slate-900 tracking-wider mt-0.5">
+                      {couple.registrationNo}
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md shrink-0">
+                    <BookmarkCheck className="w-3 h-3" />
+                    Auto-saved
+                  </span>
+                </div>
+
+                <p className="text-xs text-sky-950/85 leading-relaxed">
+                  Take a screenshot or send this code to your partner so both of you answer under the same application. You will also present this code at the Municipal PMOC Office.
+                </p>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const shareText = `Our i-UPOD PMOC Couple Code is ${couple.registrationNo}${
+                        municipality ? ` (Municipality of ${municipality.name})` : ''
+                      }. Open this link to answer your Part 1 questionnaire: ${partnerShareUrl}`;
+                      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                        try {
+                          await navigator.share({
+                            title: `PMOC Couple Code: ${couple.registrationNo}`,
+                            text: shareText,
+                            url: partnerShareUrl,
+                          });
+                          setSharedGateNative(true);
+                          setTimeout(() => setSharedGateNative(false), 2200);
+                          return;
+                        } catch {
+                          // Fall back to clipboard if user cancels or share fails
+                        }
+                      }
+                      navigator.clipboard.writeText(shareText);
+                      setSharedGateNative(true);
+                      setTimeout(() => setSharedGateNative(false), 2200);
+                    }}
+                    className="py-2 px-3 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {sharedGateNative ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{sharedGateNative ? 'Shared!' : 'Share Code'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(partnerShareUrl);
+                      setCopiedGateShare(true);
+                      setTimeout(() => setCopiedGateShare(false), 2200);
+                    }}
+                    className="py-2 px-3 bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedGateShare ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedGateShare ? 'Link Copied' : 'Copy Link'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <p className="text-xs text-slate-600 leading-relaxed">
               Both Groom and Bride use this same portal. Choose your side below to answer Part 1 or enter your personal Part 2 office PIN.
             </p>
@@ -879,12 +2880,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               <button
                 type="button"
                 onClick={() => handleSelectPartyFromGate('groom')}
-                className="w-full min-h-[68px] p-4 border border-slate-300 hover:border-slate-900 bg-white hover:bg-slate-50 rounded-xl text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                className="w-full min-h-[72px] p-4 border border-slate-300 hover:border-slate-900 bg-white hover:bg-slate-50 rounded-xl text-left flex items-center justify-between gap-3 transition cursor-pointer"
               >
-                <div>
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="text-base font-bold text-slate-900">I am the Groom</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {couple.groomLabel} · Part 1: {groomP1Done ? 'Submitted' : 'Pending'}
+                  <p className="text-sm font-semibold text-slate-800 leading-snug break-words">
+                    {couple.groomLabel}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Part 1: {groomP1Done ? 'Submitted' : 'Pending'}
                     {hasPart2Questions
                       ? ` · Part 2: ${
                           groomP2Done
@@ -902,12 +2906,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               <button
                 type="button"
                 onClick={() => handleSelectPartyFromGate('bride')}
-                className="w-full min-h-[68px] p-4 border border-slate-300 hover:border-slate-900 bg-white hover:bg-slate-50 rounded-xl text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                className="w-full min-h-[72px] p-4 border border-slate-300 hover:border-slate-900 bg-white hover:bg-slate-50 rounded-xl text-left flex items-center justify-between gap-3 transition cursor-pointer"
               >
-                <div>
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="text-base font-bold text-slate-900">I am the Bride</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {couple.brideLabel} · Part 1: {brideP1Done ? 'Submitted' : 'Pending'}
+                  <p className="text-sm font-semibold text-slate-800 leading-snug break-words">
+                    {couple.brideLabel}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Part 1: {brideP1Done ? 'Submitted' : 'Pending'}
                     {hasPart2Questions
                       ? ` · Part 2: ${
                           brideP2Done
@@ -943,6 +2950,235 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     activeParty === 'groom'
       ? Boolean(couple.intake.part2GroomSubmittedAt)
       : Boolean(couple.intake.part2BrideSubmittedAt);
+  const otherPart2Submitted =
+    activeParty === 'groom'
+      ? Boolean(couple.intake.part2BrideSubmittedAt)
+      : Boolean(couple.intake.part2GroomSubmittedAt);
+
+  // Per-municipality editable applicant instructions + Live PMOC Schedule + Attendance/Certificates
+  const effectiveApplicantGuide =
+    municipality?.applicantGuide ||
+    getDefaultApplicantGuide(municipality?.name || 'your Municipality', municipality?.hallAddress);
+
+  const ageRequirementNotes = (() => {
+    const notes: string[] = [];
+    const ages = [
+      { label: 'Groom', age: couple.groomAge },
+      { label: 'Bride', age: couple.brideAge },
+    ];
+    const consentParties = ages.filter((a) => typeof a.age === 'number' && a.age >= 18 && a.age <= 20);
+    const adviceParties = ages.filter((a) => typeof a.age === 'number' && a.age >= 21 && a.age <= 24);
+    if (consentParties.length > 0) {
+      notes.push(
+        `Parental Consent required (Family Code Art. 14) for ${consentParties
+          .map((p) => `${p.label}, age ${p.age}`)
+          .join(' & ')} — plus mandatory Pre-Marriage Counseling (PMC).`
+      );
+    }
+    if (adviceParties.length > 0) {
+      notes.push(
+        `Parental Advice required (Family Code Art. 15) for ${adviceParties
+          .map((p) => `${p.label}, age ${p.age}`)
+          .join(' & ')} — plus mandatory Pre-Marriage Counseling (PMC).`
+      );
+    }
+    return notes;
+  })();
+
+  const renderApplicantScheduleAndGuide = () => {
+    const attendance = couple.intake.sessionAttendance;
+    const orientCert = couple.orientationCertificate;
+    const counselCert = couple.counselingCertificate;
+    const formattedSessionDate = scheduledSession?.date
+      ? new Date(`${scheduledSession.date}T00:00:00`).toLocaleDateString('en-PH', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        })
+      : '';
+
+    return (
+      <div className="space-y-4">
+        {/* Live Scheduled PMOC Session Card (shown once Encoder schedules the couple after Part 2) */}
+        {scheduledSession ? (
+          <div className="bg-white border-2 border-emerald-300 rounded-2xl p-5 space-y-4 text-left">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                  <Calendar className="w-5 h-5 text-emerald-700" />
+                </div>
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                    Your Assigned PMOC Schedule
+                  </p>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {formattedSessionDate || scheduledSession.date}
+                  </h2>
+                </div>
+              </div>
+              <span className="text-[11px] font-mono-tabular font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md shrink-0">
+                {scheduledSession.sessionCode}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[11px] text-slate-500">Time</p>
+                <p className="font-bold text-slate-900 font-mono-tabular mt-0.5">
+                  {scheduledSession.startTime} – {scheduledSession.endTime}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[11px] text-slate-500">Program Track</p>
+                <p className="font-bold text-slate-900 mt-0.5">{scheduledSession.track}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
+                <p className="text-[11px] text-slate-500">Venue</p>
+                <p className="font-bold text-slate-900 mt-0.5">{scheduledSession.venue}</p>
+              </div>
+              {leadCounselorName && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
+                  <p className="text-[11px] text-slate-500">Facilitator / Lead Counselor</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">{leadCounselorName}</p>
+                </div>
+              )}
+            </div>
+
+            {scheduledSession.notes && (
+              <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950">
+                <p className="font-bold text-[11px] uppercase tracking-wide text-sky-800 mb-0.5">
+                  Session Reminder from Office
+                </p>
+                <p className="leading-relaxed whitespace-pre-line">{scheduledSession.notes}</p>
+              </div>
+            )}
+
+            {effectiveApplicantGuide.sessionWhatToBring && (
+              <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+                <p className="font-bold flex items-center gap-1.5 text-amber-950">
+                  <ClipboardList className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>What to Bring to Your PMOC Session</span>
+                </p>
+                <p className="leading-relaxed whitespace-pre-line">
+                  {effectiveApplicantGuide.sessionWhatToBring}
+                </p>
+              </div>
+            )}
+
+            {ageRequirementNotes.length > 0 && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1">
+                <p className="font-bold">Age-Based Legal Requirement Reminder</p>
+                {ageRequirementNotes.map((n, i) => (
+                  <p key={i} className="leading-relaxed">
+                    • {n}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Editable Per-Municipality Post-Part-1 Office Instructions Card */
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 text-left">
+            <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+              <MapPin className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>
+                Next Steps · {municipality ? `Municipality of ${municipality.name}` : 'Municipal'} PMOC Office
+              </span>
+            </div>
+
+            {effectiveApplicantGuide.officeAddress && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <p className="text-[11px] font-semibold text-slate-500">Office Location</p>
+                <p className="font-semibold text-slate-900 mt-0.5">
+                  {effectiveApplicantGuide.officeAddress}
+                </p>
+                {municipality?.contactNumber && (
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Contact: {municipality.contactNumber}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+              {effectiveApplicantGuide.postPart1Instructions}
+            </p>
+
+            <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-start gap-2">
+              <Calendar className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+              <span>
+                Your PMOC session <strong>date, time, venue, and what to bring</strong> will appear here automatically once Part 2 is finished and the municipal encoder assigns your schedule.
+              </span>
+            </div>
+
+            {ageRequirementNotes.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
+                <p className="font-bold">Age-Based Legal Requirement Reminder</p>
+                {ageRequirementNotes.map((n, i) => (
+                  <p key={i} className="leading-relaxed">
+                    • {n}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Attendance & Issued Separate Certificates Status Card */}
+        {(attendance?.orientationAttended ||
+          attendance?.counselingAttended ||
+          orientCert ||
+          counselCert) && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 text-left">
+            <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+              <Award className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Attendance &amp; Certificate Progress</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div
+                className={`p-3 rounded-xl border ${
+                  attendance?.orientationAttended
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <p className="font-bold">1. Pre-Marriage Orientation (PMO)</p>
+                <p className="mt-0.5">
+                  Attendance:{' '}
+                  <strong>{attendance?.orientationAttended ? 'Verified Present' : 'Pending'}</strong>
+                </p>
+                {orientCert && !orientCert.revokedAt && (
+                  <p className="mt-1 font-mono-tabular text-[11px] font-bold text-emerald-800">
+                    Cert: {orientCert.controlNumber}
+                  </p>
+                )}
+              </div>
+
+              <div
+                className={`p-3 rounded-xl border ${
+                  attendance?.counselingAttended
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <p className="font-bold">2. Pre-Marriage Counseling (PMC)</p>
+                <p className="mt-0.5">
+                  Attendance:{' '}
+                  <strong>{attendance?.counselingAttended ? 'Verified Present' : 'Pending / If Required'}</strong>
+                </p>
+                {counselCert && !counselCert.revokedAt && (
+                  <p className="mt-1 font-mono-tabular text-[11px] font-bold text-emerald-800">
+                    Cert: {counselCert.controlNumber}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // SCREEN 2: Part 2 Sealed Confirmation (Strict Blind Result)
   if (screen === 'part2_sealed') {
@@ -967,13 +3203,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           <p className="text-sm font-bold text-slate-900 truncate">
             {partyLabel} Part 2 Sealed
           </p>
-          <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
-            {couple.registrationNo}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
+              {couple.registrationNo}
+            </span>
+            {renderExitButton()}
+          </div>
         </header>
 
-        <div className="max-w-lg mx-auto px-4 pt-10 space-y-5">
-          <div className="bg-white border border-slate-200 rounded-2xl p-7 text-center space-y-4">
+        {renderSandboxBanner()}
+
+        <div className="max-w-lg mx-auto px-4 pt-8 space-y-5">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 text-center space-y-4">
             <div className="w-14 h-14 mx-auto rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center">
               <ShieldCheck className="w-7 h-7 text-emerald-700" />
             </div>
@@ -990,7 +3231,22 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               <strong>Confidential Notice:</strong> Individual answers and partner comparisons are not displayed on applicant phones. Your counselor will review both records privately during your counseling session.
             </div>
 
-            {kioskMode ? (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={async () => {
+                  setCheckingPartner(true);
+                  await loadBundle(false);
+                  setCheckingPartner(false);
+                }}
+                className="min-h-[40px] px-3.5 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingPartner ? 'animate-spin' : ''}`} />
+                <span>Refresh Schedule &amp; Attendance Status</span>
+              </button>
+            </div>
+
+            {effectiveKioskMode ? (
               <button
                 type="button"
                 onClick={handleKioskWipeAndSwitch}
@@ -1000,7 +3256,19 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <span>Wipe Screen &amp; Hand Tablet to Partner</span>
               </button>
             ) : (
-              <div className="space-y-2.5 pt-2">
+              <div className="space-y-2.5 pt-1">
+                {!otherPart2Submitted && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                    }
+                    className="w-full min-h-[44px] bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Users className="w-4 h-4" />
+                    <span>Partner Using This Same Phone? Switch to {otherPartyLabel}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1009,7 +3277,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   }}
                   className="w-full min-h-[44px] border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer"
                 >
-                  Switch to Partner Gate
+                  Back to Partner Gate
                 </button>
                 <button
                   type="button"
@@ -1021,6 +3289,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               </div>
             )}
           </div>
+
+          {renderApplicantScheduleAndGuide()}
         </div>
       </div>
     );
@@ -1042,10 +3312,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           <p className="text-sm font-bold text-slate-900 truncate">
             {partyLabel} In-Office Part 2 PIN
           </p>
-          <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
-            {couple.registrationNo}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
+              {couple.registrationNo}
+            </span>
+            {renderExitButton()}
+          </div>
         </header>
+
+        {renderSandboxBanner()}
 
         <form onSubmit={handleVerifyPart2Pin} className="max-w-md mx-auto px-4 pt-10 space-y-5">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
@@ -1058,20 +3333,55 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               Ask the municipal PMOC staff at the desk for your personal 4-digit PIN. Do not share your screen or discuss answers with your partner during Part 2.
             </p>
 
+            {isPreview && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2.5">
+                <p className="font-medium">
+                  Preview mode — no office code needed. Test PIN:{' '}
+                  <strong className="font-mono-tabular">
+                    {activeParty === 'groom' ? '1111' : '2222'}
+                  </strong>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinError(null);
+                    setVerifiedPin(activeParty === 'groom' ? '1111' : '2222');
+                    setPart2StepIdx(0);
+                    setScreen('part2_exam');
+                  }}
+                  className="w-full h-10 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Open Part 2 Immediately (No Code Needed)</span>
+                </button>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 4-Digit Personal PIN ({partyLabel} Only)
               </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
-                required
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                placeholder="••••"
-                className="w-full h-14 text-center text-2xl tracking-[0.5em] font-mono-tabular font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
+              <div className="relative">
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  maxLength={4}
+                  required
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="••••"
+                  className="w-full h-14 px-11 text-center text-2xl tracking-[0.5em] font-mono-tabular font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((prev) => !prev)}
+                  aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                  title={showPin ? 'Hide PIN' : 'Show PIN'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             {pinError && (
@@ -1111,12 +3421,39 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           <p className="text-sm font-bold text-slate-900 truncate">
             Part 2 Supervised Assessment
           </p>
-          <span className="font-mono-tabular text-xs font-bold text-slate-600">
-            {total > 0 ? `${safeIdx + 1}/${total}` : '0/0'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono-tabular text-xs font-bold text-slate-600">
+              {total > 0 ? `${safeIdx + 1}/${total}` : '0/0'}
+            </span>
+            {renderExitButton()}
+          </div>
         </header>
 
+        {renderSandboxBanner()}
+
         <div className="max-w-xl mx-auto px-4 pt-6 space-y-5">
+          {isPreview && (
+            <div className="bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-sky-950">
+                Previewing Part 2 as <strong>{partyLabel}</strong> (no code required)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextParty = activeParty === 'groom' ? 'bride' : 'groom';
+                  setActiveParty(nextParty);
+                  setVerifiedPin(nextParty === 'groom' ? '1111' : '2222');
+                  setPart2Answers({});
+                  setPart2StepIdx(0);
+                  setPart2Error(null);
+                }}
+                className="px-2.5 py-1 bg-white border border-sky-300 hover:bg-sky-100 text-sky-900 text-[11px] font-semibold rounded-md cursor-pointer whitespace-nowrap"
+              >
+                Switch to {otherPartyLabel} View
+              </button>
+            </div>
+          )}
+
           {/* Progress Bar */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500">
@@ -1145,27 +3482,35 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               </button>
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-              <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-slate-500">
+            <div
+              id="part2-question-card"
+              className="bg-white border border-slate-200 rounded-2xl"
+            >
+              {/* Frozen / Sticky Main Question Prompt */}
+              <div className="sticky top-14 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 rounded-t-2xl px-5 py-3.5 space-y-1 shadow-[0_2px_8px_-4px_rgba(15,23,42,0.08)]">
+                <p className="text-[11px] font-semibold text-slate-500">
                   Question {safeIdx + 1} of {total} · {currentQ.category}
                 </p>
-                <h2 className="text-lg font-bold text-slate-900 leading-snug">
-                  {currentQ.label}
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                  {getSingleMatrixQuestionInfo(currentQ, getCleanApplicantLabel(currentQ.label)).combinedLabel}
                   {currentQ.required && <span className="text-rose-600 ml-1">*</span>}
                 </h2>
-                {currentQ.helperText && (
-                  <p className="text-xs text-slate-500">{currentQ.helperText}</p>
+                {getCleanApplicantHelperText(currentQ.helperText) && (
+                  <p className="text-xs text-slate-500 leading-snug">
+                    {getCleanApplicantHelperText(currentQ.helperText)}
+                  </p>
                 )}
               </div>
 
-              {renderFieldInput(currentQ, part2Answers[currentQ.id], (val) =>
-                setPart2Answers((prev) => ({ ...prev, [currentQ.id]: val }))
-              )}
+              <div className="p-5 space-y-4">
+                {renderFieldInput(currentQ, part2Answers[currentQ.id], (val) =>
+                  setPart2Answers((prev) => ({ ...prev, [currentQ.id]: val }))
+                )}
 
-              <p className="text-[11px] text-slate-400 pt-1">
-                Answer honestly on your own. This response goes directly to your counselor and cannot be viewed by your partner.
-              </p>
+                <p className="text-xs text-slate-400 pt-1">
+                  Answer honestly on your own. This response goes directly to your counselor and cannot be viewed by your partner.
+                </p>
+              </div>
             </div>
           )}
 
@@ -1179,12 +3524,20 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
         {/* Sticky Thumb-Zone Navigation */}
         {currentQ && (
-          <div className="fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-slate-200">
+          <div className="fixed bottom-0 left-0 right-0 z-30 px-3 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] bg-white/95 backdrop-blur-md border-t border-slate-200">
             <div className="max-w-xl mx-auto flex items-center gap-2.5">
               <button
                 type="button"
                 disabled={safeIdx === 0}
-                onClick={() => setPart2StepIdx((i) => Math.max(0, i - 1))}
+                onClick={() => {
+                  setPart2Error(null);
+                  setPart2StepIdx((i) => Math.max(0, i - 1));
+                  window.setTimeout(() => {
+                    document
+                      .getElementById('part2-question-card')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 30);
+                }}
                 className="min-h-[48px] px-4 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold rounded-xl disabled:opacity-40 cursor-pointer"
               >
                 Previous
@@ -1194,19 +3547,43 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (currentQ.required) {
-                      const val = part2Answers[currentQ.id];
+                    const val = part2Answers[currentQ.id];
+                    if (currentQ.type === 'likert_matrix') {
+                      const matrixErr = validateMatrixAnswer(
+                        currentQ,
+                        val,
+                        getCleanApplicantLabel(currentQ.label)
+                      );
+                      if (matrixErr) {
+                        setPart2Error(matrixErr);
+                        return;
+                      }
+                    } else if (isPhilippineContactField(currentQ)) {
+                      const naVal = currentQ.allowNotApplicable
+                        ? (currentQ.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+                        : undefined;
+                      const phoneCheck = validatePhilippineMobileNumber(val, undefined, naVal);
+                      if (!phoneCheck.valid) {
+                        setPart2Error(phoneCheck.error || 'Please enter a valid 11-digit Philippine mobile number.');
+                        return;
+                      }
+                    } else if (currentQ.required) {
                       const missing =
                         val === undefined ||
                         val === null ||
                         (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
                       if (missing) {
-                        setPart2Error('Please answer this question before moving to the next one.');
+                        setPart2Error('Please answer this required question before moving to the next one.');
                         return;
                       }
                     }
                     setPart2Error(null);
                     setPart2StepIdx((i) => Math.min(total - 1, i + 1));
+                    window.setTimeout(() => {
+                      document
+                        .getElementById('part2-question-card')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 30);
                   }}
                   className="flex-1 min-h-[48px] bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -1256,10 +3633,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           <p className="text-sm font-bold text-slate-900 truncate">
             {partyLabel} Status Hub
           </p>
-          <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
-            {couple.registrationNo}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
+              {couple.registrationNo}
+            </span>
+            {renderExitButton()}
+          </div>
         </header>
+
+        {renderSandboxBanner()}
 
         <div className="max-w-xl mx-auto px-4 pt-6 space-y-5">
           {/* Part 1 Confirmation Card */}
@@ -1295,14 +3677,29 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             </div>
 
             {!otherSubmitted ? (
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs text-slate-700">
-                <div className="flex items-center gap-2 font-bold text-slate-900">
-                  <Clock className="w-4 h-4 text-sky-700" />
-                  <span>Waiting for {otherPartyLabel}&apos;s Part 1 Submission</span>
+              <div className="p-4 bg-sky-50/70 border border-sky-200 rounded-xl space-y-3 text-xs text-slate-700">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 font-bold text-slate-900">
+                    <Clock className="w-4 h-4 text-sky-700 shrink-0" />
+                    <span>Waiting for {otherPartyLabel}&apos;s Part 1 Submission</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    Your partner can answer using this same phone right now, or open your Couple Code ({couple.registrationNo}) on their own phone later.
+                  </p>
                 </div>
-                <p className="leading-relaxed">
-                  You can answer hours or days apart. Your partner can scan the same couple QR code later and select {otherPartyLabel}.
-                </p>
+
+                {!effectiveKioskMode && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                    }
+                    className="w-full min-h-[44px] px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition"
+                  >
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>Partner Using This Same Phone? Switch to {otherPartyLabel} Now</span>
+                  </button>
+                )}
               </div>
             ) : unresolvedConflicts.length > 0 ? (
               <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl space-y-1.5 text-xs text-rose-900">
@@ -1324,7 +3721,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   <span>Part 1 Complete · All Shared Answers Match!</span>
                 </div>
                 <p className="leading-relaxed">
-                  Please proceed together to the Municipal PMOC Office for your supervised Part 2 couple assessment.
+                  Follow the municipal PMOC office instructions below for your in-office verification and supervised Part 2 assessment.
                 </p>
               </div>
             )}
@@ -1347,8 +3744,26 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Edit Part 1</span>
               </button>
+
+              {isPreview && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                  }
+                  className="min-h-[44px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-xl text-xs font-semibold text-sky-900 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>
+                    Test as {activeParty === 'groom' ? 'Bride' : 'Groom'} Now
+                  </span>
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Editable Per-Municipality Post-Part-1 Instructions + Live PMOC Schedule & Attendance */}
+          {renderApplicantScheduleAndGuide()}
 
           {/* Part 2 In-Office Gate Card */}
           {hasPart2Questions && (
@@ -1371,6 +3786,36 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5">
                   Your Part 2 assessment is already sealed and submitted to your counselor. Results remain strictly confidential.
                 </p>
+              ) : isPreview ? (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Preview mode lets you review all Part 2 questions right away without an office code or PIN.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinError(null);
+                      setVerifiedPin(activeParty === 'groom' ? '1111' : '2222');
+                      setPart2StepIdx(0);
+                      setScreen('part2_exam');
+                    }}
+                    className="w-full h-12 bg-sky-700 hover:bg-sky-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Building2 className="w-4 h-4" />
+                    <span>Open Part 2 Now ({partyLabel} · No Code Needed)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinInput('');
+                      setPinError(null);
+                      setScreen('part2_pin_gate');
+                    }}
+                    className="w-full py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Or test the 4-digit PIN screen (PIN: {activeParty === 'groom' ? '1111' : '2222'})
+                  </button>
+                </div>
               ) : couple.intake.part2Unlocked ? (
                 <div className="space-y-3">
                   <p className="text-xs text-slate-600 leading-relaxed">
@@ -1423,7 +3868,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                       <p className="text-xs font-semibold text-rose-700">
                         Shared Question Mismatch
                       </p>
-                      <h3 className="text-base font-bold text-slate-900">{q.label}</h3>
+                      <h3 className="text-base font-bold text-slate-900">
+                        {getSingleMatrixQuestionInfo(q, getCleanApplicantLabel(q.label)).combinedLabel}
+                      </h3>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1490,75 +3937,215 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     );
   }
 
-  // SCREEN 6: Part 1 Intake Form
-  return (
-    <div className="min-h-screen bg-slate-50 pb-24">
-      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveParty(null);
-            setScreen('partner_gate');
-          }}
-          className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-900 -ml-2 cursor-pointer"
-          aria-label="Back to Partner Gate"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
+  // SCREEN 6: Part 1 Intake Form (Multi-Step Category Wizard — Cellphone-First Clean Layout)
+  const isFirstPart1Step = safePart1StepIdx === 0;
+  const isLastPart1Step = safePart1StepIdx >= part1Steps.length - 1;
+  const nextPart1Step = !isLastPart1Step ? part1Steps[safePart1StepIdx + 1] : null;
+  const hasMultiplePart1Steps = part1Steps.length > 1;
 
-        <div className="flex items-center gap-2 min-w-0">
-          {municipality?.logoUrl && isSafeImageUrl(municipality.logoUrl) && (
-            <img
-              src={municipality.logoUrl}
-              alt={`${municipality.name} Seal`}
-              referrerPolicy="no-referrer"
-              className="w-7 h-7 rounded-full object-contain border border-slate-200 shrink-0"
-            />
-          )}
-          <div className="truncate text-center">
-            <p className="text-sm font-bold text-slate-900 truncate">
-              {partyLabel} Part 1 Intake
-            </p>
+  return (
+    <div className="min-h-screen bg-slate-50 pb-32">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="h-14 px-3 sm:px-4 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isFirstPart1Step) {
+                setPart1Error(null);
+                setHighlightedFieldId(null);
+                setPart1StepIdx((prev) => Math.max(0, prev - 1));
+              } else {
+                setActiveParty(null);
+                setScreen('partner_gate');
+              }
+            }}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-900 -ml-1 cursor-pointer"
+            aria-label={isFirstPart1Step ? 'Back to Partner Gate' : 'Previous Section'}
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+
+          <div className="flex items-center gap-2 min-w-0">
+            {municipality?.logoUrl && isSafeImageUrl(municipality.logoUrl) && (
+              <img
+                src={municipality.logoUrl}
+                alt={`${municipality.name} Seal`}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-contain border border-slate-200 shrink-0"
+              />
+            )}
+            <div className="truncate text-center">
+              <p className="text-sm font-bold text-slate-900 truncate">
+                {partyLabel} Questionnaire
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
+              {couple.registrationNo}
+            </span>
+            {renderExitButton()}
           </div>
         </div>
 
-        <span className="font-mono-tabular text-[11px] font-semibold text-slate-500 shrink-0">
-          {couple.registrationNo}
-        </span>
+        {/* Slim Mobile Step & Progress Strip */}
+        {(part1Progress.total > 0 || hasMultiplePart1Steps) && (
+          <div className="px-3 sm:px-4 pb-2.5">
+            <div className="max-w-2xl mx-auto space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+                <span className="truncate text-slate-700">
+                  {hasMultiplePart1Steps
+                    ? `Step ${safePart1StepIdx + 1} of ${part1Steps.length} · ${currentPart1Step.title}`
+                    : `${part1Progress.answered} of ${part1Progress.total} answered`}
+                </span>
+                <span className="font-mono-tabular text-slate-700 shrink-0">
+                  {part1Progress.answered}/{part1Progress.total} ({part1Progress.pct}%)
+                </span>
+              </div>
+              <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-slate-900 rounded-full transition-all duration-300"
+                  style={{ width: `${part1Progress.pct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
-      <form onSubmit={handleSubmitPart1} className="max-w-2xl mx-auto px-4 pt-6 space-y-5">
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-sky-800">
-            <Smartphone className="w-4 h-4 shrink-0" />
-            <span>
-              {municipality ? `Municipality of ${municipality.name}, Iloilo` : 'i-UPOD Intake'} ·{' '}
-              Part 1 (Pre-Office) · {partyLabel}
-            </span>
+      {renderSandboxBanner()}
+
+      <form noValidate onSubmit={handleSubmitPart1} className="max-w-2xl mx-auto px-3 sm:px-4 pt-4 sm:pt-6 space-y-4">
+        {/* Form Title Banner (shown on Step 1) */}
+        {isFirstPart1Step && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-sky-800">
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {municipality ? `Municipality of ${municipality.name}, Iloilo` : 'i-UPOD'} · {partyLabel}
+              </span>
+            </div>
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug">
+              {form?.title || 'PMOC Questionnaire'}
+            </h1>
+            {form?.description && (
+              <p className="text-xs text-slate-600 leading-relaxed">{form.description}</p>
+            )}
           </div>
-          <h1 className="text-xl font-bold text-slate-900">
-            {form?.title || 'PMOC Intake Form'}
-          </h1>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            {form?.description ||
-              'Complete Part 1 before heading to the municipal PMOC office. Part 2 will be unlocked at the office desk.'}
-          </p>
-        </div>
+        )}
 
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2">
-          <label className="block text-sm font-bold text-slate-900">
-            Your Full Name ({partyLabel}) *
-          </label>
-          <input
-            type="text"
-            required
-            value={partnerName}
-            onChange={(e) => setPartnerName(e.target.value)}
-            placeholder="First Name, Middle Name, Last Name"
-            className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
-          />
-        </div>
+        {/* Compact Horizontal Category Stepper (when form spans 2+ sections) */}
+        {hasMultiplePart1Steps && (
+          <div className="space-y-2.5">
+            <div
+              className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1"
+              role="tablist"
+              aria-label="Questionnaire sections"
+            >
+              {part1Steps.map((step, sIdx) => {
+                const isActive = sIdx === safePart1StepIdx;
+                const isDone = validatePart1Step(step) === null;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => handlePart1JumpToStep(sIdx)}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : isDone
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:border-emerald-400'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-400'
+                    }`}
+                  >
+                    {isDone && !isActive ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <span
+                        className={`font-mono-tabular text-[11px] ${
+                          isActive ? 'text-white/80' : 'text-slate-400'
+                        }`}
+                      >
+                        {sIdx + 1}.
+                      </span>
+                    )}
+                    <span>{step.title}</span>
+                  </button>
+                );
+              })}
+            </div>
 
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                {currentPart1Step.title}
+              </h2>
+              <span className="text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                {currentPart1Step.fields.length}{' '}
+                {currentPart1Step.fields.length === 1 ? 'question' : 'questions'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Legal Name Card (Step 1 only) */}
+        {currentPart1Step.includeLegalName && (
+          <div
+            id="intake-q-legal-name"
+            className={`scroll-mt-32 bg-white border rounded-2xl p-4 sm:p-5 space-y-4 transition-colors ${
+              highlightedFieldId === 'legal-name'
+                ? 'border-rose-400 ring-2 ring-rose-100'
+                : 'border-slate-200'
+            }`}
+          >
+            <StructuredNameFields
+              title={`Your Full Name (${partyLabel})`}
+              value={partnerNameParts}
+              onChange={(next) => {
+                setPartnerNameParts(next);
+                if (highlightedFieldId === 'legal-name') {
+                  setHighlightedFieldId(null);
+                  setHighlightedNameField(null);
+                }
+              }}
+              includeSuffix={activeParty !== 'bride'}
+              fieldIdPrefix="part1-name"
+              highlightedField={highlightedFieldId === 'legal-name' ? highlightedNameField : null}
+            />
+
+            {!part1DobField && (
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <label className="block text-sm font-bold text-slate-800">
+                  Date of Birth <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="date"
+                  required
+                  max={getMaxBirthDateForMarriageDate(effectivePart1MarriageDate)}
+                  value={partnerBirthDate}
+                  onChange={(e) => setPartnerBirthDate(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                {(() => {
+                  const ageOnWedding = calculateAgeOnDate(
+                    partnerBirthDate,
+                    effectivePart1MarriageDate || undefined
+                  );
+                  if (ageOnWedding === null || ageOnWedding >= 18) return null;
+                  return (
+                    <div className="p-3 rounded-xl border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
+                      Must be at least 18 years old.
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Section Questions */}
         {!form || part1VisibleFields.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-sm text-slate-500 space-y-3">
             <p>No Part 1 questions configured yet for this municipality.</p>
@@ -1566,54 +4153,60 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               <button
                 type="button"
                 onClick={() => setScreen('status_hub')}
-                className="px-4 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-xl cursor-pointer"
               >
                 Proceed to Office Check-In / Part 2
               </button>
             )}
           </div>
         ) : (
-          part1VisibleFields.map((q, idx) => {
+          currentPart1Step.fields.map((q) => {
+            const globalNum = part1GlobalIndexById.get(q.id) || 1;
             const val = part1Answers[q.id];
-            const calcAge = q.type === 'date_birthdate_auto_age' ? calculateAge(val) : null;
-            const ageBracket = getAgeLegalBracket(calcAge);
+            const calcAge =
+              q.type === 'date_birthdate_auto_age'
+                ? calculateAgeOnDate(val, effectivePart1MarriageDate || undefined)
+                : null;
             const activeAlerts = getMatchingAlerts(
               q.conditionalAlerts,
               q.type === 'date_birthdate_auto_age' && calcAge !== null ? calcAge : val
-            );
+            ).filter((al) => !HIDDEN_APPLICANT_HELPER_PATTERN.test(al.message));
+            const cleanLabel = getCleanApplicantLabel(q.label);
+            const cleanHelper = getCleanApplicantHelperText(q.helperText);
+            const isHighlighted = highlightedFieldId === q.id;
 
             return (
-              <div key={q.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div
+                key={q.id}
+                id={`intake-q-${q.id}`}
+                className={`scroll-mt-32 bg-white border rounded-2xl p-4 sm:p-5 space-y-3 transition-colors ${
+                  isHighlighted ? 'border-rose-400 ring-2 ring-rose-100' : 'border-slate-200'
+                }`}
+              >
                 <div className="space-y-1">
-                  <label className="text-sm font-bold text-slate-900 leading-snug block">
-                    {idx + 1}. {q.label}
-                    {q.required && <span className="text-rose-600 ml-1">*</span>}
+                  <label className="text-[15px] sm:text-sm font-bold text-slate-900 leading-snug block">
+                    <span className="text-slate-400 font-semibold mr-1.5">{globalNum}.</span>
+                    {getSingleMatrixQuestionInfo(q, cleanLabel).combinedLabel}
+                    {q.required ? (
+                      <span className="text-rose-600 ml-1">*</span>
+                    ) : (
+                      <span className="text-xs font-normal text-slate-400 ml-1.5">(Optional)</span>
+                    )}
                   </label>
-                  {q.mustMatchPartner && q.audience === 'both' && (
-                    <p className="text-[11px] font-semibold text-amber-700 flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                      <span>Partner-verified question — must match your partner&apos;s answer</span>
-                    </p>
-                  )}
-                  {q.helperText && <p className="text-xs text-slate-500">{q.helperText}</p>}
+                  {cleanHelper && <p className="text-xs text-slate-500 leading-relaxed">{cleanHelper}</p>}
                 </div>
 
-                {renderFieldInput(q, val, (v) =>
-                  setPart1Answers((prev) => ({ ...prev, [q.id]: v }))
-                )}
+                {renderFieldInput(q, val, (v) => {
+                  setPart1Answers((prev) => ({ ...prev, [q.id]: v }));
+                  if (highlightedFieldId === q.id) {
+                    setHighlightedFieldId(null);
+                    setPart1Error(null);
+                  }
+                })}
 
-                {ageBracket && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs ${
-                      ageBracket.severity === 'critical'
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : ageBracket.severity === 'warning'
-                        ? 'bg-amber-50 border-amber-200 text-amber-800'
-                        : 'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    <p className="font-bold">{ageBracket.label}</p>
-                    <p className="mt-0.5">{ageBracket.note}</p>
+                {calcAge !== null && calcAge < 18 && (
+                  <div className="p-3 rounded-xl border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
+                    Must be at least 18 years old.
                   </div>
                 )}
 
@@ -1631,27 +4224,60 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           })
         )}
 
-        {part1Error && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{part1Error}</span>
-          </div>
-        )}
+        {/* Sticky Thumb-Zone Step Navigation Bar */}
+        <div className="fixed bottom-0 left-0 right-0 z-30 px-3 pt-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] bg-white/95 backdrop-blur-md border-t border-slate-200 space-y-2">
+          {part1Error && (
+            <div className="max-w-2xl mx-auto px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="line-clamp-2">{part1Error}</span>
+            </div>
+          )}
+          <div className="max-w-2xl mx-auto flex items-center gap-2.5">
+            {isFirstPart1Step ? (
+              <button
+                type="button"
+                onClick={handleSafeExit}
+                className="min-h-[48px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>Exit</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setPart1Error(null);
+                  setHighlightedFieldId(null);
+                  setPart1StepIdx((prev) => Math.max(0, prev - 1));
+                }}
+                className="min-h-[48px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>Back</span>
+              </button>
+            )}
 
-        <div className="fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-slate-200">
-          <div className="max-w-2xl mx-auto">
-            <button
-              type="submit"
-              disabled={submittingPart1 || !form}
-              className="w-full h-12 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
-            >
-              {submittingPart1 ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              <span>
-                {submittingPart1
-                  ? 'Saving to Supabase...'
-                  : `Submit ${partyLabel} Part 1 Answers`}
-              </span>
-            </button>
+            {!isLastPart1Step && nextPart1Step ? (
+              <button
+                type="button"
+                onClick={handlePart1NextStep}
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span className="truncate">Next: {nextPart1Step.title}</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={submittingPart1 || !form}
+                className="flex-1 min-h-[48px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+              >
+                {submittingPart1 ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                <span>
+                  {submittingPart1 ? 'Saving...' : `Submit ${partyLabel} Answers`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </form>

@@ -1,23 +1,34 @@
 import React, { useMemo, useState } from 'react';
 import { ILOILO_MUNICIPALITY_CATALOG } from '../data/iloiloPresets';
+import { useIUPOD } from '../context/IUPODContext';
+import { normalizeIloiloLguName } from './IloiloDistrictMap';
+import type { AlmanacCategory } from '../data/dailyAlmanacH1';
+import type { MunicipalAlmanacFact } from '../data/iloiloMunicipalityAlmanac';
 import {
   CALENDAR_DATA_SOURCES,
   CalendarLoveFact,
   formatIsoDateLocal,
+  getCurrentAlmanacRepository,
   getFactsForDateAndMunicipality,
   getGeneralFactCountForDate,
+  getMmdd,
   getMunicipalFactsForDate,
   getMunicipalFactsInMonth,
 } from '../data/pmocCalendarFacts';
 import {
   BookOpen,
   Calendar as CalendarIcon,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CloudUpload,
   MapPin,
+  Plus,
   Shuffle,
   Sparkles,
   Star,
+  Trash2,
+  X,
 } from 'lucide-react';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -31,7 +42,24 @@ const BADGE_STYLE_BY_CAT: Record<CalendarLoveFact['category'], string> = {
   'PMOC Counseling': 'bg-indigo-50 text-indigo-800 border-indigo-200',
 };
 
+const GENERAL_CATEGORIES: AlmanacCategory[] = [
+  'Philippine Law',
+  'Filipino Love Story',
+  'Philippine Heritage',
+  'Marriage Statistics',
+  'PMOC Counseling',
+];
+
+const MUNICIPAL_KINDS: MunicipalAlmanacFact['kind'][] = [
+  'Fiesta',
+  'Foundation Day',
+  'Festival',
+  'Local Heritage',
+];
+
 export const SuperAdminAlmanacTab: React.FC = () => {
+  const { almanacVersion, almanacSyncedAt, saveAlmanacRepository } = useIUPOD();
+
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => formatIsoDateLocal(today), [today]);
 
@@ -41,6 +69,18 @@ export const SuperAdminAlmanacTab: React.FC = () => {
   const [selectedIso, setSelectedIso] = useState<string>(todayIso);
   const [selectedMunicipality, setSelectedMunicipality] = useState<string>('all');
   const [reshuffleSalt, setReshuffleSalt] = useState<number>(0);
+
+  // Supabase Save / Add Fact UI state
+  const [syncingAlmanac, setSyncingAlmanac] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newFactScope, setNewFactScope] = useState<'general' | 'municipal'>('general');
+  const [newCategory, setNewCategory] = useState<AlmanacCategory>('PMOC Counseling');
+  const [newMuniName, setNewMuniName] = useState<string>('Pavia');
+  const [newMuniKind, setNewMuniKind] = useState<MunicipalAlmanacFact['kind']>('Fiesta');
+  const [newTitle, setNewTitle] = useState('');
+  const [newFactBody, setNewFactBody] = useState('');
+  const [newSource, setNewSource] = useState('');
 
   const sortedMunicipalityNames = useMemo(
     () =>
@@ -88,12 +128,12 @@ export const SuperAdminAlmanacTab: React.FC = () => {
       });
     }
     return cells;
-  }, [viewMonth, selectedMunicipality]);
+  }, [viewMonth, selectedMunicipality, almanacVersion]);
 
   const activeMunicipalityLabel =
     selectedMunicipality === 'all' ? null : selectedMunicipality;
 
-  // Priority municipal facts first, followed by per-municipality randomized general facts on that date
+  // Priority municipal facts first, followed by per-municipality randomized multi-category daily facts
   const factsForClickedDate = useMemo(
     () =>
       getFactsForDateAndMunicipality(selectedDateObj, {
@@ -101,17 +141,22 @@ export const SuperAdminAlmanacTab: React.FC = () => {
         mode: 'priority_all',
         salt: reshuffleSalt,
       }),
-    [selectedDateObj, activeMunicipalityLabel, reshuffleSalt]
+    [selectedDateObj, activeMunicipalityLabel, reshuffleSalt, almanacVersion]
   );
 
   const monthMunicipalHighlights = useMemo(
     () =>
-      getMunicipalFactsInMonth(
-        viewMonth.getMonth() + 1,
-        activeMunicipalityLabel
-      ),
-    [viewMonth, activeMunicipalityLabel]
+      getMunicipalFactsInMonth(viewMonth.getMonth() + 1, activeMunicipalityLabel),
+    [viewMonth, activeMunicipalityLabel, almanacVersion]
   );
+
+  const repoCounts = useMemo(() => {
+    const repo = getCurrentAlmanacRepository();
+    return {
+      daily: repo.dailyFacts.length,
+      municipal: repo.municipalFacts.length,
+    };
+  }, [almanacVersion]);
 
   const monthTitle = viewMonth.toLocaleDateString('en-PH', {
     month: 'long',
@@ -129,52 +174,337 @@ export const SuperAdminAlmanacTab: React.FC = () => {
     (f) => f.isMunicipalPriority
   );
 
+  const handleSyncToSupabase = async () => {
+    setSyncingAlmanac(true);
+    setSyncNotice(null);
+    const repo = getCurrentAlmanacRepository();
+    const res = await saveAlmanacRepository(repo);
+    setSyncingAlmanac(false);
+    if (res.success) {
+      setSyncNotice({
+        type: 'ok',
+        text: `Saved ${repo.dailyFacts.length} daily facts & ${repo.municipalFacts.length} municipal celebrations to Supabase.`,
+      });
+    } else {
+      setSyncNotice({
+        type: 'err',
+        text: res.error || 'Could not save almanac to Supabase.',
+      });
+    }
+  };
+
+  const handleAddFact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() || !newFactBody.trim()) return;
+    setSyncingAlmanac(true);
+    setSyncNotice(null);
+
+    const mmdd = getMmdd(selectedDateObj);
+    const repo = getCurrentAlmanacRepository();
+
+    if (newFactScope === 'municipal') {
+      const targetMuni = activeMunicipalityLabel || newMuniName;
+      const catalogMatch = ILOILO_MUNICIPALITY_CATALOG.find((c) => c.name === targetMuni);
+      repo.municipalFacts.push({
+        id: `muni-custom-${Date.now()}`,
+        municipalityKey: normalizeIloiloLguName(targetMuni),
+        municipalityName: targetMuni,
+        district: catalogMatch?.district || 'Province of Iloilo',
+        mmdd,
+        kind: newMuniKind,
+        title: newTitle.trim(),
+        fact: newFactBody.trim(),
+        source: newSource.trim() || `Municipality of ${targetMuni} Official Almanac`,
+      });
+    } else {
+      repo.dailyFacts.push({
+        mmdd,
+        category: newCategory,
+        title: newTitle.trim(),
+        fact: newFactBody.trim(),
+        source: newSource.trim() || 'Iloilo PMOC Almanac Repository',
+      });
+    }
+
+    const res = await saveAlmanacRepository(repo);
+    setSyncingAlmanac(false);
+    if (res.success) {
+      setNewTitle('');
+      setNewFactBody('');
+      setNewSource('');
+      setShowAddForm(false);
+      setSyncNotice({
+        type: 'ok',
+        text: `Added new almanac entry for ${mmdd} and saved to Supabase.`,
+      });
+    } else {
+      setSyncNotice({
+        type: 'err',
+        text: res.error || 'Failed to save new fact to Supabase.',
+      });
+    }
+  };
+
+  const handleDeleteFact = async (item: CalendarLoveFact) => {
+    setSyncingAlmanac(true);
+    setSyncNotice(null);
+    const repo = getCurrentAlmanacRepository();
+
+    if (item.isMunicipalPriority) {
+      repo.municipalFacts = repo.municipalFacts.filter((m) => m.id !== item.id);
+    } else {
+      repo.dailyFacts = repo.dailyFacts.filter(
+        (d) => !(d.mmdd === item.mmdd && d.title === item.title)
+      );
+    }
+
+    const res = await saveAlmanacRepository(repo);
+    setSyncingAlmanac(false);
+    if (res.success) {
+      setSyncNotice({
+        type: 'ok',
+        text: `Removed "${item.title}" and updated Supabase.`,
+      });
+    } else {
+      setSyncNotice({
+        type: 'err',
+        text: res.error || 'Could not update Supabase.',
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header & Municipality Selector */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-sky-700" />
-            <span>Facts & Almanac (366-Day & 43 Iloilo Municipalities)</span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Inspect every calendar date and municipality. Municipal celebrations appear as priority facts exclusive to that municipality on login and dashboard views, while multi-fact dates appear in randomized order per LGU.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-            <MapPin className="w-4 h-4 text-sky-700 shrink-0" />
-            <select
-              value={selectedMunicipality}
-              onChange={(e) => {
-                setSelectedMunicipality(e.target.value);
-                setReshuffleSalt(0);
-              }}
-              aria-label="Choose Municipality for Almanac"
-              className="text-xs font-semibold bg-transparent text-slate-900 focus:outline-none cursor-pointer"
-            >
-              <option value="all">All Municipalities (Province-Wide)</option>
-              {sortedMunicipalityNames.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+      {/* Header & Municipality Selector + Supabase Sync Controls */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-sky-700" />
+              <span>Facts &amp; Almanac (366-Day &amp; 43 Iloilo Municipalities)</span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Stored in Supabase ({repoCounts.daily} daily facts · {repoCounts.municipal} municipal celebrations). Every date delivers at least 4 balanced facts with municipal celebrations pinned first.
+              {almanacSyncedAt && (
+                <span className="ml-1.5 font-mono-tabular text-emerald-700 font-semibold">
+                  · Synced {new Date(almanacSyncedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setViewMonth(new Date(today.getFullYear(), today.getMonth(), 1));
-              setSelectedIso(todayIso);
-            }}
-            className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-          >
-            Jump to Today
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              <MapPin className="w-4 h-4 text-sky-700 shrink-0" />
+              <select
+                value={selectedMunicipality}
+                onChange={(e) => {
+                  setSelectedMunicipality(e.target.value);
+                  setReshuffleSalt(0);
+                }}
+                aria-label="Choose Municipality for Almanac"
+                className="text-xs font-semibold bg-transparent text-slate-900 focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Municipalities (Province-Wide)</option>
+                {sortedMunicipalityNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setViewMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+                setSelectedIso(todayIso);
+              }}
+              className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+            >
+              Today
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeMunicipalityLabel) setNewMuniName(activeMunicipalityLabel);
+                setShowAddForm((v) => !v);
+              }}
+              className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 flex items-center gap-1.5 cursor-pointer"
+            >
+              {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{showAddForm ? 'Close' : 'Add Fact'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSyncToSupabase}
+              disabled={syncingAlmanac}
+              className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>{syncingAlmanac ? 'Saving...' : 'Save to Supabase'}</span>
+            </button>
+          </div>
         </div>
+
+        {syncNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+              syncNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{syncNotice.text}</span>
+          </div>
+        )}
+
+        {/* Inline Add Fact to Selected Date (Persists Directly to Supabase) */}
+        {showAddForm && (
+          <form
+            onSubmit={handleAddFact}
+            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-bold text-slate-900">
+                Add New Fact for {selectedDatePretty} ({getMmdd(selectedDateObj)})
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewFactScope('general')}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer ${
+                    newFactScope === 'general'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Daily General Fact
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewFactScope('municipal')}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer ${
+                    newFactScope === 'municipal'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Municipal Celebration
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {newFactScope === 'general' ? (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Category *</label>
+                  <select
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value as AlmanacCategory)}
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    {GENERAL_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Municipality *
+                    </label>
+                    <select
+                      value={activeMunicipalityLabel || newMuniName}
+                      onChange={(e) => setNewMuniName(e.target.value)}
+                      className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                    >
+                      {sortedMunicipalityNames.map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Type *</label>
+                    <select
+                      value={newMuniKind}
+                      onChange={(e) =>
+                        setNewMuniKind(e.target.value as MunicipalAlmanacFact['kind'])
+                      }
+                      className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                    >
+                      {MUNICIPAL_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Source</label>
+                <input
+                  type="text"
+                  value={newSource}
+                  onChange={(e) => setNewSource(e.target.value)}
+                  placeholder="e.g., Official Gazette / Municipal LGU"
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Title *</label>
+              <input
+                type="text"
+                required
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="Headline for this almanac entry"
+                className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Fact / Description *</label>
+              <textarea
+                rows={2}
+                required
+                value={newFactBody}
+                onChange={(e) => setNewFactBody(e.target.value)}
+                placeholder="Write the verified marriage, heritage, fiesta, or counseling fact..."
+                className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={syncingAlmanac}
+                className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {syncingAlmanac ? 'Saving...' : 'Save Fact to Supabase'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Main Split: Month Calendar + Selected Date Facts */}
@@ -248,9 +578,7 @@ export const SuperAdminAlmanacTab: React.FC = () => {
                         : 'text-slate-400'
                     }`}
                   >
-                    {hasMuni
-                      ? `${cell.muniCount} LGU`
-                      : `${cell.totalCount}f`}
+                    {hasMuni ? `${cell.muniCount} LGU` : `${cell.totalCount}f`}
                   </span>
                 </button>
               );
@@ -276,11 +604,15 @@ export const SuperAdminAlmanacTab: React.FC = () => {
           {/* Month Municipal Highlights */}
           <div className="pt-3 border-t border-slate-200 space-y-2">
             <p className="text-xs font-bold text-slate-800">
-              Municipal Celebrations in {viewMonth.toLocaleDateString('en-PH', { month: 'long' })} ({monthMunicipalHighlights.length})
+              Municipal Celebrations in{' '}
+              {viewMonth.toLocaleDateString('en-PH', { month: 'long' })} (
+              {monthMunicipalHighlights.length})
             </p>
             {monthMunicipalHighlights.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No municipal fiesta or foundation day recorded in this month for {selectedMunicipality === 'all' ? 'Iloilo' : selectedMunicipality}. General daily facts still appear every day.
+                No municipal fiesta or foundation day recorded in this month for{' '}
+                {selectedMunicipality === 'all' ? 'Iloilo' : selectedMunicipality}. General daily
+                facts still appear every day.
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
@@ -341,7 +673,10 @@ export const SuperAdminAlmanacTab: React.FC = () => {
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2">
               <Star className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
-                <strong>{activeMunicipalityLabel} Priority Rule Active:</strong> On this date, {activeMunicipalityLabel}’s municipal celebration fact displays exclusively in place of general facts on the {activeMunicipalityLabel} dashboard and login marquee.
+                <strong>{activeMunicipalityLabel} Priority Celebration:</strong> On this date,{' '}
+                {activeMunicipalityLabel}’s municipal celebration is pinned first on the dashboard
+                almanac and login marquee, followed by today’s balanced Philippine love, law, and
+                PMOC counseling facts.
               </span>
             </div>
           )}
@@ -369,15 +704,26 @@ export const SuperAdminAlmanacTab: React.FC = () => {
                     </h3>
                   </div>
 
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
-                      BADGE_STYLE_BY_CAT[item.category]
-                    }`}
-                  >
-                    {item.isMunicipalPriority
-                      ? `${item.municipalityName} · ${item.municipalKind}`
-                      : item.category}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                        BADGE_STYLE_BY_CAT[item.category]
+                      }`}
+                    >
+                      {item.isMunicipalPriority
+                        ? `${item.municipalityName} · ${item.municipalKind}`
+                        : item.category}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFact(item)}
+                      disabled={syncingAlmanac}
+                      title="Delete this fact from Supabase"
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <p className="text-xs text-slate-700 leading-relaxed">{item.fact}</p>

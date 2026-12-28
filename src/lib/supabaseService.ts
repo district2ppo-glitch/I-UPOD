@@ -1,16 +1,44 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import {
+  BannerNoticeScopeMode,
+  BannerNoticeSeverity,
+  BannerNoticeTargetRole,
+  BannerNoticesConfig,
+  CalendarNoteKind,
+  CalendarNoteRecord,
+  CalendarNoteScopeType,
+  CalendarNotesConfig,
   CertificateDesign,
   Counselor,
+  CounselorLendingRecord,
   CoupleRecord,
   FormQuestionField,
   FormTemplate,
+  IssuedCertificate,
   Municipality,
+  MunicipalityApplicantGuide,
   PMOCSession,
+  LiveGoDecision,
+  LiveGoRequest,
+  SandboxConfig,
+  StaffBannerNotice,
+  StaffDelegationConfig,
+  TemporaryStaffAssignment,
   User,
   UserRole,
 } from '../types';
 import { doAnswersMatch } from '../utils/pmocUtils';
+import {
+  AlmanacRepositoryPayload,
+  getDefaultAlmanacRepository,
+  hydrateAlmanacRepository,
+} from '../data/pmocCalendarFacts';
+import {
+  EncoderAssistantVault,
+  isValidEncoderAssistantVault,
+  isValidStaffCredentialVault,
+  StaffCredentialVaultPayload,
+} from '../utils/credentialVaultUtils';
 
 export const DEFAULT_CERTIFICATE_DESIGN: CertificateDesign = {
   headerCountry: 'Republic of the Philippines',
@@ -27,6 +55,7 @@ export const DEFAULT_CERTIFICATE_DESIGN: CertificateDesign = {
   accentColor: '#0f294a',
   showLogoWatermark: true,
   showVerificationCode: true,
+  validityDays: 120,
   signatory1Name: 'Authorized PMOC Counselor',
   signatory1Title: 'Lead Accredited PMOC Counselor',
   signatory2Name: 'Municipal Population Officer',
@@ -43,15 +72,62 @@ export interface RemoteState {
   sessions: PMOCSession[];
   forms: FormTemplate[];
   superAdminIconUrl?: string;
+  almanacSyncedAt?: string;
+  staffCredentialVault?: StaffCredentialVaultPayload;
+  encoderAssistantVaults?: Record<string, EncoderAssistantVault>;
+  sandboxConfig: SandboxConfig;
+  delegationConfig: StaffDelegationConfig;
+  bannerNoticesConfig: BannerNoticesConfig;
+  calendarNotesConfig: CalendarNotesConfig;
+}
+
+export function getDefaultApplicantGuide(
+  muniName: string,
+  hallAddress?: string
+): MunicipalityApplicantGuide {
+  const cleanName = muniName?.trim() || 'your Municipality';
+  return {
+    officeAddress:
+      hallAddress?.trim() ||
+      `Municipal Population / PMOC Office, ${cleanName} Municipal Hall, Iloilo`,
+    postPart1Instructions:
+      'After both partners finish Part 1, please proceed to the Municipal Population / PMOC Office with your Couple Code and valid IDs to verify your profile and complete Part 2 (In-Office Supervised Assessment). Your official PMOC session date, time, and venue will be assigned by the encoder after Part 2 is completed.',
+    sessionWhatToBring:
+      '• Valid government-issued ID (both Groom and Bride)\n• Couple Access Code (screenshot or written copy)\n• Ballpen & PSA Birth Certificate / CENOMAR (if requested by LCR)\n• Parental Consent (ages 18–20) or Parental Advice (ages 21–24), if applicable',
+  };
 }
 
 function mapMunicipalityFromRow(row: any): Municipality {
-  const design = row.print_template && typeof row.print_template === 'object'
-    ? { ...DEFAULT_CERTIFICATE_DESIGN, ...row.print_template }
+  const rawTemplate =
+    row.print_template && typeof row.print_template === 'object' ? row.print_template : null;
+  const { _applicantGuide, ...templateDesign } = rawTemplate || {};
+  const design = rawTemplate
+    ? { ...DEFAULT_CERTIFICATE_DESIGN, ...templateDesign }
     : {
         ...DEFAULT_CERTIFICATE_DESIGN,
         municipalityTitle: `Municipality of ${row.name}`,
       };
+
+  const defaults = getDefaultApplicantGuide(row.name, row.municipal_hall_address);
+  const applicantGuide: MunicipalityApplicantGuide =
+    _applicantGuide && typeof _applicantGuide === 'object'
+      ? {
+          officeAddress:
+            typeof _applicantGuide.officeAddress === 'string' && _applicantGuide.officeAddress.trim()
+              ? _applicantGuide.officeAddress
+              : defaults.officeAddress,
+          postPart1Instructions:
+            typeof _applicantGuide.postPart1Instructions === 'string' &&
+            _applicantGuide.postPart1Instructions.trim()
+              ? _applicantGuide.postPart1Instructions
+              : defaults.postPart1Instructions,
+          sessionWhatToBring:
+            typeof _applicantGuide.sessionWhatToBring === 'string' &&
+            _applicantGuide.sessionWhatToBring.trim()
+              ? _applicantGuide.sessionWhatToBring
+              : defaults.sessionWhatToBring,
+        }
+      : defaults;
 
   return {
     id: row.id,
@@ -62,6 +138,7 @@ function mapMunicipalityFromRow(row: any): Municipality {
     contactNumber: row.contact_number || '',
     logoUrl: row.logo_url || undefined,
     certificateDesign: design,
+    applicantGuide,
     createdAt: row.created_at || new Date().toISOString(),
   };
 }
@@ -82,7 +159,8 @@ function mapUserFromRow(row: any): User {
     email: row.email,
     username: row.username || row.email,
     role,
-    municipalityId: row.municipality_id || 'all',
+    municipalityId:
+      row.municipality_id || (role === 'super_admin' ? 'all' : 'unassigned'),
     designation: row.designation || 'Municipal Encoder',
     contactNumber: row.contact_number || '',
     passwordHash: row.password || '',
@@ -91,7 +169,38 @@ function mapUserFromRow(row: any): User {
   };
 }
 
+const ACCRED_META_PREFIX = 'accred::';
+
+function encodeAccreditationDates(granted?: string, validUntil?: string): string {
+  const g = (granted || '').trim();
+  const v = (validUntil || '').trim();
+  if (!g && !v) return '';
+  return `${ACCRED_META_PREFIX}${g}|${v}`;
+}
+
+function decodeAccreditationDatesFromLegacyEmail(rawEmail: unknown): {
+  granted: string;
+  validUntil: string;
+} {
+  if (typeof rawEmail !== 'string' || !rawEmail.startsWith(ACCRED_META_PREFIX)) {
+    return { granted: '', validUntil: '' };
+  }
+  const payload = rawEmail.slice(ACCRED_META_PREFIX.length);
+  const [granted = '', validUntil = ''] = payload.split('|');
+  return { granted: granted.trim(), validUntil: validUntil.trim() };
+}
+
 function mapCounselorFromRow(row: any): Counselor {
+  const legacyDates = decodeAccreditationDatesFromLegacyEmail(row.email);
+  const accreditationDateGranted =
+    (typeof row.accreditation_date_granted === 'string' && row.accreditation_date_granted.trim()) ||
+    legacyDates.granted ||
+    '';
+  const accreditationValidUntil =
+    (typeof row.accreditation_valid_until === 'string' && row.accreditation_valid_until.trim()) ||
+    legacyDates.validUntil ||
+    '';
+
   return {
     id: row.id,
     municipalityId: row.municipality_id,
@@ -100,10 +209,59 @@ function mapCounselorFromRow(row: any): Counselor {
     department: row.department || 'PPO / PopCom',
     accreditationNumber: row.accreditation_number || '',
     accreditationLevel: row.accreditation_level || 'Level II - Counselor',
+    accreditationDateGranted,
+    accreditationValidUntil,
     contact: row.contact || '',
-    email: row.email || '',
+    email:
+      typeof row.email === 'string' && !row.email.startsWith(ACCRED_META_PREFIX)
+        ? row.email
+        : '',
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
     createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+function extractCertificatesFromRow(rawCert: any): {
+  certificate?: IssuedCertificate;
+  orientationCertificate?: IssuedCertificate;
+  counselingCertificate?: IssuedCertificate;
+} {
+  if (!rawCert || typeof rawCert !== 'object') {
+    return {};
+  }
+  const {
+    orientationCertificate: nestedOrient,
+    counselingCertificate: nestedCounsel,
+    ...restCert
+  } = rawCert;
+
+  let orientationCertificate: IssuedCertificate | undefined =
+    nestedOrient && nestedOrient.controlNumber
+      ? { ...nestedOrient, certificateType: 'orientation' }
+      : undefined;
+  let counselingCertificate: IssuedCertificate | undefined =
+    nestedCounsel && nestedCounsel.controlNumber
+      ? { ...nestedCounsel, certificateType: 'counseling' }
+      : undefined;
+
+  // Backward compatibility for legacy single-certificate records
+  if (!orientationCertificate && !counselingCertificate && restCert.controlNumber) {
+    if (restCert.certificateType === 'counseling') {
+      counselingCertificate = { ...restCert, certificateType: 'counseling' };
+    } else {
+      orientationCertificate = { ...restCert, certificateType: 'orientation' };
+    }
+  }
+
+  const certificate: IssuedCertificate | undefined =
+    orientationCertificate ||
+    counselingCertificate ||
+    (restCert.controlNumber ? (restCert as IssuedCertificate) : undefined);
+
+  return {
+    certificate,
+    orientationCertificate,
+    counselingCertificate,
   };
 }
 
@@ -111,6 +269,18 @@ function mapCoupleFromRow(row: any): CoupleRecord {
   const intakeData = row.questionnaire_responses || {};
   const groomObj = row.groom || {};
   const brideObj = row.bride || {};
+  const certs = extractCertificatesFromRow(row.certificate);
+  const regNoUpper = typeof row.registration_no === 'string' ? row.registration_no.trim().toUpperCase() : '';
+  const isSandbox = Boolean(
+    intakeData._isSandbox ||
+      regNoUpper.startsWith('SBX-') ||
+      certs.orientationCertificate?.isSandbox ||
+      certs.counselingCertificate?.isSandbox ||
+      certs.certificate?.isSandbox ||
+      certs.orientationCertificate?.controlNumber?.toUpperCase().startsWith('SANDBOX-') ||
+      certs.counselingCertificate?.controlNumber?.toUpperCase().startsWith('SANDBOX-') ||
+      certs.certificate?.controlNumber?.toUpperCase().startsWith('SANDBOX-')
+  );
 
   return {
     id: row.id,
@@ -144,35 +314,139 @@ function mapCoupleFromRow(row: any): CoupleRecord {
       part2BrideVia: intakeData.part2BrideVia,
       part2GroomAnswers: intakeData.part2GroomAnswers || {},
       part2BrideAnswers: intakeData.part2BrideAnswers || {},
+      sessionAttendance: intakeData.sessionAttendance || undefined,
     },
-    certificate: row.certificate || undefined,
+    certificate: certs.certificate,
+    orientationCertificate: certs.orientationCertificate,
+    counselingCertificate: certs.counselingCertificate,
+    isSandbox,
     createdAt: row.created_at || row.registration_date || new Date().toISOString(),
     updatedAt: row.updated_at || new Date().toISOString(),
   };
 }
 
 function mapSessionFromRow(row: any): PMOCSession {
+  const rawCode = typeof row.session_code === 'string' ? row.session_code : '';
+  const isSandbox = rawCode.trim().toUpperCase().startsWith('SBX-');
+  const leadId = typeof row.lead_counselor_id === 'string' ? row.lead_counselor_id : '';
+  const rawCoList: string[] = Array.isArray(row.co_counselor_ids)
+    ? row.co_counselor_ids.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+
+  const orientationCounselorIds: string[] = [];
+  const counselingCounselorIds: string[] = [];
+  const coCounselorIds: string[] = [];
+  let pendingTransfer: PMOCSession['pendingTransfer'] = undefined;
+  let pendingApproval: PMOCSession['pendingApproval'] = undefined;
+
+  for (const entry of rawCoList) {
+    if (entry.startsWith('pmo:')) {
+      const id = entry.slice(4).trim();
+      if (id && !orientationCounselorIds.includes(id)) orientationCounselorIds.push(id);
+    } else if (entry.startsWith('pmc:')) {
+      const id = entry.slice(4).trim();
+      if (id && !counselingCounselorIds.includes(id)) counselingCounselorIds.push(id);
+    } else if (entry.startsWith('xfer:')) {
+      try {
+        const parsed = JSON.parse(entry.slice(5));
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          typeof parsed.targetDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(parsed.targetDate)
+        ) {
+          pendingTransfer = {
+            targetDate: parsed.targetDate,
+            requestedBy:
+              typeof parsed.requestedBy === 'string' && parsed.requestedBy.trim()
+                ? parsed.requestedBy.trim()
+                : 'Assistant Encoder',
+            requestedById:
+              typeof parsed.requestedById === 'string' ? parsed.requestedById : '',
+            requestedAt:
+              typeof parsed.requestedAt === 'string'
+                ? parsed.requestedAt
+                : new Date().toISOString(),
+          };
+        }
+      } catch {
+        // Ignore malformed transfer tag
+      }
+    } else if (entry.startsWith('pend:')) {
+      try {
+        const parsed = JSON.parse(entry.slice(5));
+        if (parsed && typeof parsed === 'object') {
+          pendingApproval = {
+            requestedBy:
+              typeof parsed.requestedBy === 'string' && parsed.requestedBy.trim()
+                ? parsed.requestedBy.trim()
+                : 'Assistant Encoder',
+            requestedById:
+              typeof parsed.requestedById === 'string' ? parsed.requestedById : '',
+            requestedAt:
+              typeof parsed.requestedAt === 'string'
+                ? parsed.requestedAt
+                : new Date().toISOString(),
+          };
+        }
+      } catch {
+        // Ignore malformed approval tag
+      }
+    } else {
+      if (!coCounselorIds.includes(entry)) coCounselorIds.push(entry);
+    }
+  }
+
+  // Backward compatibility for legacy sessions without pmo:/pmc: tags
+  if (orientationCounselorIds.length === 0 && (leadId || coCounselorIds.length > 0)) {
+    if (leadId) orientationCounselorIds.push(leadId);
+    for (const cid of coCounselorIds) {
+      if (!orientationCounselorIds.includes(cid)) orientationCounselorIds.push(cid);
+    }
+  }
+  if (counselingCounselorIds.length === 0 && leadId) {
+    counselingCounselorIds.push(leadId);
+  }
+
   return {
     id: row.id,
-    sessionCode: row.session_code,
+    sessionCode: rawCode,
     municipalityId: row.municipality_id,
     date: row.date || '',
     startTime: row.start_time || '08:00',
     endTime: row.end_time || '12:00',
     venue: row.venue || '',
     track: row.track || 'Standard Orientation (25+)',
-    leadCounselorId: row.lead_counselor_id || '',
-    coCounselorIds: Array.isArray(row.co_counselor_ids) ? row.co_counselor_ids : [],
+    leadCounselorId: leadId || orientationCounselorIds[0] || counselingCounselorIds[0] || '',
+    coCounselorIds,
+    orientationCounselorIds,
+    counselingCounselorIds,
     maxCapacity: row.max_capacity ?? 20,
     enrolledCoupleIds: Array.isArray(row.enrolled_couple_ids) ? row.enrolled_couple_ids : [],
     status: row.status || 'Scheduled',
     notes: row.notes || undefined,
+    pendingTransfer,
+    pendingApproval,
+    isSandbox,
   };
 }
 
 function mapFormFromRow(row: any): FormTemplate | null {
   const payload = row.categories;
-  if (!payload || typeof payload !== 'object' || payload.isAppBranding) return null;
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    payload.isAppBranding ||
+    payload.isAlmanacRepository ||
+    payload.isStaffCredentialVault ||
+    payload.isEncoderAssistantVaults ||
+    payload.isSandboxConfig ||
+    payload.isStaffDelegationConfig ||
+    payload.isBannerNoticesConfig ||
+    payload.isCalendarNotesConfig
+  ) {
+    return null;
+  }
   return {
     id: row.id,
     title: payload.title || 'PMOC Dual-Party Intake Form',
@@ -220,6 +494,80 @@ export async function fetchAllStateFromSupabase(): Promise<{
         ? brandingRow.categories.superAdminIconUrl
         : undefined;
 
+    const almanacRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_almanac_facts' || r.categories?.isAlmanacRepository
+    );
+    let almanacSyncedAt: string | undefined;
+    if (almanacRow?.categories) {
+      hydrateAlmanacRepository(almanacRow.categories);
+      almanacSyncedAt = almanacRow.updated_at || almanacRow.categories.updatedAt || undefined;
+    } else {
+      // Auto-seed the complete 366-day & 43-municipality Almanac & Facts repository into Supabase
+      const defaultRepo = getDefaultAlmanacRepository();
+      const seedRes = await upsertAlmanacRepositoryRemote(defaultRepo);
+      if (!seedRes.error) {
+        almanacSyncedAt = seedRes.updatedAt || defaultRepo.updatedAt;
+      }
+    }
+
+    const vaultRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_staff_credential_vault' || r.categories?.isStaffCredentialVault
+    );
+    const staffCredentialVault = isValidStaffCredentialVault(vaultRow?.categories)
+      ? vaultRow.categories
+      : undefined;
+
+    const encVaultRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_encoder_assistant_vaults' || r.categories?.isEncoderAssistantVaults
+    );
+    const mergedEncoderVaults: Record<string, EncoderAssistantVault> = {};
+    if (staffCredentialVault?.encoderVaults) {
+      for (const [encId, sub] of Object.entries(staffCredentialVault.encoderVaults)) {
+        if (isValidEncoderAssistantVault(sub)) {
+          mergedEncoderVaults[encId] = sub;
+        }
+      }
+    }
+    if (encVaultRow?.categories?.vaults && typeof encVaultRow.categories.vaults === 'object') {
+      for (const [encId, sub] of Object.entries(encVaultRow.categories.vaults)) {
+        if (isValidEncoderAssistantVault(sub)) {
+          mergedEncoderVaults[encId] = sub;
+        }
+      }
+    }
+
+    const sandboxRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_sandbox_config' || r.categories?.isSandboxConfig
+    );
+    const sandboxConfig: SandboxConfig = normalizeSandboxConfig(
+      sandboxRow?.categories,
+      sandboxRow?.updated_at
+    );
+
+    const delegationRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_delegation_config' || r.categories?.isStaffDelegationConfig
+    );
+    const delegationConfig: StaffDelegationConfig = normalizeDelegationConfig(
+      delegationRow?.categories,
+      delegationRow?.updated_at
+    );
+
+    const bannerNoticesRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_banner_notices' || r.categories?.isBannerNoticesConfig
+    );
+    const bannerNoticesConfig: BannerNoticesConfig = normalizeBannerNoticesConfig(
+      bannerNoticesRow?.categories,
+      bannerNoticesRow?.updated_at
+    );
+
+    const calendarNotesRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_calendar_notes' || r.categories?.isCalendarNotesConfig
+    );
+    const calendarNotesConfig: CalendarNotesConfig = normalizeCalendarNotesConfig(
+      calendarNotesRow?.categories,
+      calendarNotesRow?.updated_at
+    );
+
     return {
       success: true,
       data: {
@@ -232,6 +580,13 @@ export async function fetchAllStateFromSupabase(): Promise<{
           .map(mapFormFromRow)
           .filter((f): f is FormTemplate => f !== null),
         superAdminIconUrl,
+        almanacSyncedAt,
+        staffCredentialVault,
+        encoderAssistantVaults: mergedEncoderVaults,
+        sandboxConfig,
+        delegationConfig,
+        bannerNoticesConfig,
+        calendarNotesConfig,
       },
     };
   } catch (err: any) {
@@ -250,6 +605,8 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
   couple: CoupleRecord | null;
   municipality: Municipality | null;
   form: FormTemplate | null;
+  session: PMOCSession | null;
+  leadCounselorName?: string;
   error?: string;
 }> {
   try {
@@ -259,12 +616,15 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
       .eq('registration_no', registrationNo.trim().toUpperCase())
       .maybeSingle();
 
-    if (cErr) return { couple: null, municipality: null, form: null, error: cErr.message };
+    if (cErr) {
+      return { couple: null, municipality: null, form: null, session: null, error: cErr.message };
+    }
     if (!coupleRow) {
       return {
         couple: null,
         municipality: null,
         form: null,
+        session: null,
         error: `No couple record found for access code "${registrationNo}".`,
       };
     }
@@ -282,13 +642,17 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
       },
     };
 
-    const [muniRes, formsRes] = await Promise.all([
+    const [muniRes, formsRes, sessionsRes] = await Promise.all([
       supabase
         .from('municipalities')
         .select('*')
         .eq('id', couple.municipalityId)
         .maybeSingle(),
       supabase.from('questionnaire_configs').select('*'),
+      supabase
+        .from('sessions')
+        .select('*')
+        .eq('municipality_id', couple.municipalityId),
     ]);
 
     const municipality = muniRes.data ? mapMunicipalityFromRow(muniRes.data) : null;
@@ -299,18 +663,140 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
     const muniForm = allForms.find((f) => f.municipalityId === couple.municipalityId);
     const globalForm = allForms.find((f) => f.municipalityId === 'all') || allForms[0] || null;
 
+    const mappedSessions = (sessionsRes.data || [])
+      .map(mapSessionFromRow)
+      .filter((s) => Boolean(s.isSandbox) === Boolean(couple.isSandbox));
+    const matchedSession =
+      mappedSessions.find((s) => s.id === couple.scheduledSessionId) ||
+      mappedSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
+      null;
+
+    let leadCounselorName: string | undefined;
+    if (matchedSession?.leadCounselorId) {
+      const { data: counsRow } = await supabase
+        .from('counselors')
+        .select('name, title')
+        .eq('id', matchedSession.leadCounselorId)
+        .maybeSingle();
+      if (counsRow?.name) {
+        leadCounselorName = counsRow.title
+          ? `${counsRow.name} (${counsRow.title})`
+          : counsRow.name;
+      }
+    }
+
     return {
       couple,
       municipality,
       form: muniForm || globalForm,
+      session: matchedSession,
+      leadCounselorName,
     };
   } catch (err: any) {
     return {
       couple: null,
       municipality: null,
       form: null,
+      session: null,
       error: err?.message || 'Failed to load intake form.',
     };
+  }
+}
+
+export interface DuplicateCoupleMatch {
+  id: string;
+  registrationNo: string;
+  groomLabel: string;
+  brideLabel: string;
+  targetWeddingDate?: string;
+  status: string;
+}
+
+function normalizePersonName(val?: string): string {
+  return (val || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function namesLikelyMatch(a: string, b: string): boolean {
+  const na = normalizePersonName(a);
+  const nb = normalizePersonName(b);
+  if (!na || !nb || na.length < 3 || nb.length < 3) return false;
+  if (na === nb) return true;
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const tokensA = na.split(' ').filter((t) => t.length >= 2);
+  const tokensB = nb.split(' ').filter((t) => t.length >= 2);
+  if (tokensA.length >= 2 && tokensB.length >= 2) {
+    const overlap = tokensA.filter((t) => tokensB.includes(t));
+    if (overlap.length >= 2) return true;
+  }
+  return false;
+}
+
+export async function findPossibleDuplicateCouplesRemote(params: {
+  municipalityId: string;
+  groomName?: string;
+  brideName?: string;
+  targetWeddingDate?: string;
+  isSandbox?: boolean;
+}): Promise<DuplicateCoupleMatch[]> {
+  try {
+    const { data, error } = await supabase
+      .from('couples')
+      .select('id, registration_no, groom, bride, target_wedding_date, status, questionnaire_responses, certificate')
+      .eq('municipality_id', params.municipalityId)
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error || !data) return [];
+
+    const inputGroom = params.groomName?.trim() || '';
+    const inputBride = params.brideName?.trim() || '';
+    const inputDate = params.targetWeddingDate?.trim() || '';
+    const targetSandbox = Boolean(params.isSandbox);
+
+    const matches: DuplicateCoupleMatch[] = [];
+    for (const row of data) {
+      const regUpper = typeof row.registration_no === 'string' ? row.registration_no.trim().toUpperCase() : '';
+      const rowIsSandbox = Boolean(
+        row.questionnaire_responses?._isSandbox ||
+          regUpper.startsWith('SBX-') ||
+          row.certificate?.isSandbox
+      );
+      if (rowIsSandbox !== targetSandbox) continue;
+
+      const groomLabel =
+        row.groom?.fullName || row.questionnaire_responses?.groomName || '';
+      const brideLabel =
+        row.bride?.fullName || row.questionnaire_responses?.brideName || '';
+
+      const directMatch =
+        namesLikelyMatch(inputGroom, groomLabel) && namesLikelyMatch(inputBride, brideLabel);
+      const swappedMatch =
+        namesLikelyMatch(inputGroom, brideLabel) && namesLikelyMatch(inputBride, groomLabel);
+      const dateAndPartnerMatch =
+        Boolean(inputDate && row.target_wedding_date === inputDate) &&
+        (namesLikelyMatch(inputGroom, groomLabel) ||
+          namesLikelyMatch(inputBride, brideLabel) ||
+          namesLikelyMatch(inputGroom, brideLabel) ||
+          namesLikelyMatch(inputBride, groomLabel));
+
+      if (directMatch || swappedMatch || dateAndPartnerMatch) {
+        matches.push({
+          id: row.id,
+          registrationNo: row.registration_no,
+          groomLabel: groomLabel || 'Groom',
+          brideLabel: brideLabel || 'Bride',
+          targetWeddingDate: row.target_wedding_date || undefined,
+          status: row.status || 'Pending Partner Input',
+        });
+      }
+    }
+    return matches.slice(0, 3);
+  } catch {
+    return [];
   }
 }
 
@@ -332,21 +818,66 @@ export async function fetchMunicipalityPublic(municipalityId: string): Promise<{
   }
 }
 
+export async function fetchPublicMunicipalities(): Promise<{
+  municipalities: Municipality[];
+  error?: string;
+}> {
+  try {
+    const { data, error } = await supabase
+      .from('municipalities')
+      .select('*')
+      .order('name', { ascending: true });
+    if (error) return { municipalities: [], error: error.message };
+    return {
+      municipalities: (data || []).map(mapMunicipalityFromRow),
+    };
+  } catch (err: any) {
+    return {
+      municipalities: [],
+      error: err?.message || 'Could not load registered municipalities.',
+    };
+  }
+}
+
 export async function registerWalkInCoupleRemote(params: {
   municipalityId: string;
   groomName?: string;
   brideName?: string;
+  groomBirthDate?: string;
+  brideBirthDate?: string;
+  groomAge?: number;
+  brideAge?: number;
+  groomNameParts?: Record<string, any>;
+  brideNameParts?: Record<string, any>;
   targetWeddingDate?: string;
+  isSandbox?: boolean;
 }): Promise<{ couple?: CoupleRecord; error?: string }> {
   const { municipality, error: muniErr } = await fetchMunicipalityPublic(params.municipalityId);
   if (muniErr || !municipality) {
     return { error: muniErr || 'Invalid municipality.' };
   }
 
+  // Enforce sandbox mode automatically for every municipality not yet approved for Live by Super Admin
+  let effectiveSandbox = Boolean(params.isSandbox);
+  if (!effectiveSandbox) {
+    const sandboxCfg = await fetchSandboxConfigPublic();
+    if (isMunicipalityInSandboxConfig(sandboxCfg, municipality)) {
+      effectiveSandbox = true;
+    }
+  }
+
   const prefix = municipality.name.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'ILO';
   const randSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
-  const regNo = `UPOD-${prefix}-${randSuffix}`;
+  const regNo = effectiveSandbox ? `SBX-${prefix}-${randSuffix}` : `UPOD-${prefix}-${randSuffix}`;
   const now = new Date().toISOString();
+
+  const initialGroomAnswers: Record<string, any> = {};
+  if (params.groomBirthDate) initialGroomAnswers.__birthDate = params.groomBirthDate;
+  if (params.groomNameParts) initialGroomAnswers.__nameParts = params.groomNameParts;
+
+  const initialBrideAnswers: Record<string, any> = {};
+  if (params.brideBirthDate) initialBrideAnswers.__birthDate = params.brideBirthDate;
+  if (params.brideNameParts) initialBrideAnswers.__nameParts = params.brideNameParts;
 
   const newCouple: CoupleRecord = {
     id: `cpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -354,15 +885,18 @@ export async function registerWalkInCoupleRemote(params: {
     municipalityId: municipality.id,
     groomLabel: params.groomName?.trim() || 'Groom (Walk-In)',
     brideLabel: params.brideName?.trim() || 'Bride (Walk-In)',
+    groomAge: params.groomAge,
+    brideAge: params.brideAge,
     targetWeddingDate: params.targetWeddingDate || undefined,
     status: 'Pending Partner Input',
     intake: {
       groomName: params.groomName?.trim() || '',
       brideName: params.brideName?.trim() || '',
-      groomAnswers: {},
-      brideAnswers: {},
+      groomAnswers: initialGroomAnswers,
+      brideAnswers: initialBrideAnswers,
       resolutions: {},
     },
+    isSandbox: effectiveSandbox,
     createdAt: now,
     updatedAt: now,
   };
@@ -373,6 +907,10 @@ export async function registerWalkInCoupleRemote(params: {
 }
 
 export async function upsertMunicipalityRemote(m: Municipality): Promise<{ error?: string }> {
+  const printTemplatePayload = m.applicantGuide
+    ? { ...m.certificateDesign, _applicantGuide: m.applicantGuide }
+    : m.certificateDesign;
+
   const { error } = await supabase.from('municipalities').upsert(
     {
       id: m.id,
@@ -383,7 +921,7 @@ export async function upsertMunicipalityRemote(m: Municipality): Promise<{ error
       municipal_hall_address: m.hallAddress || null,
       contact_number: m.contactNumber || null,
       logo_url: m.logoUrl || null,
-      print_template: m.certificateDesign,
+      print_template: printTemplatePayload,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -422,22 +960,51 @@ export async function deleteUserRemote(id: string): Promise<{ error?: string }> 
 }
 
 export async function upsertCounselorRemote(c: Counselor): Promise<{ error?: string }> {
-  const { error } = await supabase.from('counselors').upsert(
+  const encodedDates = encodeAccreditationDates(
+    c.accreditationDateGranted,
+    c.accreditationValidUntil
+  );
+  const basePayload = {
+    id: c.id,
+    municipality_id: c.municipalityId,
+    name: c.name,
+    title: c.title,
+    department: c.department,
+    accreditation_number: c.accreditationNumber,
+    accreditation_level: c.accreditationLevel,
+    contact: c.contact,
+    email: encodedDates,
+    status: c.status,
+  };
+
+  // Try writing dedicated accreditation date columns if present; gracefully fall back to encoded metadata if schema lacks them
+  const withDedicatedCols = await supabase.from('counselors').upsert(
     {
-      id: c.id,
-      municipality_id: c.municipalityId,
-      name: c.name,
-      title: c.title,
-      department: c.department,
-      accreditation_number: c.accreditationNumber,
-      accreditation_level: c.accreditationLevel,
-      contact: c.contact,
-      email: c.email,
-      status: c.status,
+      ...basePayload,
+      accreditation_date_granted: c.accreditationDateGranted || null,
+      accreditation_valid_until: c.accreditationValidUntil || null,
     },
     { onConflict: 'id' }
   );
-  return error ? { error: error.message } : {};
+
+  if (!withDedicatedCols.error) {
+    return {};
+  }
+
+  const msg = withDedicatedCols.error.message || '';
+  if (
+    msg.includes('accreditation_date_granted') ||
+    msg.includes('accreditation_valid_until') ||
+    withDedicatedCols.error.code === '42703' ||
+    withDedicatedCols.error.code === 'PGRST204'
+  ) {
+    const fallback = await supabase
+      .from('counselors')
+      .upsert(basePayload, { onConflict: 'id' });
+    return fallback.error ? { error: fallback.error.message } : {};
+  }
+
+  return { error: msg };
 }
 
 export async function deleteCounselorRemote(id: string): Promise<{ error?: string }> {
@@ -446,6 +1013,24 @@ export async function deleteCounselorRemote(id: string): Promise<{ error?: strin
 }
 
 export async function upsertCoupleRemote(cp: CoupleRecord): Promise<{ error?: string }> {
+  const primaryCert = cp.orientationCertificate || cp.counselingCertificate || cp.certificate;
+  const certificatePayload =
+    primaryCert || cp.orientationCertificate || cp.counselingCertificate
+      ? {
+          ...(primaryCert || {}),
+          ...(cp.orientationCertificate
+            ? { orientationCertificate: cp.orientationCertificate }
+            : {}),
+          ...(cp.counselingCertificate
+            ? { counselingCertificate: cp.counselingCertificate }
+            : {}),
+        }
+      : null;
+
+  const questionnairePayload = cp.isSandbox
+    ? { ...cp.intake, _isSandbox: true }
+    : { ...cp.intake, _isSandbox: false };
+
   const { error } = await supabase.from('couples').upsert(
     {
       id: cp.id,
@@ -457,8 +1042,8 @@ export async function upsertCoupleRemote(cp: CoupleRecord): Promise<{ error?: st
       scheduled_session_id: cp.scheduledSessionId || null,
       target_wedding_date: cp.targetWeddingDate || null,
       status: cp.status,
-      questionnaire_responses: cp.intake,
-      certificate: cp.certificate || null,
+      questionnaire_responses: questionnairePayload,
+      certificate: certificatePayload,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -685,18 +1270,74 @@ export async function deleteCoupleRemote(id: string): Promise<{ error?: string }
 }
 
 export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: string }> {
+  const normalizedCode =
+    s.isSandbox && !s.sessionCode.trim().toUpperCase().startsWith('SBX-')
+      ? `SBX-${s.sessionCode.trim()}`
+      : s.sessionCode.trim();
+
+  const cleanOrient = Array.from(
+    new Set((s.orientationCounselorIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+  const cleanCounsel = Array.from(
+    new Set((s.counselingCounselorIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+  const primaryLead =
+    s.leadCounselorId?.trim() || cleanOrient[0] || cleanCounsel[0] || '';
+  const plainCo = Array.from(
+    new Set(
+      [...(s.coCounselorIds || []), ...cleanOrient, ...cleanCounsel]
+        .map((id) => id.trim())
+        .filter(
+          (id) =>
+            id &&
+            id !== primaryLead &&
+            !id.startsWith('pmo:') &&
+            !id.startsWith('pmc:') &&
+            !id.startsWith('xfer:') &&
+            !id.startsWith('pend:')
+        )
+    )
+  );
+  const encodedTransfer =
+    s.pendingTransfer && /^\d{4}-\d{2}-\d{2}$/.test(s.pendingTransfer.targetDate)
+      ? [
+          `xfer:${JSON.stringify({
+            targetDate: s.pendingTransfer.targetDate,
+            requestedBy: s.pendingTransfer.requestedBy,
+            requestedById: s.pendingTransfer.requestedById,
+            requestedAt: s.pendingTransfer.requestedAt,
+          })}`,
+        ]
+      : [];
+  const encodedApproval = s.pendingApproval
+    ? [
+        `pend:${JSON.stringify({
+          requestedBy: s.pendingApproval.requestedBy,
+          requestedById: s.pendingApproval.requestedById,
+          requestedAt: s.pendingApproval.requestedAt,
+        })}`,
+      ]
+    : [];
+  const encodedCoCounselors = [
+    ...plainCo,
+    ...cleanOrient.map((id) => `pmo:${id}`),
+    ...cleanCounsel.map((id) => `pmc:${id}`),
+    ...encodedTransfer,
+    ...encodedApproval,
+  ];
+
   const { error } = await supabase.from('sessions').upsert(
     {
       id: s.id,
-      session_code: s.sessionCode,
+      session_code: normalizedCode,
       municipality_id: s.municipalityId,
       date: s.date,
       start_time: s.startTime,
       end_time: s.endTime,
       venue: s.venue,
       track: s.track,
-      lead_counselor_id: s.leadCounselorId,
-      co_counselor_ids: s.coCounselorIds,
+      lead_counselor_id: primaryLead,
+      co_counselor_ids: encodedCoCounselors,
       max_capacity: s.maxCapacity,
       enrolled_couple_ids: s.enrolledCoupleIds,
       status: s.status,
@@ -711,6 +1352,587 @@ export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: str
 export async function deleteSessionRemote(id: string): Promise<{ error?: string }> {
   const { error } = await supabase.from('sessions').delete().eq('id', id);
   return error ? { error: error.message } : {};
+}
+
+export const DEFAULT_RECOMMENDED_SANDBOX_DAYS = 14;
+
+export function normalizeSandboxConfig(raw: any, rowUpdatedAt?: string): SandboxConfig {
+  const sandboxDistricts = Array.isArray(raw?.sandboxDistricts)
+    ? raw.sandboxDistricts.filter((d: unknown): d is string => typeof d === 'string')
+    : [];
+  const liveMunicipalityIds: string[] = Array.isArray(raw?.liveMunicipalityIds)
+    ? Array.from(
+        new Set<string>(
+          raw.liveMunicipalityIds.filter((id: unknown): id is string => typeof id === 'string')
+        )
+      )
+    : [];
+
+  const municipalitySandboxSince: Record<string, string> = {};
+  if (raw?.municipalitySandboxSince && typeof raw.municipalitySandboxSince === 'object') {
+    for (const [k, v] of Object.entries(raw.municipalitySandboxSince)) {
+      if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+        municipalitySandboxSince[k] = v;
+      }
+    }
+  }
+
+  const liveRequests: Record<string, LiveGoRequest> = {};
+  if (raw?.liveRequests && typeof raw.liveRequests === 'object') {
+    for (const [muniId, req] of Object.entries(raw.liveRequests as Record<string, any>)) {
+      if (
+        req &&
+        typeof req === 'object' &&
+        typeof req.requestedBy === 'string' &&
+        typeof req.requestedAt === 'string'
+      ) {
+        liveRequests[muniId] = {
+          municipalityId: typeof req.municipalityId === 'string' ? req.municipalityId : muniId,
+          requestedBy: req.requestedBy,
+          requestedById: typeof req.requestedById === 'string' ? req.requestedById : '',
+          requestedAt: req.requestedAt,
+          note: typeof req.note === 'string' ? req.note : undefined,
+        };
+      }
+    }
+  }
+
+  const liveDecisions: Record<string, LiveGoDecision> = {};
+  if (raw?.liveDecisions && typeof raw.liveDecisions === 'object') {
+    for (const [muniId, dec] of Object.entries(raw.liveDecisions as Record<string, any>)) {
+      if (
+        dec &&
+        typeof dec === 'object' &&
+        dec.status === 'declined' &&
+        typeof dec.decidedBy === 'string' &&
+        typeof dec.decidedAt === 'string'
+      ) {
+        liveDecisions[muniId] = {
+          status: 'declined',
+          decidedBy: dec.decidedBy,
+          decidedAt: dec.decidedAt,
+          note: typeof dec.note === 'string' ? dec.note : undefined,
+        };
+      }
+    }
+  }
+
+  const recommendedSandboxDays =
+    typeof raw?.recommendedSandboxDays === 'number' &&
+    Number.isFinite(raw.recommendedSandboxDays) &&
+    raw.recommendedSandboxDays >= 0
+      ? Math.min(90, Math.floor(raw.recommendedSandboxDays))
+      : DEFAULT_RECOMMENDED_SANDBOX_DAYS;
+
+  return {
+    sandboxDistricts,
+    liveMunicipalityIds,
+    municipalitySandboxSince,
+    liveRequests,
+    liveDecisions,
+    recommendedSandboxDays,
+    updatedAt: rowUpdatedAt || (typeof raw?.updatedAt === 'string' ? raw.updatedAt : ''),
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+/**
+ * Sandbox-by-default policy:
+ * Every municipality (existing & newly added) operates in SANDBOX / TRAINING MODE
+ * until explicitly approved for LIVE production by Super Admin (`liveMunicipalityIds`).
+ */
+export function isMunicipalityInSandboxConfig(
+  cfg: SandboxConfig | null | undefined,
+  municipality: { id: string; district?: string } | null | undefined
+): boolean {
+  if (!municipality) return true;
+  if (municipality.district && (cfg?.sandboxDistricts || []).includes(municipality.district)) {
+    return true;
+  }
+  const liveIds = cfg?.liveMunicipalityIds || [];
+  return !liveIds.includes(municipality.id);
+}
+
+export async function fetchSandboxConfigPublic(): Promise<SandboxConfig> {
+  if (!isSupabaseConfigured()) {
+    return normalizeSandboxConfig(null);
+  }
+  try {
+    const { data, error } = await supabase
+      .from('questionnaire_configs')
+      .select('categories, updated_at')
+      .eq('id', 'app_sandbox_config')
+      .maybeSingle();
+    if (error || !data?.categories) {
+      return normalizeSandboxConfig(null);
+    }
+    return normalizeSandboxConfig(data.categories, data.updated_at);
+  } catch {
+    return normalizeSandboxConfig(null);
+  }
+}
+
+export async function upsertSandboxConfigRemote(
+  config: SandboxConfig
+): Promise<{ error?: string }> {
+  const updatedAt = config.updatedAt || new Date().toISOString();
+  const payload = {
+    isSandboxConfig: true,
+    sandboxDistricts: Array.from(new Set(config.sandboxDistricts || [])),
+    liveMunicipalityIds: Array.from(new Set(config.liveMunicipalityIds || [])),
+    municipalitySandboxSince: config.municipalitySandboxSince || {},
+    liveRequests: config.liveRequests || {},
+    liveDecisions: config.liveDecisions || {},
+    recommendedSandboxDays:
+      typeof config.recommendedSandboxDays === 'number'
+        ? config.recommendedSandboxDays
+        : DEFAULT_RECOMMENDED_SANDBOX_DAYS,
+    updatedAt,
+    updatedBy: config.updatedBy || 'Super Admin',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_sandbox_config',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+export function normalizeDelegationConfig(
+  raw: any,
+  fallbackUpdatedAt?: string
+): StaffDelegationConfig {
+  const validKinds = new Set([
+    'encoder_temp_muni',
+    'supervisor_temp_scope',
+    'temp_district_supervisor',
+  ]);
+  const temporaryAssignments: TemporaryStaffAssignment[] = Array.isArray(
+    raw?.temporaryAssignments
+  )
+    ? raw.temporaryAssignments
+        .filter(
+          (item: any) =>
+            item &&
+            typeof item.id === 'string' &&
+            typeof item.userId === 'string' &&
+            typeof item.targetScope === 'string' &&
+            validKinds.has(item.kind)
+        )
+        .map((item: any) => ({
+          id: String(item.id),
+          userId: String(item.userId),
+          targetScope: String(item.targetScope),
+          kind: item.kind,
+          assignedBy: String(item.assignedBy || 'Staff'),
+          assignedById: String(item.assignedById || ''),
+          assignedAt: String(item.assignedAt || new Date().toISOString()),
+          note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
+        }))
+    : [];
+
+  const counselorLendings: CounselorLendingRecord[] = Array.isArray(raw?.counselorLendings)
+    ? raw.counselorLendings
+        .filter(
+          (item: any) =>
+            item &&
+            typeof item.id === 'string' &&
+            typeof item.counselorId === 'string' &&
+            typeof item.fromMunicipalityId === 'string' &&
+            typeof item.toMunicipalityId === 'string'
+        )
+        .map((item: any) => ({
+          id: String(item.id),
+          counselorId: String(item.counselorId),
+          fromMunicipalityId: String(item.fromMunicipalityId),
+          toMunicipalityId: String(item.toMunicipalityId),
+          district: String(item.district || ''),
+          assignedBy: String(item.assignedBy || 'District Supervisor'),
+          assignedById: String(item.assignedById || ''),
+          assignedAt: String(item.assignedAt || new Date().toISOString()),
+          note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
+        }))
+    : [];
+
+  return {
+    temporaryAssignments,
+    counselorLendings,
+    updatedAt:
+      (typeof raw?.updatedAt === 'string' && raw.updatedAt) ||
+      fallbackUpdatedAt ||
+      new Date().toISOString(),
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+export async function upsertDelegationConfigRemote(
+  config: StaffDelegationConfig
+): Promise<{ error?: string }> {
+  const updatedAt = config.updatedAt || new Date().toISOString();
+  const payload = {
+    isStaffDelegationConfig: true,
+    temporaryAssignments: config.temporaryAssignments || [],
+    counselorLendings: config.counselorLendings || [],
+    updatedAt,
+    updatedBy: config.updatedBy || 'Staff',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_delegation_config',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+const VALID_NOTICE_SEVERITIES = new Set<BannerNoticeSeverity>(['warning', 'reminder']);
+const VALID_NOTICE_ROLES = new Set<BannerNoticeTargetRole>([
+  'district_supervisor',
+  'municipal_encoder',
+  'municipal_assistant',
+]);
+const VALID_NOTICE_SCOPE_MODES = new Set<BannerNoticeScopeMode>([
+  'all_authorized',
+  'districts',
+  'municipalities',
+  'mixed',
+]);
+
+export function normalizeBannerNoticesConfig(
+  raw: any,
+  fallbackUpdatedAt?: string
+): BannerNoticesConfig {
+  const notices: StaffBannerNotice[] = Array.isArray(raw?.notices)
+    ? raw.notices
+        .filter(
+          (n: any) =>
+            n &&
+            typeof n === 'object' &&
+            typeof n.id === 'string' &&
+            typeof n.title === 'string' &&
+            n.title.trim() &&
+            typeof n.message === 'string' &&
+            n.message.trim() &&
+            typeof n.expiresAt === 'string' &&
+            !Number.isNaN(Date.parse(n.expiresAt))
+        )
+        .map((n: any): StaffBannerNotice => {
+          const severity: BannerNoticeSeverity = VALID_NOTICE_SEVERITIES.has(n.severity)
+            ? n.severity
+            : 'reminder';
+          const targetRoles: BannerNoticeTargetRole[] = Array.isArray(n.targetRoles)
+            ? Array.from(
+                new Set(
+                  n.targetRoles.filter((r: any): r is BannerNoticeTargetRole =>
+                    VALID_NOTICE_ROLES.has(r)
+                  )
+                )
+              )
+            : ['municipal_encoder'];
+          const scopeMode: BannerNoticeScopeMode = VALID_NOTICE_SCOPE_MODES.has(n.scopeMode)
+            ? n.scopeMode
+            : 'all_authorized';
+          const targetDistricts: string[] = Array.isArray(n.targetDistricts)
+            ? Array.from(
+                new Set<string>(
+                  n.targetDistricts
+                    .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+                    .map((d: string) => d.trim())
+                )
+              )
+            : [];
+          const targetMunicipalityIds: string[] = Array.isArray(n.targetMunicipalityIds)
+            ? Array.from(
+                new Set<string>(
+                  n.targetMunicipalityIds
+                    .filter((m: unknown): m is string => typeof m === 'string' && m.trim().length > 0)
+                    .map((m: string) => m.trim())
+                )
+              )
+            : [];
+          const authorDistrictScope: string[] | undefined = Array.isArray(n.authorDistrictScope)
+            ? Array.from(
+                new Set<string>(
+                  n.authorDistrictScope
+                    .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+                    .map((d: string) => d.trim())
+                )
+              )
+            : undefined;
+          const createdByRole =
+            n.createdByRole === 'super_admin' ||
+            n.createdByRole === 'province_manager' ||
+            n.createdByRole === 'district_supervisor'
+              ? n.createdByRole
+              : 'province_manager';
+
+          return {
+            id: n.id,
+            severity,
+            title: n.title.trim(),
+            message: n.message.trim(),
+            targetRoles: targetRoles.length > 0 ? targetRoles : ['municipal_encoder'],
+            scopeMode,
+            targetDistricts,
+            targetMunicipalityIds,
+            authorDistrictScope:
+              authorDistrictScope && authorDistrictScope.length > 0
+                ? authorDistrictScope
+                : undefined,
+            expiresAt: n.expiresAt,
+            manuallyExpiredAt:
+              typeof n.manuallyExpiredAt === 'string' && n.manuallyExpiredAt
+                ? n.manuallyExpiredAt
+                : undefined,
+            createdByUserId: typeof n.createdByUserId === 'string' ? n.createdByUserId : '',
+            createdByName:
+              typeof n.createdByName === 'string' && n.createdByName.trim()
+                ? n.createdByName.trim()
+                : 'Staff',
+            createdByRole,
+            createdAt:
+              typeof n.createdAt === 'string' && n.createdAt
+                ? n.createdAt
+                : new Date().toISOString(),
+            updatedAt:
+              typeof n.updatedAt === 'string' && n.updatedAt
+                ? n.updatedAt
+                : new Date().toISOString(),
+          };
+        })
+    : [];
+
+  return {
+    notices,
+    updatedAt:
+      (typeof raw?.updatedAt === 'string' && raw.updatedAt) ||
+      fallbackUpdatedAt ||
+      new Date().toISOString(),
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+export async function upsertBannerNoticesConfigRemote(
+  config: BannerNoticesConfig
+): Promise<{ error?: string }> {
+  const updatedAt = config.updatedAt || new Date().toISOString();
+  const payload = {
+    isBannerNoticesConfig: true,
+    notices: config.notices || [],
+    updatedAt,
+    updatedBy: config.updatedBy || 'Staff',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_banner_notices',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+const VALID_CALENDAR_NOTE_KINDS = new Set<CalendarNoteKind>([
+  'lgu_no_work',
+  'official_activity',
+]);
+const VALID_CALENDAR_NOTE_SCOPES = new Set<CalendarNoteScopeType>([
+  'all',
+  'districts',
+  'municipalities',
+]);
+const VALID_USER_ROLES = new Set<UserRole>([
+  'super_admin',
+  'province_manager',
+  'district_supervisor',
+  'municipal_encoder',
+  'municipal_assistant',
+]);
+
+export function normalizeCalendarNotesConfig(
+  raw: any,
+  fallbackUpdatedAt?: string
+): CalendarNotesConfig {
+  const notes: CalendarNoteRecord[] = Array.isArray(raw?.notes)
+    ? raw.notes
+        .filter(
+          (n: any) =>
+            n &&
+            typeof n === 'object' &&
+            typeof n.id === 'string' &&
+            typeof n.title === 'string' &&
+            n.title.trim() &&
+            typeof n.startDate === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test(n.startDate)
+        )
+        .map((n: any): CalendarNoteRecord => {
+          const kind: CalendarNoteKind = VALID_CALENDAR_NOTE_KINDS.has(n.kind)
+            ? n.kind
+            : 'lgu_no_work';
+          const scopeType: CalendarNoteScopeType = VALID_CALENDAR_NOTE_SCOPES.has(n.scopeType)
+            ? n.scopeType
+            : 'municipalities';
+          const endDate =
+            typeof n.endDate === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test(n.endDate) &&
+            n.endDate >= n.startDate
+              ? n.endDate
+              : n.startDate;
+          const targetDistricts: string[] = Array.isArray(n.targetDistricts)
+            ? Array.from(
+                new Set<string>(
+                  n.targetDistricts
+                    .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+                    .map((d: string) => d.trim())
+                )
+              )
+            : [];
+          const targetMunicipalityIds: string[] = Array.isArray(n.targetMunicipalityIds)
+            ? Array.from(
+                new Set<string>(
+                  n.targetMunicipalityIds
+                    .filter((m: unknown): m is string => typeof m === 'string' && m.trim().length > 0)
+                    .map((m: string) => m.trim())
+                )
+              )
+            : [];
+          const authorDistrictScope: string[] | undefined = Array.isArray(n.authorDistrictScope)
+            ? Array.from(
+                new Set<string>(
+                  n.authorDistrictScope
+                    .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+                    .map((d: string) => d.trim())
+                )
+              )
+            : undefined;
+          const createdByRole: UserRole = VALID_USER_ROLES.has(n.createdByRole)
+            ? n.createdByRole
+            : 'municipal_encoder';
+
+          return {
+            id: n.id,
+            kind,
+            title: n.title.trim(),
+            description:
+              typeof n.description === 'string' && n.description.trim()
+                ? n.description.trim()
+                : undefined,
+            startDate: n.startDate,
+            endDate,
+            isWholeMonth: Boolean(n.isWholeMonth),
+            startTime:
+              typeof n.startTime === 'string' && n.startTime.trim()
+                ? n.startTime.trim()
+                : undefined,
+            endTime:
+              typeof n.endTime === 'string' && n.endTime.trim()
+                ? n.endTime.trim()
+                : undefined,
+            venue:
+              typeof n.venue === 'string' && n.venue.trim() ? n.venue.trim() : undefined,
+            scopeType,
+            targetDistricts,
+            targetMunicipalityIds,
+            authorDistrictScope:
+              authorDistrictScope && authorDistrictScope.length > 0
+                ? authorDistrictScope
+                : undefined,
+            createdByUserId: typeof n.createdByUserId === 'string' ? n.createdByUserId : '',
+            createdByName:
+              typeof n.createdByName === 'string' && n.createdByName.trim()
+                ? n.createdByName.trim()
+                : 'Staff',
+            createdByRole,
+            createdAt:
+              typeof n.createdAt === 'string' && n.createdAt
+                ? n.createdAt
+                : new Date().toISOString(),
+            updatedAt:
+              typeof n.updatedAt === 'string' && n.updatedAt
+                ? n.updatedAt
+                : new Date().toISOString(),
+          };
+        })
+    : [];
+
+  return {
+    notes,
+    updatedAt:
+      (typeof raw?.updatedAt === 'string' && raw.updatedAt) ||
+      fallbackUpdatedAt ||
+      new Date().toISOString(),
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+export async function upsertCalendarNotesConfigRemote(
+  config: CalendarNotesConfig
+): Promise<{ error?: string }> {
+  const updatedAt = config.updatedAt || new Date().toISOString();
+  const payload = {
+    isCalendarNotesConfig: true,
+    notes: config.notes || [],
+    updatedAt,
+    updatedBy: config.updatedBy || 'Staff',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_calendar_notes',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+/**
+ * Permanently hard-deletes specified sandbox couples and sessions from Supabase.
+ * Never touches municipalities, staff users, counselors, forms, branding, or almanac.
+ */
+export async function purgeSandboxRecordsRemote(params: {
+  coupleIds: string[];
+  sessionIds: string[];
+}): Promise<{ deletedCouples: number; deletedSessions: number; error?: string }> {
+  const BATCH_SIZE = 50;
+  let deletedCouples = 0;
+  let deletedSessions = 0;
+
+  try {
+    for (let i = 0; i < params.coupleIds.length; i += BATCH_SIZE) {
+      const batch = params.coupleIds.slice(i, i + BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const { error } = await supabase.from('couples').delete().in('id', batch);
+      if (error) {
+        return { deletedCouples, deletedSessions, error: error.message };
+      }
+      deletedCouples += batch.length;
+    }
+
+    for (let i = 0; i < params.sessionIds.length; i += BATCH_SIZE) {
+      const batch = params.sessionIds.slice(i, i + BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const { error } = await supabase.from('sessions').delete().in('id', batch);
+      if (error) {
+        return { deletedCouples, deletedSessions, error: error.message };
+      }
+      deletedSessions += batch.length;
+    }
+
+    return { deletedCouples, deletedSessions };
+  } catch (err: any) {
+    return {
+      deletedCouples,
+      deletedSessions,
+      error: err?.message || 'Failed to purge sandbox records.',
+    };
+  }
 }
 
 export async function upsertFormTemplateRemote(form: FormTemplate): Promise<{ error?: string }> {
@@ -741,3 +1963,114 @@ export async function upsertAppBrandingRemote(params: {
   );
   return error ? { error: error.message } : {};
 }
+
+export async function upsertAlmanacRepositoryRemote(
+  repo: AlmanacRepositoryPayload
+): Promise<{ updatedAt?: string; error?: string }> {
+  const updatedAt = new Date().toISOString();
+  const payload = {
+    isAlmanacRepository: true,
+    version: repo.version || 1,
+    updatedAt,
+    dailyFacts: repo.dailyFacts,
+    municipalFacts: repo.municipalFacts,
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_almanac_facts',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  if (error) return { error: error.message };
+  hydrateAlmanacRepository({ ...repo, updatedAt });
+  return { updatedAt };
+}
+
+export async function fetchLatestStaffCredentialVaultRemote(): Promise<StaffCredentialVaultPayload | null> {
+  if (!isSupabaseConfigured()) return null;
+  const { data, error } = await supabase
+    .from('questionnaire_configs')
+    .select('categories')
+    .eq('id', 'app_staff_credential_vault')
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return isValidStaffCredentialVault(data.categories) ? data.categories : null;
+}
+
+export async function upsertStaffCredentialVaultRemote(
+  vault: StaffCredentialVaultPayload
+): Promise<{ error?: string }> {
+  const updatedAt = new Date().toISOString();
+  const payload: StaffCredentialVaultPayload = {
+    ...vault,
+    isStaffCredentialVault: true,
+    version: 1,
+    updatedAt,
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_staff_credential_vault',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+export async function fetchLatestEncoderAssistantVaultsRemote(): Promise<
+  Record<string, EncoderAssistantVault>
+> {
+  if (!isSupabaseConfigured()) return {};
+  const [encRes, masterVault] = await Promise.all([
+    supabase
+      .from('questionnaire_configs')
+      .select('categories')
+      .eq('id', 'app_encoder_assistant_vaults')
+      .maybeSingle(),
+    fetchLatestStaffCredentialVaultRemote(),
+  ]);
+
+  const merged: Record<string, EncoderAssistantVault> = {};
+  if (masterVault?.encoderVaults) {
+    for (const [encId, sub] of Object.entries(masterVault.encoderVaults)) {
+      if (isValidEncoderAssistantVault(sub)) {
+        merged[encId] = sub;
+      }
+    }
+  }
+  const rawVaults = encRes.data?.categories?.vaults;
+  if (!encRes.error && rawVaults && typeof rawVaults === 'object') {
+    for (const [encId, sub] of Object.entries(rawVaults)) {
+      if (isValidEncoderAssistantVault(sub)) {
+        merged[encId] = sub;
+      }
+    }
+  }
+  return merged;
+}
+
+export async function upsertEncoderAssistantVaultsRemote(
+  vaults: Record<string, EncoderAssistantVault>
+): Promise<{ error?: string }> {
+  const updatedAt = new Date().toISOString();
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_encoder_assistant_vaults',
+      categories: {
+        isEncoderAssistantVaults: true,
+        version: 1,
+        vaults,
+        updatedAt,
+      },
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+

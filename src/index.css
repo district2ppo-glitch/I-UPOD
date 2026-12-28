@@ -2,11 +2,28 @@
 
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
     color: #0f172a;
     background-color: #f8fafc;
+    line-height: 1.55;
+    letter-spacing: -0.004em;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
+
+  h1:not(.certificate-print-area *),
+  h2:not(.certificate-print-area *),
+  h3:not(.certificate-print-area *),
+  h4:not(.certificate-print-area *) {
+    font-family: 'Outfit', 'DM Sans', system-ui, sans-serif;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+}
+
+.font-friendly-display {
+  font-family: 'Outfit', 'DM Sans', system-ui, sans-serif;
+  letter-spacing: -0.015em;
 }
 
 .font-serif-display {
@@ -49,6 +66,10 @@
 
 /* Primary & Secondary Surfaces (Cards, Tables, Inputs, Modals, Panels) */
 .iupod-themed-shell .bg-white:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-white\/70:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-white\/80:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-white\/85:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-white\/90:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-white\/95:not(.certificate-print-area):not(.certificate-print-area *) {
   background-color: var(--theme-surface, #f0f9ff);
 }
@@ -57,25 +78,40 @@
 .iupod-themed-shell .bg-slate-50\/40:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-slate-50\/50:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-slate-50\/60:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/70:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/80:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-slate-50\/90:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *) {
   background-color: var(--theme-surface-alt, #e0f2fe);
 }
 
 .iupod-themed-shell .hover\:bg-slate-50:not(.certificate-print-area):not(.certificate-print-area *):hover,
 .iupod-themed-shell .hover\:bg-slate-50\/60:not(.certificate-print-area):not(.certificate-print-area *):hover,
-.iupod-themed-shell .hover\:bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *):hover {
+.iupod-themed-shell .hover\:bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *):hover,
+.iupod-themed-shell .hover\:bg-slate-200:not(.certificate-print-area):not(.certificate-print-area *):hover {
   background-color: var(--theme-surface-hover, #bae6fd);
 }
 
 /* Palette Borders & Dividers */
 .iupod-themed-shell .border-slate-100:not(.certificate-print-area):not(.certificate-print-area *),
-.iupod-themed-shell .border-slate-200:not(.certificate-print-area):not(.certificate-print-area *) {
+.iupod-themed-shell .border-slate-200:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-slate-200\/80:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-slate-200\/90:not(.certificate-print-area):not(.certificate-print-area *) {
   border-color: var(--theme-border, #bae6fd);
 }
 
 .iupod-themed-shell .border-slate-300:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .border-slate-300\/80:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .border-slate-400:not(.certificate-print-area):not(.certificate-print-area *) {
   border-color: var(--theme-border-strong, #7dd3fc);
+}
+
+.iupod-themed-shell .hover\:border-slate-900:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  border-color: var(--theme-accent, #0369a1);
+}
+
+.iupod-themed-shell .hover\:border-slate-400:not(.certificate-print-area):not(.certificate-print-area *):hover {
+  border-color: var(--theme-accent-text, #0369a1);
 }
 
 .iupod-themed-shell .divide-slate-100:not(.certificate-print-area):not(.certificate-print-area *) > :not(:last-child),
@@ -86,7 +122,8 @@
 /* Palette Typography Ink */
 .iupod-themed-shell .text-slate-900:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .text-slate-800:not(.certificate-print-area):not(.certificate-print-area *),
-.iupod-themed-shell .hover\:text-slate-900:not(.certificate-print-area):not(.certificate-print-area *):hover {
+.iupod-themed-shell .hover\:text-slate-900:not(.certificate-print-area):not(.certificate-print-area *):hover,
+.iupod-themed-shell .hover\:text-slate-800:not(.certificate-print-area):not(.certificate-print-area *):hover {
   color: var(--theme-text-primary, #082f49);
 }
 
@@ -119,13 +156,15 @@
 .iupod-themed-shell .text-sky-700:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .text-sky-800:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .text-sky-900:not(.certificate-print-area):not(.certificate-print-area *),
-.iupod-themed-shell .text-sky-950:not(.certificate-print-area):not(.certificate-print-area *) {
+.iupod-themed-shell .text-sky-950:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .hover\:text-sky-900:not(.certificate-print-area):not(.certificate-print-area *):hover {
   color: var(--theme-accent-text, #0369a1);
 }
 
 .iupod-themed-shell .bg-sky-50:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-sky-50\/50:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-sky-50\/60:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell .bg-sky-50\/70:not(.certificate-print-area):not(.certificate-print-area *),
 .iupod-themed-shell .bg-sky-100:not(.certificate-print-area):not(.certificate-print-area *) {
   background-color: var(--theme-accent-soft, #cffafe);
 }
@@ -140,18 +179,24 @@
 }
 
 /* Form Controls */
-.iupod-themed-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not(.certificate-print-area *),
-.iupod-themed-shell select:not(.certificate-print-area *),
-.iupod-themed-shell textarea:not(.certificate-print-area *) {
+.iupod-themed-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not(.bg-transparent):not(.certificate-print-area *),
+.iupod-themed-shell select:not(.bg-sky-900):not(.certificate-print-area *),
+.iupod-themed-shell textarea:not(.bg-transparent):not(.certificate-print-area *) {
   background-color: var(--theme-surface, #f0f9ff);
   color: var(--theme-text-primary, #082f49);
   border-color: var(--theme-border-strong, #7dd3fc);
 }
 
+.iupod-themed-shell input.bg-transparent:not(.certificate-print-area *),
+.iupod-themed-shell textarea.bg-transparent:not(.certificate-print-area *) {
+  background-color: transparent;
+  color: var(--theme-text-primary, #082f49);
+}
+
 .iupod-themed-shell input::placeholder,
 .iupod-themed-shell textarea::placeholder {
   color: var(--theme-text-muted, #0369a1);
-  opacity: 0.65;
+  opacity: 0.72;
 }
 
 .iupod-themed-shell input:focus,
@@ -162,70 +207,423 @@
   --tw-ring-color: var(--theme-accent, #0369a1);
 }
 
-/* Dark Mode (Midnight Obsidian) Semantic Card/Badge Contrast */
+/* Dark Mode (Midnight Obsidian / Emerald Night / Nebula Violet) Semantic Card, Icon, Chart & Badge Contrast */
+.iupod-themed-shell[data-theme-dark="true"] {
+  color-scheme: dark;
+  --chart-c1: #2dd4bf;
+  --chart-c2: #38bdf8;
+  --chart-c3: #fb923c;
+  --chart-c4: #fb7185;
+  --chart-c5: #c084fc;
+  --chart-c6: #fbbf24;
+  --chart-c7: #34d399;
+  --chart-c8: #22d3ee;
+  --chart-c9: #f472b6;
+  --chart-c10: #818cf8;
+  --chart-track: rgba(148, 163, 184, 0.22);
+  --chart-point-fill: var(--theme-surface, #111c33);
+  --chart-groom: #38bdf8;
+  --chart-bride: #f472b6;
+}
+
+/* Dark Mode Form Inputs: Distinct recessed dark fields with crisp bright text & visible native controls */
+.iupod-themed-shell[data-theme-dark="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not(.bg-transparent):not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] select:not(.bg-sky-900):not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] textarea:not(.bg-transparent):not(.certificate-print-area *) {
+  background-color: var(--theme-page-bg, #090e1a);
+  color: var(--theme-text-primary, #f8fafc);
+  border-color: var(--theme-border-strong, #43608f);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] input:not([type="checkbox"]):not([type="radio"]):disabled:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] select:disabled:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] textarea:disabled:not(.certificate-print-area *) {
+  background-color: rgba(15, 23, 42, 0.55);
+  color: var(--theme-text-muted, #9eb0c7);
+  opacity: 0.7;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] input::placeholder,
+.iupod-themed-shell[data-theme-dark="true"] textarea::placeholder {
+  color: var(--theme-text-muted, #9eb0c7);
+  opacity: 0.82;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] select option {
+  background-color: var(--theme-surface, #111c33);
+  color: var(--theme-text-primary, #f8fafc);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] > .min-h-screen.bg-slate-50 {
+  background-color: var(--theme-page-bg, #090e1a);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-slate-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-slate-200\/70:not(.certificate-print-area *) {
+  background-color: var(--theme-border, #243554);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-slate-900\/5:not(.certificate-print-area *) {
+  background-color: rgba(56, 189, 248, 0.16);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .ring-slate-900\/15:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .ring-sky-200:not(.certificate-print-area *) {
+  --tw-ring-color: var(--theme-accent-border, #38bdf8);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .ring-rose-100:not(.certificate-print-area *) {
+  --tw-ring-color: rgba(251, 113, 133, 0.38);
+}
+
+/* Dark Mode Sky / Accent Tint Surfaces & Crisp Light Sky Text */
+.iupod-themed-shell[data-theme-dark="true"] .bg-sky-50\/25:not(.certificate-print-area *) {
+  background-color: rgba(14, 165, 233, 0.11);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-sky-50\/40:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-sky-50\/70:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-sky-50\/80:not(.certificate-print-area *) {
+  background-color: rgba(14, 165, 233, 0.16);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-sky-50:not(.certificate-print-area *):hover,
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-sky-50\/70:not(.certificate-print-area *):hover,
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-sky-100:not(.certificate-print-area *):hover {
+  background-color: rgba(56, 189, 248, 0.24);
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .text-sky-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-sky-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-sky-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-sky-950:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .hover\:text-sky-900:not(.certificate-print-area *):hover {
+  color: #bae6fd;
+}
+
 .iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/60:not(.certificate-print-area *) {
-  background-color: rgba(16, 185, 129, 0.14);
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/40:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/60:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-50\/70:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-emerald-100:not(.certificate-print-area *) {
+  background-color: rgba(16, 185, 129, 0.16);
 }
-.iupod-themed-shell[data-theme-dark="true"] .border-emerald-200:not(.certificate-print-area *) {
-  border-color: rgba(52, 211, 153, 0.35);
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-emerald-100:not(.certificate-print-area *):hover {
+  background-color: rgba(16, 185, 129, 0.26);
 }
+.iupod-themed-shell[data-theme-dark="true"] .border-emerald-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-emerald-300:not(.certificate-print-area *) {
+  border-color: rgba(52, 211, 153, 0.42);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-950:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .text-emerald-900:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .text-emerald-800:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .text-emerald-700:not(.certificate-print-area *) {
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-emerald-600:not(.certificate-print-area *) {
   color: #6ee7b7;
 }
 
 .iupod-themed-shell[data-theme-dark="true"] .bg-rose-50:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/40:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/60:not(.certificate-print-area *) {
-  background-color: rgba(244, 63, 94, 0.15);
+.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/60:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-rose-50\/70:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-rose-50:not(.certificate-print-area *):hover,
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-rose-100:not(.certificate-print-area *):hover {
+  background-color: rgba(244, 63, 94, 0.18);
 }
-.iupod-themed-shell[data-theme-dark="true"] .border-rose-200:not(.certificate-print-area *) {
-  border-color: rgba(251, 113, 133, 0.35);
+.iupod-themed-shell[data-theme-dark="true"] .border-rose-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-rose-300:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-rose-400:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .hover\:border-rose-200:not(.certificate-print-area *):hover,
+.iupod-themed-shell[data-theme-dark="true"] .hover\:border-rose-300:not(.certificate-print-area *):hover {
+  border-color: rgba(251, 113, 133, 0.48);
 }
 .iupod-themed-shell[data-theme-dark="true"] .text-rose-900:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .text-rose-800:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .text-rose-700:not(.certificate-print-area *) {
+.iupod-themed-shell[data-theme-dark="true"] .text-rose-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-rose-600:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .hover\:text-rose-600:not(.certificate-print-area *):hover,
+.iupod-themed-shell[data-theme-dark="true"] .hover\:text-rose-700:not(.certificate-print-area *):hover {
   color: #fda4af;
 }
 
-.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/60:not(.certificate-print-area *) {
-  background-color: rgba(245, 158, 11, 0.15);
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/20:not(.certificate-print-area *) {
+  background-color: rgba(245, 158, 11, 0.10);
 }
-.iupod-themed-shell[data-theme-dark="true"] .border-amber-200:not(.certificate-print-area *) {
-  border-color: rgba(251, 191, 36, 0.35);
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/40:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/60:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-amber-50\/70:not(.certificate-print-area *) {
+  background-color: rgba(245, 158, 11, 0.16);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-amber-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-amber-300:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-amber-400:not(.certificate-print-area *) {
+  border-color: rgba(251, 191, 36, 0.44);
 }
 .iupod-themed-shell[data-theme-dark="true"] .text-amber-950:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .text-amber-900:not(.certificate-print-area *),
 .iupod-themed-shell[data-theme-dark="true"] .text-amber-800:not(.certificate-print-area *),
-.iupod-themed-shell[data-theme-dark="true"] .text-amber-700:not(.certificate-print-area *) {
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-600:not(.certificate-print-area *) {
   color: #fde68a;
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-amber-500:not(.certificate-print-area *) {
+  color: #fbbf24;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-teal-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-teal-50\/40:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-teal-50\/60:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-teal-50\/70:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-teal-100:not(.certificate-print-area *) {
+  background-color: rgba(20, 184, 166, 0.16);
+}
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-teal-100:not(.certificate-print-area *):hover {
+  background-color: rgba(20, 184, 166, 0.26);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-teal-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-teal-300:not(.certificate-print-area *) {
+  border-color: rgba(45, 212, 191, 0.44);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-teal-950:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-teal-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-teal-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-teal-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-teal-600:not(.certificate-print-area *) {
+  color: #99f6e4;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .bg-indigo-50:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-indigo-50\/60:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-indigo-50\/70:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .bg-indigo-100:not(.certificate-print-area *) {
+  background-color: rgba(99, 102, 241, 0.18);
+}
+.iupod-themed-shell[data-theme-dark="true"] .hover\:bg-indigo-100:not(.certificate-print-area *):hover {
+  background-color: rgba(99, 102, 241, 0.28);
+}
+.iupod-themed-shell[data-theme-dark="true"] .border-indigo-200:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .border-indigo-300:not(.certificate-print-area *) {
+  border-color: rgba(129, 140, 248, 0.46);
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-indigo-950:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-indigo-900:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-indigo-800:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-indigo-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-indigo-600:not(.certificate-print-area *) {
+  color: #c7d2fe;
+}
+
+.iupod-themed-shell[data-theme-dark="true"] .text-blue-700:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-blue-600:not(.certificate-print-area *) {
+  color: #60a5fa;
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-cyan-600:not(.certificate-print-area *) {
+  color: #22d3ee;
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-violet-600:not(.certificate-print-area *) {
+  color: #c084fc;
+}
+.iupod-themed-shell[data-theme-dark="true"] .text-orange-600:not(.certificate-print-area *),
+.iupod-themed-shell[data-theme-dark="true"] .text-orange-500:not(.certificate-print-area *) {
+  color: #fb923c;
+}
+
+.iupod-themed-shell .poster-print-area {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+.iupod-themed-shell .poster-print-area .text-slate-900 {
+  color: #0f172a !important;
+}
+.iupod-themed-shell .poster-print-area .text-slate-600,
+.iupod-themed-shell .poster-print-area .text-slate-500 {
+  color: #475569 !important;
 }
 
 @media print {
   body {
     background: #ffffff !important;
+    color: #0f172a !important;
     padding: 0 !important;
     margin: 0 !important;
   }
   .no-print {
     display: none !important;
   }
+  .iupod-themed-shell {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    --theme-page-bg: #ffffff;
+    --theme-surface: #ffffff;
+    --theme-surface-alt: #f8fafc;
+    --theme-surface-hover: #f1f5f9;
+    --theme-border: #e2e8f0;
+    --theme-border-strong: #cbd5e1;
+    --theme-text-primary: #0f172a;
+    --theme-text-secondary: #334155;
+    --theme-text-muted: #64748b;
+    --theme-accent: #0f172a;
+    --theme-accent-text: #0f766e;
+    --theme-accent-soft: #f0fdfa;
+    --theme-accent-border: #99f6e4;
+    --chart-c1: #0d9488;
+    --chart-c2: #2563eb;
+    --chart-c3: #f97316;
+    --chart-c4: #e11d48;
+    --chart-c5: #7c3aed;
+    --chart-c6: #f59e0b;
+    --chart-c7: #10b981;
+    --chart-c8: #0891b2;
+    --chart-c9: #db2777;
+    --chart-c10: #4f46e5;
+    --chart-track: #e2e8f0;
+    --chart-point-fill: #ffffff;
+    --chart-groom: #2563eb;
+    --chart-bride: #ec4899;
+  }
+  .dashboard-print-area,
+  .dashboard-print-area * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .bg-emerald-50\/60 {
+    background-color: #ecfdf5 !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-emerald-900,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-emerald-800,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-emerald-700 {
+    color: #065f46 !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .bg-rose-50\/60 {
+    background-color: #fff1f2 !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-rose-900,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-rose-800,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-rose-700 {
+    color: #9f1239 !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .bg-amber-50\/60 {
+    background-color: #fffbeb !important;
+  }
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-amber-950,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-amber-900,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-amber-800,
+  .iupod-themed-shell[data-theme-dark="true"] .dashboard-print-area .text-amber-700 {
+    color: #92400e !important;
+  }
+  .chart-print-card {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .cert-editor-chrome {
+    display: none !important;
+  }
+  .certificate-print-stage {
+    position: fixed !important;
+    inset: 0 !important;
+    width: var(--cert-print-w, 100vw) !important;
+    height: var(--cert-print-h, 100vh) !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: hidden !important;
+    z-index: 999999 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
   .certificate-print-area {
+    width: var(--cert-print-w, 100vw) !important;
+    height: var(--cert-print-h, 100vh) !important;
+    transform: none !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    page-break-inside: avoid !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .poster-print-area {
     position: fixed !important;
     inset: 0 !important;
     width: 100vw !important;
     height: 100vh !important;
     margin: 0 !important;
-    padding: 24px !important;
+    padding: 40px !important;
+    border: none !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
     background: #ffffff !important;
+    color: #0f172a !important;
+    justify-content: center !important;
     z-index: 999999 !important;
     page-break-inside: avoid !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+  body.printing-official-doc {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  body.printing-official-doc #root {
+    display: none !important;
+  }
+  body.printing-official-doc .iupod-themed-shell {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+  body.printing-official-doc .official-doc-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  body.printing-official-doc .official-doc-print-shell {
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  body.printing-official-doc .official-doc-print-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  body.printing-official-doc .official-doc-print-area {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-official-doc .official-doc-print-area table {
+    page-break-inside: auto !important;
+  }
+  body.printing-official-doc .official-doc-print-area tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+  body.printing-official-doc .official-doc-print-area thead {
+    display: table-header-group !important;
   }
 }
 
@@ -244,7 +642,7 @@
 .iupod-marquee-track {
   display: flex;
   width: max-content;
-  animation: iupod-marquee-scroll 42s linear infinite;
+  animation: iupod-marquee-scroll 90s linear infinite;
 }
 
 .iupod-marquee-wrap:hover .iupod-marquee-track,
@@ -260,4 +658,87 @@
     animation: none;
   }
 }
+
+/* ============================================================================
+   Iloilo Hablon-Inspired Coastal Heritage Sign-In Backdrop
+   ============================================================================ */
+.iupod-hablon-backdrop {
+  background-color: #e9eff1;
+  background-image:
+    radial-gradient(ellipse 68% 50% at 6% 4%, rgba(14, 116, 144, 0.16), transparent 64%),
+    radial-gradient(ellipse 64% 48% at 96% 96%, rgba(217, 119, 6, 0.15), transparent 62%),
+    radial-gradient(ellipse 48% 38% at 88% 10%, rgba(15, 118, 110, 0.11), transparent 60%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cg fill='none'%3E%3C!-- Horizontal Hablon weft bands --%3E%3Crect y='14' width='128' height='12' fill='%230e7490' fill-opacity='0.065'/%3E%3Crect y='28' width='128' height='2' fill='%23b45309' fill-opacity='0.14'/%3E%3Crect y='33' width='128' height='1.5' fill='%23be123c' fill-opacity='0.11'/%3E%3Crect y='78' width='128' height='10' fill='%231e3a8a' fill-opacity='0.055'/%3E%3Crect y='91' width='128' height='2' fill='%230f766e' fill-opacity='0.12'/%3E%3C!-- Vertical Hablon warp bands --%3E%3Crect x='14' width='12' height='128' fill='%230e7490' fill-opacity='0.065'/%3E%3Crect x='28' width='2' height='128' fill='%23b45309' fill-opacity='0.14'/%3E%3Crect x='33' width='1.5' height='128' fill='%23be123c' fill-opacity='0.11'/%3E%3Crect x='78' width='10' height='128' fill='%231e3a8a' fill-opacity='0.055'/%3E%3Crect x='91' width='2' height='128' fill='%230f766e' fill-opacity='0.12'/%3E%3C!-- Traditional Hablon woven diamond (binakul / twill) intersections --%3E%3Cpath d='M20 14 L26 20 L20 26 L14 20 Z' stroke='%230e7490' stroke-opacity='0.18' stroke-width='1'/%3E%3Cpath d='M83 78 L88 83 L83 88 L78 83 Z' stroke='%23b45309' stroke-opacity='0.2' stroke-width='1'/%3E%3Cpath d='M56 50 L62 56 L56 62 L50 56 Z' stroke='%231e3a8a' stroke-opacity='0.13' stroke-width='1'/%3E%3Cpath d='M110 104 L116 110 L110 116 L104 110 Z' stroke='%230f766e' stroke-opacity='0.15' stroke-width='1'/%3E%3C!-- Fine handloom crosshatch linen grain --%3E%3Cpath d='M0 64 H128 M64 0 V128' stroke='%230f172a' stroke-opacity='0.045' stroke-width='1' stroke-dasharray='3 3'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: auto, auto, auto, 128px 128px;
+}
+
+.iupod-hablon-ribbon {
+  height: 5px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    #0e7490 0px,
+    #0e7490 34px,
+    #d97706 34px,
+    #d97706 42px,
+    #0f766e 42px,
+    #0f766e 76px,
+    #be123c 76px,
+    #be123c 83px,
+    #1e3a8a 83px,
+    #1e3a8a 118px,
+    #f59e0b 118px,
+    #f59e0b 125px
+  );
+}
+
+/* ============================================================================
+   Moving Counselor Card Animations (Scheduler)
+   ============================================================================ */
+@keyframes counselor-card-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes counselor-strip-glide {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.counselor-card-enter {
+  animation: counselor-card-pop 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.counselor-strip-track {
+  width: max-content;
+  animation: counselor-strip-glide 22s linear infinite;
+}
+
+.counselor-strip-wrap:hover .counselor-strip-track,
+.counselor-strip-wrap:focus-within .counselor-strip-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .counselor-card-enter {
+    animation: none;
+  }
+  .counselor-strip-wrap {
+    overflow-x: auto;
+  }
+  .counselor-strip-track {
+    animation: none;
+  }
+}
+
+
 

@@ -1,19 +1,23 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
-import { Check, LogOut, Palette } from 'lucide-react';
+import { Check, FlaskConical, LogOut, Palette, Radio } from 'lucide-react';
 import type { DockNavItem } from './LeftDockNav';
+import { IupodOfficialLogo } from './IupodOfficialLogo';
 
 export type AppTab =
   | 'statistics'
   | 'form_builder'
   | 'couples'
+  | 'pmoc_hub'
+  | 'certificates_released'
   | 'schedules'
   | 'counselors'
   | 'certificates'
   | 'assistant_access'
+  | 'staff_assignments'
+  | 'reminders'
   | 'facts_almanac'
   | 'admin_setup';
 
@@ -21,12 +25,13 @@ interface TopNavProps {
   currentTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   navItems: DockNavItem[];
+  hideLogoForTransition?: boolean;
 }
 
 const ROLE_SHORT_LABELS: Record<string, string> = {
   super_admin: 'Super Admin',
-  province_manager: 'Province View-Only',
-  district_supervisor: 'District View-Only',
+  province_manager: 'Province Manager',
+  district_supervisor: 'District Supervisor',
   municipal_encoder: 'Encoder',
   municipal_assistant: 'Assistant Encoder',
 };
@@ -36,12 +41,31 @@ export function useVisibleNavItems(): DockNavItem[] {
     isSuperAdmin,
     isProvinceManager,
     isDistrictSupervisor,
+    isEffectiveDistrictSupervisor,
     isMunicipalEncoder,
     isMunicipalAssistant,
     isViewOnly,
+    canManageBannerNotices,
+    schedulesNavAlertCount,
+    missingUpcomingScheduleMunis,
   } = useIUPOD();
 
-  const items: Array<{ id: AppTab; label: string; visible: boolean }> = [
+  const missingSchedTitle =
+    schedulesNavAlertCount > 0
+      ? `${schedulesNavAlertCount} ${
+          schedulesNavAlertCount === 1 ? 'municipality needs' : 'municipalities need'
+        } at least 1 upcoming PMOC schedule (${missingUpcomingScheduleMunis
+          .map((m) => m.name)
+          .join(', ')})`
+      : undefined;
+
+  const items: Array<{
+    id: AppTab;
+    label: string;
+    visible: boolean;
+    badgeCount?: number;
+    badgeTitle?: string;
+  }> = [
     {
       id: 'statistics',
       label: isDistrictSupervisor
@@ -66,24 +90,46 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: true,
     },
     {
+      id: 'pmoc_hub',
+      label: 'PMOC Hub',
+      visible: true,
+    },
+    {
+      id: 'certificates_released',
+      label: 'Certificates Released',
+      visible: true,
+    },
+    {
       id: 'schedules',
       label: 'Schedules',
       visible: true,
+      badgeCount: schedulesNavAlertCount > 0 ? schedulesNavAlertCount : undefined,
+      badgeTitle: missingSchedTitle,
     },
     {
       id: 'counselors',
       label: 'Counselors',
-      visible: true,
+      visible: !isMunicipalAssistant,
     },
     {
       id: 'certificates',
       label: 'Certificates',
-      visible: !isViewOnly,
+      visible: !isViewOnly && !isMunicipalAssistant,
     },
     {
       id: 'assistant_access',
       label: 'Assistant Encoders',
       visible: isMunicipalEncoder,
+    },
+    {
+      id: 'staff_assignments',
+      label: 'Staff Assignments',
+      visible: isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor,
+    },
+    {
+      id: 'reminders',
+      label: 'Reminders',
+      visible: canManageBannerNotices,
     },
     {
       id: 'facts_almanac',
@@ -99,7 +145,7 @@ export function useVisibleNavItems(): DockNavItem[] {
 
   return items
     .filter((item) => item.visible)
-    .map(({ id, label }) => ({ id, label }));
+    .map(({ id, label, badgeCount, badgeTitle }) => ({ id, label, badgeCount, badgeTitle }));
 }
 
 interface MobileFluidTabBarProps {
@@ -115,106 +161,45 @@ const MobileFluidTabBar: React.FC<MobileFluidTabBarProps> = ({
   onSelect,
   theme,
 }) => {
-  const prefersReduced = useReducedMotion();
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const btnRefs = useRef<Partial<Record<AppTab, HTMLButtonElement | null>>>({});
-  const prevLeftRef = useRef<number | null>(null);
-
-  const [capsuleBounds, setCapsuleBounds] = useState<{
-    left: number;
-    right: number;
-    direction: 'left' | 'right' | 'none';
-  } | null>(null);
-
-  const measureActive = () => {
-    const track = trackRef.current;
-    const btn = btnRefs.current[activeId];
-    if (!track || !btn) return;
-    const left = btn.offsetLeft;
-    const right = Math.max(0, track.scrollWidth - (btn.offsetLeft + btn.offsetWidth));
-    const prevLeft = prevLeftRef.current;
-    const direction: 'left' | 'right' | 'none' =
-      prevLeft === null || Math.abs(left - prevLeft) < 1
-        ? 'none'
-        : left > prevLeft
-        ? 'right'
-        : 'left';
-    prevLeftRef.current = left;
-    setCapsuleBounds({ left, right, direction });
-  };
-
-  useLayoutEffect(() => {
-    measureActive();
-    const btn = btnRefs.current[activeId];
-    btn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
-  }, [activeId, items.length]);
-
-  useEffect(() => {
-    const track = trackRef.current;
-    if (!track || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureActive());
-    ro.observe(track);
-    return () => ro.disconnect();
-  }, [activeId, items.length]);
-
-  const leadTransition = prefersReduced
-    ? { duration: 0.08 }
-    : { type: 'spring' as const, stiffness: 560, damping: 32, mass: 0.62 };
-  const trailTransition = prefersReduced
-    ? { duration: 0.08 }
-    : { type: 'spring' as const, stiffness: 235, damping: 22, mass: 0.95 };
-
-  const leftSpring =
-    capsuleBounds?.direction === 'left' ? leadTransition : trailTransition;
-  const rightSpring =
-    capsuleBounds?.direction === 'right' ? leadTransition : trailTransition;
+  const venomGradient = `linear-gradient(135deg, ${theme.fluidFrom} 0%, ${theme.fluidTo} 72%, #090d16 100%)`;
 
   return (
     <div
-      ref={trackRef}
-      className="relative inline-flex items-center p-1 rounded-full border overflow-x-auto max-w-full"
+      className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl border w-full"
       style={{
         backgroundColor: theme.trackBg,
         borderColor: theme.borderStrong,
       }}
     >
-      {capsuleBounds && (
-        <motion.div
-          aria-hidden="true"
-          initial={false}
-          animate={{
-            left: capsuleBounds.left,
-            right: capsuleBounds.right,
-          }}
-          transition={{
-            left: leftSpring,
-            right: rightSpring,
-          }}
-          className="absolute top-1 bottom-1 rounded-full pointer-events-none"
-          style={{
-            background: `linear-gradient(135deg, ${theme.fluidFrom} 0%, ${theme.fluidTo} 100%)`,
-            boxShadow: `0 4px 12px -2px ${theme.fluidGlow}`,
-          }}
-        />
-      )}
-
       {items.map((item) => {
         const active = activeId === item.id;
         return (
           <button
             key={item.id}
-            ref={(el) => {
-              btnRefs.current[item.id] = el;
-            }}
             type="button"
             onClick={() => onSelect(item.id)}
-            className={`relative z-10 rounded-full px-3 py-1 text-xs whitespace-nowrap shrink-0 transition-colors duration-200 cursor-pointer ${
+            aria-current={active ? 'page' : undefined}
+            title={item.badgeTitle || item.label}
+            className={`font-friendly-display rounded-full px-3 py-1 text-xs whitespace-nowrap transition-colors duration-200 cursor-pointer inline-flex items-center gap-1.5 ${
               active
                 ? 'text-white font-semibold'
                 : 'text-slate-600 hover:text-slate-900 font-medium'
             }`}
+            style={
+              active
+                ? {
+                    background: venomGradient,
+                    boxShadow: `0 4px 12px -2px ${theme.fluidGlow}`,
+                  }
+                : undefined
+            }
           >
-            {item.label}
+            <span>{item.label}</span>
+            {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
+                {item.badgeCount > 9 ? '9+' : item.badgeCount}
+              </span>
+            )}
           </button>
         );
       })}
@@ -222,12 +207,20 @@ const MobileFluidTabBar: React.FC<MobileFluidTabBarProps> = ({
   );
 };
 
-export const TopNav: React.FC<TopNavProps> = ({ currentTab, onSelectTab, navItems }) => {
+export const TopNav: React.FC<TopNavProps> = ({
+  currentTab,
+  onSelectTab,
+  navItems,
+  hideLogoForTransition = false,
+}) => {
   const {
     currentUser,
     isSuperAdmin,
     isProvinceManager,
     isDistrictSupervisor,
+    isTempDistrictSupervisor,
+    isEffectiveDistrictSupervisor,
+    tempSupervisedDistricts,
     assignedDistrict,
     visibleMunicipalities,
     activeMunicipalityId,
@@ -237,6 +230,11 @@ export const TopNav: React.FC<TopNavProps> = ({ currentTab, onSelectTab, navItem
     activeTheme,
     userThemeId,
     setUserThemeId,
+    isMunicipalityInSandbox,
+    liveRequests,
+    setWorkspaceMode,
+    isCurrentScopeLockedToSandbox,
+    isEffectiveSandboxMode,
     logout,
   } = useIUPOD();
 
@@ -262,9 +260,14 @@ export const TopNav: React.FC<TopNavProps> = ({ currentTab, onSelectTab, navItem
     };
   }, [themeOpen]);
 
-  const roleLabel = currentUser
+  const baseRoleLabel = currentUser
     ? ROLE_SHORT_LABELS[currentUser.role] || currentUser.role
     : 'User';
+  const roleLabel = isTempDistrictSupervisor
+    ? `${baseRoleLabel} · Temp. Sup (${tempSupervisedDistricts
+        .map((d) => d.replace(' Congressional District', ''))
+        .join(', ')})`
+    : baseRoleLabel;
 
   return (
     <header
@@ -283,46 +286,107 @@ export const TopNav: React.FC<TopNavProps> = ({ currentTab, onSelectTab, navItem
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        {/* Brand Wordmark */}
+        {/* Official Brand Logo */}
         <button
           type="button"
+          data-iupod-header-logo="dashboard"
           onClick={() => onSelectTab(navItems[0]?.id || 'couples')}
-          className="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none hover:opacity-90 transition-opacity"
+          style={hideLogoForTransition ? { opacity: 0 } : undefined}
+          aria-label="i-UPOD — Iloilo Unified PMOC Online Database"
         >
           {isSafeImageUrl(superAdminIconUrl) && (
             <img
               src={superAdminIconUrl}
               alt="I-UPOD"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-contain border border-slate-200 bg-white p-0.5"
+              className="w-8 h-8 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
             />
           )}
-          <div className="text-left leading-tight">
-            <span className="block text-base font-extrabold tracking-tight">i-UPOD</span>
-            <span className="hidden sm:block text-[11px] font-medium text-slate-500">
-              Iloilo Unified PMOC Online Database
-            </span>
-          </div>
+          <IupodOfficialLogo
+            variant="full"
+            darkSurface={activeTheme.isDark}
+            className="h-9 sm:h-10 w-auto"
+          />
         </button>
 
-        {/* Right Controls: Scope Filter, Personal Theme Switcher (All Roles), User & Sign Out */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {(isSuperAdmin || isProvinceManager || isDistrictSupervisor) &&
+        {/* Right Controls: Sandbox Switcher, Scope Filter, Personal Theme Switcher, User & Sign Out */}
+        <div className="flex items-center gap-2 shrink-0">
+          {isCurrentScopeLockedToSandbox ? (
+            <span
+              title={
+                activeMunicipality && liveRequests[activeMunicipality.id]
+                  ? 'Go-Live request submitted — awaiting Super Admin approval.'
+                  : 'This municipality is currently in Sandbox / Training Mode until Super Admin approves Live.'
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span className="hidden sm:inline">
+                {activeMunicipality && liveRequests[activeMunicipality.id]
+                  ? 'SANDBOX · GO-LIVE PENDING'
+                  : 'SANDBOX MODE'}
+              </span>
+              <span className="sm:hidden">SBX</span>
+            </span>
+          ) : (
+            <div
+              role="group"
+              aria-label="Workspace environment mode"
+              className="inline-flex items-center p-0.5 rounded-lg border border-slate-300 bg-slate-100 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('live')}
+                title="View and work with official Live records"
+                className={`px-2 py-1 rounded-md text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                  !isEffectiveSandboxMode
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Radio className="w-3 h-3 shrink-0" />
+                <span>LIVE</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('sandbox')}
+                title="Practice safely in Sandbox Mode without affecting Live couples or schedules"
+                className={`px-2 py-1 rounded-md text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                  isEffectiveSandboxMode
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FlaskConical className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">SANDBOX</span>
+                <span className="sm:hidden">SBX</span>
+              </button>
+            </div>
+          )}
+
+          {(isSuperAdmin ||
+            isProvinceManager ||
+            isEffectiveDistrictSupervisor ||
+            visibleMunicipalities.length > 1) &&
           visibleMunicipalities.length > 0 ? (
             <select
               value={activeMunicipalityId}
               onChange={(e) => setActiveMunicipalityId(e.target.value)}
-              className="text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 max-w-[170px] truncate"
-              aria-label="Filter by Municipality"
+              className="text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 max-w-[190px] truncate"
+              aria-label="Switch Active Municipality"
             >
-              <option value="all">
-                {isDistrictSupervisor && assignedDistrict
-                  ? `All in ${assignedDistrict}`
-                  : 'All Municipalities'}
-              </option>
+              {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
+                <option value="all">
+                  {isEffectiveDistrictSupervisor && assignedDistrict
+                    ? `All in ${assignedDistrict}`
+                    : 'All Assigned LGUs'}
+                </option>
+              )}
               {visibleMunicipalities.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
+                  {isMunicipalityInSandbox(m.id) ? ' [Sandbox]' : ' [Live]'}
                 </option>
               ))}
             </select>
@@ -470,8 +534,8 @@ export const TopNav: React.FC<TopNavProps> = ({ currentTab, onSelectTab, navItem
         </div>
       </div>
 
-      {/* Mobile Fluid Tab Bar */}
-      <div className="md:hidden border-t border-slate-200 px-3 py-2 flex items-center overflow-x-auto">
+      {/* Mobile Tab Bar (wraps cleanly so Encoder tabs never clip) */}
+      <div className="md:hidden border-t border-slate-200 px-3 py-2">
         <MobileFluidTabBar
           items={navItems}
           activeId={currentTab}

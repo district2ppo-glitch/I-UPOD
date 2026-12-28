@@ -1,10 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
-import { IloiloDistrictMap, normalizeIloiloLguName } from './IloiloDistrictMap';
+import {
+  DISTRICT_PALETTES,
+  ILOILO_DISTRICT_LIST,
+  IloiloDistrictMap,
+  normalizeIloiloLguName,
+} from './IloiloDistrictMap';
 import { ILOILO_MAP_LGUS, IloiloMapLgu } from '../data/iloiloMapPaths';
-import { evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
+import { calculateAge, evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
 import { PMOCCalendarCard } from './PMOCCalendarCard';
 import { QuestionAnswerAnalyticsCard } from './QuestionAnswerAnalyticsCard';
+import { IupodOfficialLogo } from './IupodOfficialLogo';
+import {
+  formatStaffScopeSummary,
+  userHasProvinceWideScope,
+} from '../utils/staffScopeUtils';
+import {
+  PUNCHY_PALETTE,
+  PunchyDonutChart,
+  PunchyHorizontalBarChart,
+  PunchyTrendLineChart,
+  PunchyVerticalBarChart,
+  TrendPoint,
+} from './DashboardCharts';
 import {
   BarChart3,
   Eye,
@@ -16,36 +34,84 @@ import {
   UserCheck,
   ShieldCheck,
   ArrowLeft,
+  Printer,
+  TrendingUp,
+  PieChart,
+  Building2,
+  RefreshCw,
+  ChevronRight,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
+
+function getMonthKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getMonthShortLabel(date: Date): string {
+  return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+}
+
+function getDayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function getDayShortLabel(date: Date): string {
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 
 export const StatisticsDashboard: React.FC = () => {
   const {
+    currentUser,
     isSuperAdmin,
     isProvinceManager,
     isDistrictSupervisor,
+    isEffectiveDistrictSupervisor,
+    isTempDistrictSupervisor,
     isMunicipalEncoder,
     isMunicipalAssistant,
     isViewOnly,
+    isEffectiveSandboxMode,
     assignedDistrict,
+    supervisedDistricts,
     municipalities,
     visibleMunicipalities,
+    activeMunicipality,
     users,
     couples,
     sessions,
     counselors,
+    counselorLendings,
     forms,
     activeForm,
+    refreshAll,
+    syncing,
   } = useIUPOD();
 
+  const effectiveAssignedDistrict =
+    assignedDistrict ||
+    (isEffectiveDistrictSupervisor && supervisedDistricts.length === 1
+      ? supervisedDistricts[0]
+      : null);
+
   const [selectedDistrictScope, setSelectedDistrictScope] = useState<string>(
-    assignedDistrict || 'All Districts'
+    effectiveAssignedDistrict || 'All Districts'
   );
   const [selectedLgu, setSelectedLgu] = useState<IloiloMapLgu | null>(null);
+  const [showAllDistrictsInSnapshot, setShowAllDistrictsInSnapshot] = useState(false);
+  const [showEmptyMunicipalitiesInTable, setShowEmptyMunicipalitiesInTable] = useState(false);
+  const [showOfficialReportModal, setShowOfficialReportModal] = useState(false);
 
-  const effectiveDistrict = assignedDistrict || selectedDistrictScope;
+  const effectiveDistrict = effectiveAssignedDistrict || selectedDistrictScope;
 
-  const isSingleMunicipalityLocked = isMunicipalEncoder || isMunicipalAssistant;
-  const lockedSingleMuni = isSingleMunicipalityLocked ? visibleMunicipalities[0] || null : null;
+  const isSingleMunicipalityLocked =
+    isMunicipalAssistant ||
+    (isMunicipalEncoder && !isEffectiveDistrictSupervisor && visibleMunicipalities.length <= 1);
+  const lockedSingleMuni = isSingleMunicipalityLocked
+    ? activeMunicipality || visibleMunicipalities[0] || null
+    : null;
 
   // Map municipalities by normalized name for fast lookup
   const muniByNormName = useMemo(() => {
@@ -74,6 +140,15 @@ export const StatisticsDashboard: React.FC = () => {
     if (!activeLgu) return null;
     return muniByNormName.get(normalizeIloiloLguName(activeLgu.name)) || null;
   }, [lockedSingleMuni, activeLgu, muniByNormName]);
+
+  // Resolve the latest form template matching the currently inspected scope
+  const scopedActiveForm = useMemo(() => {
+    if (selectedMunicipalityRecord) {
+      const specific = forms.find((f) => f.municipalityId === selectedMunicipalityRecord.id);
+      if (specific) return specific;
+    }
+    return forms.find((f) => f.municipalityId === 'all') || activeForm;
+  }, [selectedMunicipalityRecord, forms, activeForm]);
 
   // Compute live statistics map for every provisioned municipality (used for hover tooltips & table)
   const statsByMuniId = useMemo(() => {
@@ -153,43 +228,42 @@ export const StatisticsDashboard: React.FC = () => {
       return visibleMunicipalities.filter((m) => m.district === effectiveDistrict);
     }
     return visibleMunicipalities;
-  }, [
-    selectedMunicipalityRecord,
-    activeLgu,
-    effectiveDistrict,
-    visibleMunicipalities,
-  ]);
+  }, [selectedMunicipalityRecord, activeLgu, effectiveDistrict, visibleMunicipalities]);
 
   const scopedMuniIds = useMemo(
     () => new Set(scopedMunicipalities.map((m) => m.id)),
     [scopedMunicipalities]
   );
 
+  const hasFullProvinceAccess = Boolean(
+    isSuperAdmin || (currentUser && isProvinceManager && userHasProvinceWideScope(currentUser))
+  );
+
   const scopedCouples = useMemo(() => {
     if (
-      (isSuperAdmin || isProvinceManager) &&
+      hasFullProvinceAccess &&
       !activeLgu &&
       effectiveDistrict === 'All Districts'
     ) {
       return couples;
     }
     return couples.filter((c) => scopedMuniIds.has(c.municipalityId));
-  }, [couples, scopedMuniIds, isSuperAdmin, isProvinceManager, activeLgu, effectiveDistrict]);
+  }, [couples, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
   const scopedSessions = useMemo(() => {
     if (
-      (isSuperAdmin || isProvinceManager) &&
+      hasFullProvinceAccess &&
       !activeLgu &&
       effectiveDistrict === 'All Districts'
     ) {
       return sessions;
     }
     return sessions.filter((s) => scopedMuniIds.has(s.municipalityId));
-  }, [sessions, scopedMuniIds, isSuperAdmin, isProvinceManager, activeLgu, effectiveDistrict]);
+  }, [sessions, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
   const scopedCounselors = useMemo(() => {
     if (
-      (isSuperAdmin || isProvinceManager) &&
+      hasFullProvinceAccess &&
       !activeLgu &&
       effectiveDistrict === 'All Districts'
     ) {
@@ -198,9 +272,9 @@ export const StatisticsDashboard: React.FC = () => {
     return counselors.filter(
       (c) => c.status === 'Active' && scopedMuniIds.has(c.municipalityId)
     );
-  }, [counselors, scopedMuniIds, isSuperAdmin, isProvinceManager, activeLgu, effectiveDistrict]);
+  }, [counselors, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
-  // Aggregate KPI metrics + age brackets
+  // Aggregate KPI metrics + age brackets (falling back to birthdate form answers when top-level age is absent)
   const summary = useMemo(() => {
     let part1Complete = 0;
     let conflicts = 0;
@@ -225,8 +299,36 @@ export const StatisticsDashboard: React.FC = () => {
       if (cp.status === 'Scheduled' || cp.scheduledSessionId) scheduled++;
       if (cp.certificate || cp.status === 'Certificate Issued') certificates++;
 
-      for (const age of [cp.groomAge, cp.brideAge]) {
-        if (typeof age !== 'number') continue;
+      const birthFieldIds = muniForm.fields
+        .filter((f) => f.type === 'date_birthdate_auto_age')
+        .map((f) => f.id);
+
+      const resolvePartnerAge = (
+        directAge: number | undefined,
+        answers: Record<string, any> | undefined
+      ): number | null => {
+        if (typeof directAge === 'number' && Number.isFinite(directAge) && directAge > 0) {
+          return directAge;
+        }
+        if (answers) {
+          for (const fid of birthFieldIds) {
+            const raw = answers[fid];
+            if (typeof raw === 'string' && raw.trim()) {
+              const computed = calculateAge(raw);
+              if (computed !== null) return computed;
+            }
+          }
+        }
+        return null;
+      };
+
+      const resolvedAges = [
+        resolvePartnerAge(cp.groomAge, cp.intake.groomAnswers),
+        resolvePartnerAge(cp.brideAge, cp.intake.brideAnswers),
+      ];
+
+      for (const age of resolvedAges) {
+        if (age === null) continue;
         if (age < 18) ageUnder18++;
         else if (age <= 20) age18to20++;
         else if (age <= 25) age21to25++;
@@ -237,6 +339,7 @@ export const StatisticsDashboard: React.FC = () => {
     const totalCouples = scopedCouples.length;
     const completionRate =
       totalCouples > 0 ? Math.round((certificates / totalCouples) * 100) : 0;
+    const ageRecordedCount = ageUnder18 + age18to20 + age21to25 + age26Plus;
 
     return {
       totalCouples,
@@ -250,8 +353,384 @@ export const StatisticsDashboard: React.FC = () => {
       age18to20,
       age21to25,
       age26Plus,
+      ageRecordedCount,
     };
   }, [scopedCouples, forms, activeForm]);
+
+  // Dynamic Registration & Certification Trend (automatically adapts window & granularity to available records)
+  const trendChartModel = useMemo(() => {
+    const regDates: Date[] = [];
+    const certDates: Date[] = [];
+
+    for (const cp of scopedCouples) {
+      const regDate = new Date(cp.createdAt);
+      if (!Number.isNaN(regDate.getTime())) {
+        regDates.push(regDate);
+      }
+      const certIso =
+        cp.certificate?.issuedAt ||
+        (cp.status === 'Certificate Issued' ? cp.updatedAt : undefined);
+      if (certIso) {
+        const certDate = new Date(certIso);
+        if (!Number.isNaN(certDate.getTime())) {
+          certDates.push(certDate);
+        }
+      }
+    }
+
+    const allDates = [...regDates, ...certDates];
+    if (allDates.length === 0) {
+      return {
+        points: [] as TrendPoint[],
+        title: 'Registration & Certification Trend',
+        subtitle: 'Activity across available record dates.',
+        totalRegistered: 0,
+        totalCertified: 0,
+        hasCertifiedData: false,
+      };
+    }
+
+    const minTime = Math.min(...allDates.map((d) => d.getTime()));
+    const maxTime = Math.max(...allDates.map((d) => d.getTime()));
+    const spanDays = Math.ceil((maxTime - minTime) / (1000 * 60 * 60 * 24));
+
+    // If all available records fall within <= 45 days, show a crisp Daily activity window around available dates
+    if (spanDays <= 45) {
+      const startDay = new Date(minTime);
+      startDay.setHours(0, 0, 0, 0);
+      const endDay = new Date(maxTime);
+      endDay.setHours(0, 0, 0, 0);
+
+      // Ensure at least a 5-day readable window when records fall on 1–4 days
+      const actualDays = Math.round((endDay.getTime() - startDay.getTime()) / 86400000) + 1;
+      if (actualDays < 5) {
+        startDay.setDate(startDay.getDate() - Math.floor((5 - actualDays) / 2));
+        endDay.setTime(startDay.getTime() + 4 * 86400000);
+      }
+
+      const totalWindowDays = Math.round((endDay.getTime() - startDay.getTime()) / 86400000) + 1;
+      const stepDays = totalWindowDays > 14 ? Math.ceil(totalWindowDays / 10) : 1;
+
+      const buckets: Array<{
+        startMs: number;
+        endMs: number;
+        label: string;
+        seriesA: number;
+        seriesB: number;
+      }> = [];
+
+      for (let d = new Date(startDay); d.getTime() <= endDay.getTime(); d.setDate(d.getDate() + stepDays)) {
+        const bStart = new Date(d);
+        const bEnd = new Date(d);
+        bEnd.setDate(bEnd.getDate() + stepDays - 1);
+        bEnd.setHours(23, 59, 59, 999);
+        buckets.push({
+          startMs: bStart.getTime(),
+          endMs: bEnd.getTime(),
+          label: getDayShortLabel(bStart),
+          seriesA: 0,
+          seriesB: 0,
+        });
+      }
+
+      for (const d of regDates) {
+        const t = d.getTime();
+        const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
+        if (bucket) bucket.seriesA += 1;
+      }
+      for (const d of certDates) {
+        const t = d.getTime();
+        const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
+        if (bucket) bucket.seriesB += 1;
+      }
+
+      const rangeText =
+        getDayKey(startDay) === getDayKey(endDay)
+          ? getDayShortLabel(startDay)
+          : `${getDayShortLabel(startDay)} – ${getDayShortLabel(endDay)}`;
+
+      return {
+        points: buckets.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
+        title: stepDays === 1 ? 'Daily Registration Activity' : 'Registration Activity Trend',
+        subtitle: `Adjusted to available records (${rangeText}).`,
+        totalRegistered: regDates.length,
+        totalCertified: certDates.length,
+        hasCertifiedData: certDates.length > 0,
+      };
+    }
+
+    // Otherwise span monthly from earliest available month to latest available month (max 12 most recent months)
+    const minMonthDate = new Date(new Date(minTime).getFullYear(), new Date(minTime).getMonth(), 1);
+    const maxMonthDate = new Date(new Date(maxTime).getFullYear(), new Date(maxTime).getMonth(), 1);
+    const monthSpan =
+      (maxMonthDate.getFullYear() - minMonthDate.getFullYear()) * 12 +
+      (maxMonthDate.getMonth() - minMonthDate.getMonth()) +
+      1;
+    const monthsCount = Math.min(12, Math.max(2, monthSpan));
+
+    const months: Array<{ key: string; label: string; seriesA: number; seriesB: number }> = [];
+    const lookup = new Map<string, number>();
+
+    for (let offset = monthsCount - 1; offset >= 0; offset--) {
+      const d = new Date(maxMonthDate.getFullYear(), maxMonthDate.getMonth() - offset, 1);
+      const key = getMonthKey(d);
+      lookup.set(key, months.length);
+      months.push({
+        key,
+        label: getMonthShortLabel(d),
+        seriesA: 0,
+        seriesB: 0,
+      });
+    }
+
+    let countedReg = 0;
+    let countedCert = 0;
+    for (const d of regDates) {
+      const idx = lookup.get(getMonthKey(d));
+      if (idx !== undefined) {
+        months[idx].seriesA += 1;
+        countedReg += 1;
+      }
+    }
+    for (const d of certDates) {
+      const idx = lookup.get(getMonthKey(d));
+      if (idx !== undefined) {
+        months[idx].seriesB += 1;
+        countedCert += 1;
+      }
+    }
+
+    const firstLabel = months[0]?.label || '';
+    const lastLabel = months[months.length - 1]?.label || '';
+
+    return {
+      points: months.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
+      title: 'Monthly Registration & Certification Trend',
+      subtitle: `Spans available records (${firstLabel} – ${lastLabel}).`,
+      totalRegistered: countedReg,
+      totalCertified: countedCert,
+      hasCertifiedData: countedCert > 0,
+    };
+  }, [scopedCouples]);
+
+  // PMOC Pipeline Bar Chart Series (dynamically shows only stages with recorded counts)
+  const pipelineBarData = useMemo(() => {
+    if (summary.totalCouples === 0) return [];
+    const base = Math.max(1, summary.totalCouples);
+    const pct = (n: number) => `${Math.round((n / base) * 100)}%`;
+    const allStages = [
+      {
+        label: 'Registered',
+        shortLabel: 'Registered',
+        value: summary.totalCouples,
+        color: 'var(--chart-c2, #2563EB)',
+        sublabel: '100%',
+      },
+      {
+        label: 'Part 1 Done',
+        shortLabel: 'Part 1',
+        value: summary.part1Complete,
+        color: 'var(--chart-c7, #10B981)',
+        sublabel: pct(summary.part1Complete),
+      },
+      {
+        label: 'Conflicts',
+        shortLabel: 'Conflicts',
+        value: summary.conflicts,
+        color: 'var(--chart-c4, #E11D48)',
+        sublabel: pct(summary.conflicts),
+      },
+      {
+        label: 'Part 2 Sealed',
+        shortLabel: 'Part 2',
+        value: summary.part2Sealed,
+        color: 'var(--chart-c8, #0891B2)',
+        sublabel: pct(summary.part2Sealed),
+      },
+      {
+        label: 'Scheduled',
+        shortLabel: 'Scheduled',
+        value: summary.scheduled,
+        color: 'var(--chart-c5, #7C3AED)',
+        sublabel: pct(summary.scheduled),
+      },
+      {
+        label: 'Certificates',
+        shortLabel: 'Certified',
+        value: summary.certificates,
+        color: 'var(--chart-c6, #F59E0B)',
+        sublabel: pct(summary.certificates),
+      },
+    ];
+    return allStages.filter((stage) => stage.value > 0);
+  }, [summary]);
+
+  // Legal Age Bracket Donut Series (only chosen/recorded age brackets > 0 render)
+  const ageBracketDonutData = useMemo(
+    () => [
+      {
+        label: '26+ (Standard)',
+        value: summary.age26Plus,
+        color: 'var(--chart-c1, #0D9488)',
+        sublabel: 'Regular legal age',
+      },
+      {
+        label: '21–25 (Art. 15 Advice)',
+        value: summary.age21to25,
+        color: 'var(--chart-c2, #2563EB)',
+        sublabel: 'Parental advice track',
+      },
+      {
+        label: '18–20 (Art. 14 Consent)',
+        value: summary.age18to20,
+        color: 'var(--chart-c6, #F59E0B)',
+        sublabel: 'Parental consent required',
+      },
+      {
+        label: 'Under 18 (RA 11596)',
+        value: summary.ageUnder18,
+        color: 'var(--chart-c4, #E11D48)',
+        sublabel: 'Legal prohibition flag',
+      },
+    ],
+    [summary]
+  );
+
+  // Municipality Volume Horizontal Bar Data (ONLY municipalities with recorded couples > 0)
+  const activeMunicipalityBarData = useMemo(() => {
+    const rows = scopedMunicipalities
+      .map((m) => {
+        const st = statsByMuniId[m.id];
+        return {
+          name: m.name,
+          district: m.district,
+          couples: st?.couples || 0,
+          certificates: st?.certificates || 0,
+        };
+      })
+      .filter((r) => r.couples > 0)
+      .sort((a, b) => b.couples - a.couples || a.name.localeCompare(b.name));
+
+    const total = rows.reduce((sum, r) => sum + r.couples, 0);
+
+    return rows.map((r, idx) => ({
+      label: `${r.name} (${r.district})`,
+      primaryValue: r.couples,
+      totalValue: r.couples,
+      pct: total > 0 ? Math.round((r.couples / total) * 100) : 0,
+      metaText: r.certificates > 0 ? `${r.certificates} certified` : undefined,
+      color: PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length],
+    }));
+  }, [scopedMunicipalities, statsByMuniId]);
+
+  // Sorted Municipality Table Data + Dynamic Non-Empty Columns
+  const municipalityTableModel = useMemo(() => {
+    const enriched = scopedMunicipalities
+      .map((m) => {
+        const st = statsByMuniId[m.id] || {
+          couples: 0,
+          part1Complete: 0,
+          conflicts: 0,
+          part2BothSealed: 0,
+          scheduled: 0,
+          certificates: 0,
+          sessions: 0,
+          counselors: 0,
+        };
+        const hasAnyData = st.couples > 0 || st.sessions > 0 || st.counselors > 0;
+        return { muni: m, stats: st, hasAnyData };
+      })
+      .sort((a, b) => {
+        if (b.stats.couples !== a.stats.couples) return b.stats.couples - a.stats.couples;
+        if (b.stats.sessions !== a.stats.sessions) return b.stats.sessions - a.stats.sessions;
+        if (b.stats.counselors !== a.stats.counselors) return b.stats.counselors - a.stats.counselors;
+        return a.muni.name.localeCompare(b.muni.name);
+      });
+
+    const withDataRows = enriched.filter((r) => r.hasAnyData);
+    const hasHiddenEmptyRows = withDataRows.length > 0 && withDataRows.length < enriched.length;
+    const displayedRows =
+      !showEmptyMunicipalitiesInTable && hasHiddenEmptyRows ? withDataRows : enriched;
+
+    return {
+      allCount: enriched.length,
+      withDataCount: withDataRows.length,
+      hasHiddenEmptyRows,
+      rows: displayedRows,
+      showPart1: displayedRows.some((r) => r.stats.part1Complete > 0),
+      showConflicts: displayedRows.some((r) => r.stats.conflicts > 0),
+      showPart2: displayedRows.some((r) => r.stats.part2BothSealed > 0),
+      showSessions: displayedRows.some((r) => r.stats.sessions > 0),
+      showCounselors: displayedRows.some((r) => r.stats.counselors > 0),
+      showCertificates: displayedRows.some((r) => r.stats.certificates > 0),
+    };
+  }, [scopedMunicipalities, statsByMuniId, showEmptyMunicipalitiesInTable]);
+
+  // Live Provincial & Congressional District Rollout Snapshot (scoped to user's visible coverage)
+  const provincialSnapshot = useMemo(() => {
+    const scopeMunis = hasFullProvinceAccess ? municipalities : visibleMunicipalities;
+    const scopeMuniIds = new Set(scopeMunis.map((m) => m.id));
+    const activatedKeys = new Set(scopeMunis.map((m) => normalizeIloiloLguName(m.name)));
+    const provinceLgus = ILOILO_MAP_LGUS.filter((l) => l.isProvinceLgu);
+
+    const districtRows = ILOILO_DISTRICT_LIST.filter((d) => d !== 'All Districts').map(
+      (district) => {
+        const lgusInDist = provinceLgus.filter((l) => l.district === district);
+        const munisInDist = scopeMunis.filter((m) => m.district === district);
+        const activatedInDist = lgusInDist.filter((l) =>
+          activatedKeys.has(normalizeIloiloLguName(l.name))
+        ).length;
+        const couplesInDist = munisInDist.reduce(
+          (sum, m) => sum + (statsByMuniId[m.id]?.couples || 0),
+          0
+        );
+        return {
+          district,
+          short: DISTRICT_PALETTES[district]?.short || district,
+          accent: DISTRICT_PALETTES[district]?.selectedFill || '#0e7490',
+          total: lgusInDist.length,
+          activated: activatedInDist,
+          couples: couplesInDist,
+        };
+      }
+    );
+
+    const activatedDistrictRows = districtRows.filter((r) => r.activated > 0 || r.couples > 0);
+    const activatedLgusTotal = districtRows.reduce((s, r) => s + r.activated, 0);
+    const activeDistrictsCount = districtRows.filter((r) => r.activated > 0).length;
+    const couplesServed = hasFullProvinceAccess
+      ? couples.length
+      : couples.filter((c) => scopeMuniIds.has(c.municipalityId)).length;
+    const sessionsCount = hasFullProvinceAccess
+      ? sessions.length
+      : sessions.filter((s) => scopeMuniIds.has(s.municipalityId)).length;
+
+    return {
+      totalProvinceLgus: provinceLgus.length,
+      activatedLgusTotal,
+      activeDistrictsCount,
+      couplesServed,
+      sessionsCount,
+      districtRows,
+      activatedDistrictRows,
+      hasInactiveDistricts:
+        activatedDistrictRows.length > 0 && activatedDistrictRows.length < districtRows.length,
+    };
+  }, [
+    hasFullProvinceAccess,
+    municipalities,
+    visibleMunicipalities,
+    statsByMuniId,
+    couples,
+    sessions,
+  ]);
+
+  const canSwitchDistrictInSnapshot =
+    !isSingleMunicipalityLocked && !effectiveAssignedDistrict;
+
+  const assignedScopeLabel = currentUser
+    ? formatStaffScopeSummary(currentUser, municipalities)
+    : 'Province of Iloilo';
 
   const scopeTitle = activeLgu
     ? activeLgu.name.startsWith('City of ')
@@ -259,7 +738,9 @@ export const StatisticsDashboard: React.FC = () => {
       : `Municipality of ${activeLgu.name}`
     : effectiveDistrict !== 'All Districts'
     ? effectiveDistrict
-    : 'Province of Iloilo (All 5 Congressional Districts)';
+    : hasFullProvinceAccess
+    ? 'Province of Iloilo (All 5 Congressional Districts)'
+    : assignedScopeLabel;
 
   const scopeSubtitle = activeLgu
     ? activeLgu.district
@@ -267,9 +748,23 @@ export const StatisticsDashboard: React.FC = () => {
     ? `${scopedMunicipalities.length} activated ${
         scopedMunicipalities.length === 1 ? 'municipality' : 'municipalities'
       } in this district`
-    : `${municipalities.length} activated ${
+    : hasFullProvinceAccess
+    ? `${municipalities.length} activated ${
         municipalities.length === 1 ? 'municipality' : 'municipalities'
-      } across 5 districts`;
+      } across 5 districts`
+    : `${scopedMunicipalities.length} assigned ${
+        scopedMunicipalities.length === 1 ? 'municipality' : 'municipalities'
+      } in your coverage`;
+
+  const generatedStamp = useMemo(
+    () =>
+      new Date().toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    []
+  );
 
   const handleOutsideMapZoomOut = () => {
     if (isSingleMunicipalityLocked) return;
@@ -277,66 +772,123 @@ export const StatisticsDashboard: React.FC = () => {
       setSelectedLgu(null);
       return;
     }
-    if (!assignedDistrict && effectiveDistrict !== 'All Districts') {
+    if (!effectiveAssignedDistrict && effectiveDistrict !== 'All Districts') {
       setSelectedDistrictScope('All Districts');
     }
   };
 
   return (
-    <div onClick={handleOutsideMapZoomOut} className="space-y-6">
-      {/* Header Banner */}
+    <div onClick={handleOutsideMapZoomOut} className="dashboard-print-area space-y-6">
+      {/* Executive Official Print Header (Visible only when printing / exporting PDF) */}
+      <div className="hidden print:flex items-center justify-between gap-4 border-b-2 border-slate-900 pb-4">
+        <div className="flex items-center gap-3.5">
+          <IupodOfficialLogo variant="full" className="h-12 w-auto" />
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700">
+              Province of Iloilo · Pre-Marriage Orientation &amp; Counseling
+            </p>
+            <h1 className="text-lg font-extrabold text-slate-900 leading-tight">
+              PMOC Statistical &amp; Visual Analytics Report
+            </h1>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {scopeTitle} · {scopeSubtitle}
+            </p>
+          </div>
+        </div>
+        <div className="text-right text-xs text-slate-600 shrink-0">
+          <p className="font-semibold text-slate-900">Report Generated</p>
+          <p className="font-mono-tabular">{generatedStamp}</p>
+        </div>
+      </div>
+
+      {/* Screen Header Banner */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        className="no-print bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-sky-700" />
+              <BarChart3 className="w-5 h-5 text-teal-600" />
               <span>
-                {isDistrictSupervisor
-                  ? `${assignedDistrict} · PMOC Statistics`
+                {isEffectiveDistrictSupervisor
+                  ? `${effectiveAssignedDistrict || assignedScopeLabel} · PMOC Statistics`
                   : isProvinceManager
-                  ? 'Province-Wide PMOC Statistics'
+                  ? hasFullProvinceAccess
+                    ? 'Province-Wide PMOC Statistics'
+                    : `${assignedScopeLabel} · PMOC Statistics`
                   : 'Iloilo PMOC Live Statistics & Map'}
               </span>
             </h1>
             {isViewOnly && (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-md">
-                <Eye className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                <span>·</span>
+                <Eye className="w-3.5 h-3.5 text-teal-600" />
                 <span>View-Only Access</span>
               </span>
             )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            {isDistrictSupervisor
-              ? `Inspect live PMOC numbers for ${assignedDistrict} as a whole or click any municipality inside your district.`
+            {isEffectiveDistrictSupervisor
+              ? `Inspect live PMOC graphs for ${effectiveAssignedDistrict || assignedScopeLabel} or click any municipality in your assigned coverage.`
               : isSingleMunicipalityLocked
-              ? 'Live PMOC statistics for your municipality.'
-              : 'Click Province-Wide, any Congressional District, or any Municipality on the map to view full PMOC statistics.'}
+              ? lockedSingleMuni
+                ? `Live PMOC graphs and printable statistics for Municipality of ${lockedSingleMuni.name}.`
+                : 'Live PMOC graphs and printable statistics for your assigned municipality.'
+              : hasFullProvinceAccess
+              ? 'Click Province-Wide, any Congressional District, or any Municipality on the map to filter all graphs and reports.'
+              : `Inspect live PMOC graphs across your assigned coverage (${assignedScopeLabel}) or click any assigned municipality on the map.`}
           </p>
         </div>
 
-        {activeLgu && !isSingleMunicipalityLocked && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {activeLgu && !isSingleMunicipalityLocked && (
+            <button
+              type="button"
+              onClick={() => setSelectedLgu(null)}
+              className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>
+                Back to{' '}
+                {effectiveDistrict === 'All Districts' ? 'Province Totals' : effectiveDistrict}
+              </span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setSelectedLgu(null)}
-            className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
+            onClick={() => refreshAll()}
+            disabled={syncing}
+            className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>
-              Back to {effectiveDistrict === 'All Districts' ? 'Province Totals' : effectiveDistrict}
-            </span>
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span>{syncing ? 'Syncing...' : 'Refresh Graphs'}</span>
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => setShowOfficialReportModal(true)}
+            className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Official Monthly Report &amp; Export</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print Visual Graphs</span>
+          </button>
+        </div>
       </div>
 
-      {/* Main Grid: Map + Live Statistics */}
+      {/* Main Grid: Map + Active Scope KPI Summary & Age Donut */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {!isSingleMunicipalityLocked && (
-          <div className="xl:col-span-7">
+          <div className="xl:col-span-7 chart-print-card">
             <IloiloDistrictMap
-              municipalities={municipalities}
+              municipalities={hasFullProvinceAccess ? municipalities : visibleMunicipalities}
               users={users}
               selectedLguPsgc={activeLgu?.psgc || null}
               onSelectLgu={(lgu) => setSelectedLgu(lgu)}
@@ -346,7 +898,7 @@ export const StatisticsDashboard: React.FC = () => {
                 setSelectedDistrictScope(dist);
                 setSelectedLgu(null);
               }}
-              lockedDistrict={assignedDistrict}
+              lockedDistrict={effectiveAssignedDistrict}
               statsByMuniId={statsByMuniId}
               sizeVariant="stats"
               twoStepMapMode={true}
@@ -360,14 +912,14 @@ export const StatisticsDashboard: React.FC = () => {
           className={`${isSingleMunicipalityLocked ? 'xl:col-span-12' : 'xl:col-span-5'} space-y-5`}
         >
           {/* Active Scope Card */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3.5">
               <div>
-                <p className="text-[11px] font-semibold text-sky-700">{scopeSubtitle}</p>
+                <p className="text-[11px] font-semibold text-teal-700">{scopeSubtitle}</p>
                 <h2 className="text-lg font-bold text-slate-900 mt-0.5">{scopeTitle}</h2>
               </div>
               {activeLgu && !selectedMunicipalityRecord && (
-                <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md shrink-0">
+                <span className="text-[11px] font-semibold text-amber-700 shrink-0">
                   Not Activated
                 </span>
               )}
@@ -375,243 +927,629 @@ export const StatisticsDashboard: React.FC = () => {
 
             {activeLgu && !selectedMunicipalityRecord ? (
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
-                {activeLgu.name} has not been activated by the Super Admin yet, so it has no PMOC records to display.
+                {activeLgu.name} has not been activated by the Super Admin yet, so it has no PMOC
+                records to display.
               </div>
             ) : (
               <>
-                {/* 6 Core Stat Tiles */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>Couples</span>
-                      <Users className="w-3.5 h-3.5 text-slate-500" />
+                {summary.totalCouples === 0 ? (
+                  <div className="space-y-3">
+                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+                      No couples have been registered in <strong className="text-slate-800">{scopeTitle}</strong> yet.
+                      Pipeline, trend, age, and question charts will appear here automatically as soon as records arrive.
                     </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
-                      {summary.totalCouples}
-                    </p>
+                    {(scopedCounselors.length > 0 || scopedSessions.length > 0) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        {scopedCounselors.length > 0 && (
+                          <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5">
+                              <UserCheck className="w-3.5 h-3.5 text-teal-600" />
+                              <span>Active Counselors</span>
+                            </span>
+                            <strong className="font-mono-tabular text-slate-900 text-sm">
+                              {scopedCounselors.length}
+                            </strong>
+                          </div>
+                        )}
+                        {scopedSessions.length > 0 && (
+                          <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5">
+                              <Calendar className="w-3.5 h-3.5 text-orange-500" />
+                              <span>PMOC Sessions</span>
+                            </span>
+                            <strong className="font-mono-tabular text-slate-900 text-sm">
+                              {scopedSessions.length}
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  <>
+                    {/* Data-Adaptive Stat Tiles (only active/recorded stages shown) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="flex items-center justify-between text-xs text-slate-600">
+                          <span>Couples</span>
+                          <Users className="w-3.5 h-3.5 text-blue-600" />
+                        </div>
+                        <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
+                          {summary.totalCouples}
+                        </p>
+                      </div>
 
-                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
-                    <div className="flex items-center justify-between text-xs text-emerald-800">
-                      <span>Part 1 Done</span>
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                    </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-emerald-900 mt-1">
-                      {summary.part1Complete}
-                    </p>
-                  </div>
+                      {summary.part1Complete > 0 && (
+                        <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                          <div className="flex items-center justify-between text-xs text-emerald-800">
+                            <span>Part 1 Done</span>
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          </div>
+                          <p className="text-2xl font-extrabold font-mono-tabular text-emerald-900 mt-1">
+                            {summary.part1Complete}
+                          </p>
+                        </div>
+                      )}
 
-                  <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200">
-                    <div className="flex items-center justify-between text-xs text-rose-800">
-                      <span>Conflicts</span>
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                    </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-rose-900 mt-1">
-                      {summary.conflicts}
-                    </p>
-                  </div>
+                      {summary.conflicts > 0 && (
+                        <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200">
+                          <div className="flex items-center justify-between text-xs text-rose-800">
+                            <span>Conflicts</span>
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                          </div>
+                          <p className="text-2xl font-extrabold font-mono-tabular text-rose-900 mt-1">
+                            {summary.conflicts}
+                          </p>
+                        </div>
+                      )}
 
-                  <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200">
-                    <div className="flex items-center justify-between text-xs text-sky-800">
-                      <span>Part 2 Sealed</span>
-                      <ShieldCheck className="w-3.5 h-3.5 text-sky-700" />
-                    </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-sky-900 mt-1">
-                      {summary.part2Sealed}
-                    </p>
-                  </div>
+                      {summary.part2Sealed > 0 && (
+                        <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200">
+                          <div className="flex items-center justify-between text-xs text-sky-800">
+                            <span>Part 2 Sealed</span>
+                            <ShieldCheck className="w-3.5 h-3.5 text-cyan-600" />
+                          </div>
+                          <p className="text-2xl font-extrabold font-mono-tabular text-sky-900 mt-1">
+                            {summary.part2Sealed}
+                          </p>
+                        </div>
+                      )}
 
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>Scheduled</span>
-                      <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                    </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
-                      {summary.scheduled}
-                    </p>
-                  </div>
+                      {summary.scheduled > 0 && (
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                          <div className="flex items-center justify-between text-xs text-slate-600">
+                            <span>Scheduled</span>
+                            <Calendar className="w-3.5 h-3.5 text-violet-600" />
+                          </div>
+                          <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
+                            {summary.scheduled}
+                          </p>
+                        </div>
+                      )}
 
-                  <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
-                    <div className="flex items-center justify-between text-xs text-amber-900">
-                      <span>Certificates</span>
-                      <Award className="w-3.5 h-3.5 text-amber-700" />
+                      {summary.certificates > 0 && (
+                        <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
+                          <div className="flex items-center justify-between text-xs text-amber-900">
+                            <span>Certificates</span>
+                            <Award className="w-3.5 h-3.5 text-amber-600" />
+                          </div>
+                          <p className="text-2xl font-extrabold font-mono-tabular text-amber-950 mt-1">
+                            {summary.certificates}
+                            <span className="text-xs font-semibold text-amber-700 ml-1">
+                              ({summary.completionRate}%)
+                            </span>
+                          </p>
+                        </div>
+                      )}
                     </div>
-                    <p className="text-2xl font-extrabold font-mono-tabular text-amber-950 mt-1">
-                      {summary.certificates}
-                      <span className="text-xs font-semibold text-amber-700 ml-1">
-                        ({summary.completionRate}%)
-                      </span>
-                    </p>
-                  </div>
-                </div>
 
-                {/* Operational Capacity Row */}
-                <div className="grid grid-cols-2 gap-3 pt-1 text-xs">
-                  <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
-                    <span className="text-slate-600 flex items-center gap-1.5">
-                      <UserCheck className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Active Counselors</span>
-                    </span>
-                    <strong className="font-mono-tabular text-slate-900 text-sm">
-                      {scopedCounselors.length}
-                    </strong>
-                  </div>
-                  <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
-                    <span className="text-slate-600 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                      <span>PMOC Sessions</span>
-                    </span>
-                    <strong className="font-mono-tabular text-slate-900 text-sm">
-                      {scopedSessions.length}
-                    </strong>
-                  </div>
-                </div>
+                    {/* Operational Capacity Row (only show available counselors/sessions) */}
+                    {(scopedCounselors.length > 0 || scopedSessions.length > 0) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs">
+                        {scopedCounselors.length > 0 && (
+                          <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5">
+                              <UserCheck className="w-3.5 h-3.5 text-teal-600" />
+                              <span>Active Counselors</span>
+                            </span>
+                            <strong className="font-mono-tabular text-slate-900 text-sm">
+                              {scopedCounselors.length}
+                            </strong>
+                          </div>
+                        )}
+                        {scopedSessions.length > 0 && (
+                          <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5">
+                              <Calendar className="w-3.5 h-3.5 text-orange-500" />
+                              <span>PMOC Sessions</span>
+                            </span>
+                            <strong className="font-mono-tabular text-slate-900 text-sm">
+                              {scopedSessions.length}
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                {/* Legal Age Track Breakdown */}
-                <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                  <h3 className="text-xs font-bold text-slate-800">
-                    Applicant Age Brackets (Individual Partners Recorded)
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
-                      <span className="text-slate-600">26+ (Standard)</span>
-                      <strong className="font-mono-tabular text-slate-900">
-                        {summary.age26Plus}
-                      </strong>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-sky-50/50 border border-sky-200 flex items-center justify-between">
-                      <span className="text-sky-900">21–25 (Art. 15 Advice)</span>
-                      <strong className="font-mono-tabular text-sky-950">
-                        {summary.age21to25}
-                      </strong>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200 flex items-center justify-between">
-                      <span className="text-amber-900">18–20 (Art. 14 Consent)</span>
-                      <strong className="font-mono-tabular text-amber-950">
-                        {summary.age18to20}
-                      </strong>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-rose-50/60 border border-rose-200 flex items-center justify-between">
-                      <span className="text-rose-800">Under 18 (RA 11596)</span>
-                      <strong className="font-mono-tabular text-rose-900">
-                        {summary.ageUnder18}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
+                    {/* Applicant Legal Age Brackets — Rendered only when partner age/birthdate data is available */}
+                    {summary.ageRecordedCount > 0 && (
+                      <div className="pt-3.5 border-t border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <PieChart className="w-3.5 h-3.5 text-teal-600" />
+                            <span>Applicant Legal Age Distribution</span>
+                          </h3>
+                          <span className="text-[11px] text-slate-500 font-mono-tabular">
+                            {summary.ageRecordedCount} partners
+                          </span>
+                        </div>
+                        <PunchyDonutChart
+                          size={162}
+                          centerLabel="Partners"
+                          data={ageBracketDonutData}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
               </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Municipal Breakdown Table (when inspecting Province or District totals) */}
-      {!activeLgu && scopedMunicipalities.length > 0 && (
-        <div
+      {/* Live Iloilo Provincial / Multi-LGU Coverage Snapshot (hidden when locked to or inspecting 1 municipality) */}
+      {!isSingleMunicipalityLocked && !selectedMunicipalityRecord && provincialSnapshot.activatedLgusTotal > 0 && (
+        <section
           onClick={(e) => e.stopPropagation()}
-          className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+          className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5"
         >
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Municipality-by-Municipality Statistics ({scopedMunicipalities.length})
-              </h2>
-              <p className="text-xs text-slate-500">
-                Click any municipality row to inspect its statistics in detail.
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: Header + Key Coverage Figures */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900">
+                  {hasFullProvinceAccess ? 'Iloilo Provincial Snapshot' : 'Coverage Rollout Snapshot'}
+                </h2>
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                  Live PMOC Coverage
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 border-y border-slate-200/80 divide-x divide-slate-200/80">
+                <div className="py-3.5 pr-3 space-y-0.5">
+                  <p className="text-[11px] text-slate-500">Activated LGUs</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular leading-tight">
+                    {provincialSnapshot.activatedLgusTotal}
+                    {hasFullProvinceAccess && (
+                      <span className="text-xs font-normal text-slate-400 ml-1">
+                        / {provincialSnapshot.totalProvinceLgus}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="py-3.5 pl-4 space-y-0.5">
+                  <p className="text-[11px] text-slate-500">Active Districts</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular leading-tight">
+                    {provincialSnapshot.activeDistrictsCount}
+                    {hasFullProvinceAccess && (
+                      <span className="text-xs font-normal text-slate-400 ml-1">/ 5</span>
+                    )}
+                  </p>
+                </div>
+                <div className="py-3.5 pr-3 border-t border-slate-200/80 space-y-0.5">
+                  <p className="text-[11px] text-slate-500">Couples Served</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular leading-tight">
+                    {provincialSnapshot.couplesServed.toLocaleString()}
+                  </p>
+                </div>
+                <div className="py-3.5 pl-4 border-t border-slate-200/80 space-y-0.5">
+                  <p className="text-[11px] text-slate-500">PMOC Sessions</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular leading-tight">
+                    {provincialSnapshot.sessionsCount.toLocaleString()}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Showing congressional districts with activated LGUs and live PMOC records.
               </p>
             </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                  <th className="py-3 px-4">Municipality</th>
-                  <th className="py-3 px-4">District</th>
-                  <th className="py-3 px-4 text-right">Couples</th>
-                  <th className="py-3 px-4 text-right">Part 1 Done</th>
-                  <th className="py-3 px-4 text-right">Conflicts</th>
-                  <th className="py-3 px-4 text-right">Part 2 Sealed</th>
-                  <th className="py-3 px-4 text-right">Sessions</th>
-                  <th className="py-3 px-4 text-right">Counselors</th>
-                  <th className="py-3 px-4 text-right">Certificates</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {scopedMunicipalities.map((m) => {
-                  const st = statsByMuniId[m.id] || {
-                    couples: 0,
-                    part1Complete: 0,
-                    conflicts: 0,
-                    part2BothSealed: 0,
-                    scheduled: 0,
-                    certificates: 0,
-                    sessions: 0,
-                    counselors: 0,
-                  };
-                  const matchingLgu = ILOILO_MAP_LGUS.find(
-                    (l) =>
-                      l.isProvinceLgu &&
-                      normalizeIloiloLguName(l.name) === normalizeIloiloLguName(m.name)
-                  );
+            {/* Right: Congressional District Breakdown */}
+            <div className="lg:col-span-7 space-y-1.5 lg:border-l lg:border-slate-200/80 lg:pl-6">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pb-1">
+                <span className="font-semibold text-slate-700">Congressional Districts</span>
+                <div className="flex items-center gap-3">
+                  {provincialSnapshot.hasInactiveDistricts && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllDistrictsInSnapshot((v) => !v)}
+                      className="no-print text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                    >
+                      {showAllDistrictsInSnapshot
+                        ? 'Active districts only'
+                        : `Show all ${provincialSnapshot.districtRows.length} districts`}
+                    </button>
+                  )}
+                  <span className="hidden sm:inline">
+                    {canSwitchDistrictInSnapshot ? 'Click to filter map' : 'Rollout coverage'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {(showAllDistrictsInSnapshot || !provincialSnapshot.hasInactiveDistricts
+                  ? provincialSnapshot.districtRows
+                  : provincialSnapshot.activatedDistrictRows
+                ).map((row) => {
+                  const isFocused = effectiveDistrict === row.district;
+                  const pct =
+                    row.total > 0 ? Math.round((row.activated / row.total) * 100) : 0;
+
+                  if (!canSwitchDistrictInSnapshot) {
+                    return (
+                      <div
+                        key={row.district}
+                        className={`py-2 px-2.5 -mx-2.5 rounded-lg flex items-center gap-3 ${
+                          isFocused ? 'bg-slate-100/90 text-slate-900' : 'text-slate-800'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: row.accent }}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold truncate">{row.short}</span>
+                            <span className="tabular-nums text-[11px] text-slate-500 whitespace-nowrap">
+                              {row.activated} / {row.total} LGUs
+                              {row.couples > 0 ? ` · ${row.couples} couples` : ''}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 w-full rounded-full overflow-hidden bg-slate-100">
+                            <div
+                              className="h-full rounded-full transition-all duration-300"
+                              style={{
+                                width: `${pct}%`,
+                                backgroundColor: row.accent,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
 
                   return (
-                    <tr
-                      key={m.id}
+                    <button
+                      key={row.district}
+                      type="button"
                       onClick={() => {
-                        if (matchingLgu) setSelectedLgu(matchingLgu);
+                        setSelectedDistrictScope(isFocused ? 'All Districts' : row.district);
+                        setSelectedLgu(null);
                       }}
-                      className="hover:bg-slate-50 cursor-pointer"
+                      className={`w-full py-2 px-2.5 -mx-2.5 rounded-lg text-left transition cursor-pointer flex items-center gap-3 ${
+                        isFocused
+                          ? 'bg-slate-900 text-white'
+                          : 'hover:bg-slate-50 text-slate-800'
+                      }`}
                     >
-                      <td className="py-3 px-4 font-bold text-slate-900">
-                        {m.name}
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">{m.district}</td>
-                      <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-slate-900">
-                        {st.couples}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-emerald-700 font-semibold">
-                        {st.part1Complete}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-rose-700 font-semibold">
-                        {st.conflicts}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-sky-700 font-semibold">
-                        {st.part2BothSealed}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
-                        {st.sessions}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
-                        {st.counselors}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
-                        {st.certificates}
-                      </td>
-                    </tr>
+                      <span
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: row.accent }}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold truncate">{row.short}</span>
+                          <span
+                            className={`tabular-nums text-[11px] whitespace-nowrap ${
+                              isFocused ? 'text-slate-200' : 'text-slate-500'
+                            }`}
+                          >
+                            {row.activated} / {row.total} LGUs
+                            {row.couples > 0 ? ` · ${row.couples} couples` : ''}
+                          </span>
+                        </div>
+                        <div
+                          className={`mt-1 h-1.5 w-full rounded-full overflow-hidden ${
+                            isFocused ? 'bg-white/20' : 'bg-slate-100'
+                          }`}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: isFocused ? '#ffffff' : row.accent,
+                            }}
+                          />
+                        </div>
+                      </div>
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isFocused ? 'text-white/80' : 'text-slate-400'
+                        }`}
+                      />
+                    </button>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Executive Visual Analytics Charts Row (rendered only when couple records exist) */}
+      {(!activeLgu || selectedMunicipalityRecord) &&
+        (pipelineBarData.length > 0 || trendChartModel.points.length > 0) && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`grid grid-cols-1 ${
+              pipelineBarData.length > 0 && trendChartModel.points.length > 0
+                ? 'lg:grid-cols-2'
+                : ''
+            } gap-6`}
+          >
+            {/* Pipeline Progress Bar Chart (only active stages) */}
+            {pipelineBarData.length > 0 && (
+              <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-blue-600" />
+                      <span>PMOC Workflow Pipeline</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Showing stages with recorded couple progress in {scopeTitle}.
+                    </p>
+                  </div>
+                  {summary.certificates > 0 && (
+                    <span className="font-mono-tabular text-xs font-bold text-slate-900 shrink-0">
+                      {summary.completionRate}% certified
+                    </span>
+                  )}
+                </div>
+
+                <PunchyVerticalBarChart data={pipelineBarData} height={225} />
+              </div>
+            )}
+
+            {/* Dynamic-Range Registration & Certification Trend Line Chart */}
+            {trendChartModel.points.length > 0 && (
+              <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4 text-teal-600" />
+                      <span>{trendChartModel.title}</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">{trendChartModel.subtitle}</p>
+                  </div>
+                  <span className="font-mono-tabular text-xs font-semibold text-slate-600 shrink-0">
+                    {trendChartModel.totalRegistered} reg
+                    {trendChartModel.hasCertifiedData
+                      ? ` · ${trendChartModel.totalCertified} cert`
+                      : ''}
+                  </span>
+                </div>
+
+                <PunchyTrendLineChart
+                  data={trendChartModel.points}
+                  seriesALabel="Couples Registered"
+                  seriesBLabel="Certificates Issued"
+                  seriesAColor="var(--chart-c1, #0D9488)"
+                  seriesBColor="var(--chart-c3, #F97316)"
+                  showSeriesB={trendChartModel.hasCertifiedData}
+                  height={225}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* Municipality Comparison Chart + Data-Adaptive Table (only when 2+ municipalities exist in scope) */}
+      {!activeLgu && scopedMunicipalities.length >= 2 && (
+        <div onClick={(e) => e.stopPropagation()} className="space-y-6">
+          {/* Active Municipality Horizontal Bar Chart (shown only when couples exist across municipalities) */}
+          {activeMunicipalityBarData.length > 0 && (
+            <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-orange-500" />
+                    <span>Active Municipality Case Volume</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ranks only municipalities with recorded couples in {scopeTitle}.
+                  </p>
+                </div>
+                <span className="font-mono-tabular text-xs font-semibold text-slate-600">
+                  {activeMunicipalityBarData.length} of {scopedMunicipalities.length} with records
+                </span>
+              </div>
+
+              <PunchyHorizontalBarChart data={activeMunicipalityBarData} />
+            </div>
+          )}
+
+          {/* Interactive Municipality-by-Municipality Table (sorted by data, dynamic non-zero columns) */}
+          <div className="chart-print-card bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Municipality Statistics ({municipalityTableModel.rows.length}
+                  {municipalityTableModel.hasHiddenEmptyRows && !showEmptyMunicipalitiesInTable
+                    ? ` of ${municipalityTableModel.allCount} active`
+                    : ''}
+                  )
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Sorted by recorded activity. Click any municipality row to inspect its details.
+                </p>
+              </div>
+              {municipalityTableModel.hasHiddenEmptyRows && (
+                <button
+                  type="button"
+                  onClick={() => setShowEmptyMunicipalitiesInTable((v) => !v)}
+                  className="no-print self-start sm:self-auto px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+                >
+                  {showEmptyMunicipalitiesInTable
+                    ? `With Data Only (${municipalityTableModel.withDataCount})`
+                    : `Show All Activated (${municipalityTableModel.allCount})`}
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                    <th className="py-3 px-4">Municipality</th>
+                    <th className="py-3 px-4">District</th>
+                    <th className="py-3 px-4 text-right">Couples</th>
+                    {municipalityTableModel.showPart1 && (
+                      <th className="py-3 px-4 text-right">Part 1 Done</th>
+                    )}
+                    {municipalityTableModel.showConflicts && (
+                      <th className="py-3 px-4 text-right">Conflicts</th>
+                    )}
+                    {municipalityTableModel.showPart2 && (
+                      <th className="py-3 px-4 text-right">Part 2 Sealed</th>
+                    )}
+                    {municipalityTableModel.showSessions && (
+                      <th className="py-3 px-4 text-right">Sessions</th>
+                    )}
+                    {municipalityTableModel.showCounselors && (
+                      <th className="py-3 px-4 text-right">Counselors</th>
+                    )}
+                    {municipalityTableModel.showCertificates && (
+                      <th className="py-3 px-4 text-right">Certificates</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {municipalityTableModel.rows.map(({ muni: m, stats: st }) => {
+                    const matchingLgu = ILOILO_MAP_LGUS.find(
+                      (l) =>
+                        l.isProvinceLgu &&
+                        normalizeIloiloLguName(l.name) === normalizeIloiloLguName(m.name)
+                    );
+
+                    return (
+                      <tr
+                        key={m.id}
+                        onClick={() => {
+                          if (matchingLgu) setSelectedLgu(matchingLgu);
+                        }}
+                        className="hover:bg-slate-50 cursor-pointer"
+                      >
+                        <td className="py-3 px-4 font-bold text-slate-900">{m.name}</td>
+                        <td className="py-3 px-4 text-slate-600">{m.district}</td>
+                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-slate-900">
+                          {st.couples}
+                        </td>
+                        {municipalityTableModel.showPart1 && (
+                          <td className="py-3 px-4 text-right font-mono-tabular text-emerald-700 font-semibold">
+                            {st.part1Complete}
+                          </td>
+                        )}
+                        {municipalityTableModel.showConflicts && (
+                          <td className="py-3 px-4 text-right font-mono-tabular text-rose-700 font-semibold">
+                            {st.conflicts}
+                          </td>
+                        )}
+                        {municipalityTableModel.showPart2 && (
+                          <td className="py-3 px-4 text-right font-mono-tabular text-sky-700 font-semibold">
+                            {st.part2BothSealed}
+                          </td>
+                        )}
+                        {municipalityTableModel.showSessions && (
+                          <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
+                            {st.sessions}
+                          </td>
+                        )}
+                        {municipalityTableModel.showCounselors && (
+                          <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
+                            {st.counselors}
+                          </td>
+                        )}
+                        {municipalityTableModel.showCertificates && (
+                          <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
+                            {st.certificates}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Question-by-Question Answer Statistics (auto-tabulated from active form questions) */}
+      {/* Question-by-Question Answer Charts (only chosen answers displayed) */}
       <QuestionAnswerAnalyticsCard
         couples={scopedCouples}
         forms={forms}
-        activeForm={activeForm}
+        activeForm={scopedActiveForm}
         scopeLabel={scopeTitle}
+        activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
       />
 
-      {/* Special PMOC Calendar & Philippine Marriage, Love & Counseling Almanac */}
-      <PMOCCalendarCard
-        sessions={scopedSessions}
-        municipalities={municipalities}
-        activeMunicipalityName={
-          selectedMunicipalityRecord?.name || activeLgu?.name || null
+      {/* Special PMOC Calendar & Philippine Marriage, Love & Counseling Almanac (interactive screen tool) */}
+      <div className="no-print">
+        <PMOCCalendarCard
+          sessions={scopedSessions}
+          municipalities={municipalities}
+          activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
+        />
+      </div>
+
+      {/* Official Monthly / Quarterly / Annual Report & Excel/CSV/PDF Export Modal */}
+      <OfficialPMOCReportModal
+        isOpen={showOfficialReportModal}
+        onClose={() => setShowOfficialReportModal(false)}
+        scopedMunicipalities={
+          scopedMunicipalities.length > 0 ? scopedMunicipalities : visibleMunicipalities
         }
+        allMunicipalities={municipalities}
+        couples={couples}
+        sessions={sessions}
+        counselors={counselors}
+        counselorLendings={counselorLendings}
+        scopeLevel={
+          selectedMunicipalityRecord || scopedMunicipalities.length === 1
+            ? 'Municipality'
+            : effectiveDistrict !== 'All Districts' ||
+              (isEffectiveDistrictSupervisor && !hasFullProvinceAccess)
+            ? 'District'
+            : 'Province'
+        }
+        scopeTitle={
+          selectedMunicipalityRecord
+            ? selectedMunicipalityRecord.name
+            : scopeTitle
+        }
+        preparedByName={currentUser?.name || 'i-UPOD Staff'}
+        preparedByRole={
+          isSuperAdmin
+            ? 'Super Admin'
+            : isProvinceManager
+            ? isTempDistrictSupervisor
+              ? 'Province Manager · Temp. District Supervisor'
+              : 'Province Manager'
+            : isDistrictSupervisor
+            ? 'District Supervisor'
+            : isMunicipalEncoder
+            ? isTempDistrictSupervisor
+              ? 'Municipal Encoder · Temp. District Supervisor'
+              : 'Municipal Encoder'
+            : 'Assistant Encoder'
+        }
+        isSandboxMode={isEffectiveSandboxMode}
       />
     </div>
   );

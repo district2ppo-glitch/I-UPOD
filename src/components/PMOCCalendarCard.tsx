@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Municipality, PMOCSession } from '../types';
+import { useIUPOD } from '../context/IUPODContext';
 import {
   CALENDAR_DATA_SOURCES,
   CalendarLoveFact,
@@ -41,6 +42,7 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
   municipalities,
   activeMunicipalityName = null,
 }) => {
+  const { almanacVersion } = useIUPOD();
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => formatIsoDateLocal(today), [today]);
 
@@ -91,7 +93,7 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
       });
     }
     return cells;
-  }, [viewMonth, activeMunicipalityName]);
+  }, [viewMonth, activeMunicipalityName, almanacVersion]);
 
   const selectedDateObj = useMemo(() => {
     const [y, m, d] = selectedIso.split('-').map(Number);
@@ -101,16 +103,15 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
 
   const selectedSessions = sessionsByDate.get(selectedIso) || [];
 
-  // Static Dashboard Facts: if the concerned municipality has its own celebration/fiesta/foundation day
-  // on this date, display ONLY its municipal fact(s) instead of other usual facts.
-  // Multiple facts on the same date appear randomized per municipality.
+  // Daily Almanac Facts: municipal celebrations appear pinned first, followed by
+  // balanced multi-category Philippine marriage, love, law, and PMOC counseling facts.
   const dailyFacts = useMemo(
     () =>
       getFactsForDateAndMunicipality(selectedDateObj, {
         municipalityName: activeMunicipalityName,
-        mode: 'exclusive',
+        mode: 'priority_all',
       }),
-    [selectedDateObj, activeMunicipalityName]
+    [selectedDateObj, activeMunicipalityName, almanacVersion]
   );
 
   const upcomingSessions = useMemo(() => {
@@ -377,7 +378,7 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
           </div>
         </div>
 
-        {/* Right: Static Daily Facts (Municipal Priority Exclusive when applicable) */}
+        {/* Right: Multi-Category Daily Facts (with Municipal Celebrations Pinned First) */}
         <div className="lg:col-span-7 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
@@ -388,7 +389,7 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
               )}
               <span>
                 {showingMunicipalExclusive && activeMunicipalityName
-                  ? `${activeMunicipalityName} Special Celebration`
+                  ? `${activeMunicipalityName} Celebration & Daily Almanac`
                   : selectedIso === todayIso
                   ? 'Today’s Philippine Love, Marriage & Counseling Facts'
                   : `Marriage & Counseling Almanac · ${selectedDateObj.toLocaleDateString('en-PH', {
@@ -397,9 +398,12 @@ export const PMOCCalendarCard: React.FC<PMOCCalendarCardProps> = ({
                     })}`}
               </span>
             </h3>
-            <span className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
+            <span className="text-[11px] font-medium font-mono-tabular text-slate-500 flex items-center gap-1 shrink-0">
               <Sparkles className="w-3 h-3 text-amber-600" />
-              <span>{activeMunicipalityName || '366-Day Almanac'}</span>
+              <span>
+                {dailyFacts.length} {dailyFacts.length === 1 ? 'fact' : 'facts'} ·{' '}
+                {activeMunicipalityName || '366-Day Almanac'}
+              </span>
             </span>
           </div>
 

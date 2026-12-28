@@ -1,0 +1,3045 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { useIUPOD } from '../context/IUPODContext';
+import {
+  CertificateDesign,
+  CertificateSignatorySnapshot,
+  CertificateType,
+  CoupleRecord,
+  IssuedCertificate,
+  PMOCSession,
+  ReleasedCertificateSnapshot,
+} from '../types';
+import { DEFAULT_CERTIFICATE_DESIGN } from '../lib/supabaseService';
+import {
+  buildCertificateVerificationUrl,
+  getCertificateTypeLabel,
+  normalizeValidityDays,
+} from '../utils/certificateVerification';
+import {
+  countAccreditedCounselors,
+  getEffectiveCertificateLayout,
+  getMinimumCounselorCount,
+  isCouplePart2Completed,
+  isMandatoryCounselingCouple,
+  resolveCoupleCertificateData,
+  resolveCouplePartnerAges,
+  resolveInitialCertificateSignatories,
+} from '../utils/certificateLayout';
+import {
+  CounselorFaceFrame,
+  SessionCounselorMovingStrip,
+} from './CounselorMovingCards';
+import {
+  MunicipalityLogoBadge,
+  resolveSessionTeamCounselors,
+} from './DistrictScheduleCalendar';
+import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
+import {
+  AlertCircle,
+  ArrowDownRight,
+  ArrowRight,
+  Award,
+  Calendar,
+  CheckCheck,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  ExternalLink,
+  FileBadge2,
+  FlaskConical,
+  GripVertical,
+  Loader2,
+  MapPin,
+  Plus,
+  Printer,
+  RotateCw,
+  Save,
+  Search,
+  UserCheck,
+  UserMinus,
+  Users,
+  X,
+} from 'lucide-react';
+
+type PrintTrackFilter = 'all' | 'orientation' | 'counseling';
+
+interface PMOCHubProps {
+  onOpenCertificateStudio?: (couple: CoupleRecord, certType: CertificateType) => void;
+  onGoToSchedules: () => void;
+  onGoToCertificatesReleased?: () => void;
+}
+
+interface ReadyToPrintItem {
+  key: string;
+  couple: CoupleRecord;
+  certType: CertificateType;
+  cert: IssuedCertificate | null;
+  session: PMOCSession | null;
+  attendedAt?: string;
+}
+
+function getActiveCertForTrack(
+  couple: CoupleRecord,
+  certType: CertificateType
+): IssuedCertificate | null {
+  const cert =
+    certType === 'counseling'
+      ? couple.counselingCertificate ||
+        (couple.certificate?.certificateType === 'counseling' ? couple.certificate : undefined)
+      : couple.orientationCertificate ||
+        (couple.certificate && couple.certificate.certificateType !== 'counseling'
+          ? couple.certificate
+          : undefined);
+  if (!cert || cert.revokedAt) return null;
+  return cert;
+}
+
+function parseSessionDateRef(dateStr?: string): Date {
+  if (!dateStr) return new Date();
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+export const PMOCHub: React.FC<PMOCHubProps> = ({
+  onOpenCertificateStudio,
+  onGoToSchedules,
+  onGoToCertificatesReleased,
+}) => {
+  const {
+    municipalities,
+    visibleMunicipalities,
+    activeMunicipalityId,
+    isSuperAdmin,
+    isViewOnly,
+    isMunicipalAssistant,
+    isEffectiveDistrictSupervisor,
+    isTempDistrictSupervisor,
+    isEffectiveSandboxMode,
+    sessions,
+    couples,
+    counselors,
+    counselorLendings,
+    forms,
+    activeForm,
+    canOperateAsEncoderInMunicipality,
+    canAssignCounselorsInMunicipality,
+    enrollCoupleInSession,
+    unenrollCoupleFromSession,
+    assignCounselorToSession,
+    removeCounselorFromSession,
+    updateCoupleAttendance,
+    issueCoupleCertificate,
+    markCertificatePrinted,
+  } = useIUPOD();
+
+  const prefersReducedMotion = useReducedMotion();
+
+  const canOperateCouplesInMuni = (muniId: string): boolean => {
+    if (isSuperAdmin) return true;
+    if (isMunicipalAssistant) return true; // Assistant is strictly locked to home municipality in context
+    return canOperateAsEncoderInMunicipality(muniId);
+  };
+
+  const canMoveCouplesToPmcInMuni = (muniId: string): boolean => {
+    if (isSuperAdmin) return true;
+    if (isMunicipalAssistant) return false;
+    return canOperateAsEncoderInMunicipality(muniId);
+  };
+
+  const canOpenStudioInMuni = (muniId: string): boolean =>
+    Boolean(onOpenCertificateStudio) &&
+    !isMunicipalAssistant &&
+    (isSuperAdmin || canOperateAsEncoderInMunicipality(muniId));
+
+  const canDragDeckCounselors =
+    activeMunicipalityId !== 'all'
+      ? canAssignCounselorsInMunicipality(activeMunicipalityId)
+      : isSuperAdmin || isEffectiveDistrictSupervisor || (!isViewOnly && !isMunicipalAssistant);
+
+  const visibleMuniIdSet = useMemo(
+    () => new Set(visibleMunicipalities.map((m) => m.id)),
+    [visibleMunicipalities]
+  );
+
+  const muniById = useMemo(
+    () => new Map(municipalities.map((m) => [m.id, m])),
+    [municipalities]
+  );
+
+  const scopedSessionsInScope = useMemo(() => {
+    return activeMunicipalityId === 'all'
+      ? isSuperAdmin
+        ? sessions
+        : sessions.filter((s) => visibleMuniIdSet.has(s.municipalityId))
+      : sessions.filter((s) => s.municipalityId === activeMunicipalityId);
+  }, [sessions, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const pendingApprovalCount = useMemo(
+    () => scopedSessionsInScope.filter((s) => Boolean(s.pendingApproval)).length,
+    [scopedSessionsInScope]
+  );
+
+  const scopedSessions = useMemo(() => {
+    const base = scopedSessionsInScope.filter((s) => !s.pendingApproval);
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return [...base].sort((a, b) => {
+      const aCancelled = a.status === 'Cancelled' ? 1 : 0;
+      const bCancelled = b.status === 'Cancelled' ? 1 : 0;
+      if (aCancelled !== bCancelled) return aCancelled - bCancelled;
+
+      const aUpcoming = a.date >= todayIso ? 0 : 1;
+      const bUpcoming = b.date >= todayIso ? 0 : 1;
+      if (aUpcoming !== bUpcoming) return aUpcoming - bUpcoming;
+
+      if (aUpcoming === 0) {
+        if (a.date !== b.date) return a.date.localeCompare(b.date);
+        return a.startTime.localeCompare(b.startTime);
+      }
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return b.startTime.localeCompare(a.startTime);
+    });
+  }, [scopedSessionsInScope]);
+
+  const scopedCouples = useMemo(() => {
+    if (activeMunicipalityId === 'all') {
+      if (isSuperAdmin) return couples;
+      return couples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
+    }
+    return couples.filter((c) => c.municipalityId === activeMunicipalityId);
+  }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const enrolledCoupleIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sessions) {
+      if (s.status === 'Cancelled') continue;
+      for (const cid of s.enrolledCoupleIds) {
+        set.add(cid);
+      }
+    }
+    return set;
+  }, [sessions]);
+
+  const sessionForCouple = (cp: CoupleRecord): PMOCSession | null => {
+    if (cp.scheduledSessionId) {
+      const direct = sessions.find((s) => s.id === cp.scheduledSessionId);
+      if (direct) return direct;
+    }
+    return sessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) || null;
+  };
+
+  // Column & Counselor Deck filters
+  const [col1Search, setCol1Search] = useState('');
+  const [col2Search, setCol2Search] = useState('');
+  const [col3TrackFilter, setCol3TrackFilter] = useState<PrintTrackFilter>('all');
+  const [col3Search, setCol3Search] = useState('');
+  const [counselorSearch, setCounselorSearch] = useState('');
+  const [includeDistrictCounselors, setIncludeDistrictCounselors] = useState(
+    isEffectiveDistrictSupervisor
+  );
+
+  useEffect(() => {
+    if (isEffectiveDistrictSupervisor) {
+      setIncludeDistrictCounselors(true);
+    }
+  }, [isEffectiveDistrictSupervisor]);
+
+  // Drag-and-drop state (Couples -> Schedule & Counselors -> Schedule)
+  const [draggingCoupleId, setDraggingCoupleId] = useState<string | null>(null);
+  const [draggingCounselorId, setDraggingCounselorId] = useState<string | null>(null);
+  const [dragOverSessionId, setDragOverSessionId] = useState<string | null>(null);
+  const [dragOverCounselorTarget, setDragOverCounselorTarget] = useState<{
+    sessionId: string;
+    lane: 'orientation' | 'counseling';
+  } | null>(null);
+  const [busyEnrollId, setBusyEnrollId] = useState<string | null>(null);
+  const [busyCounselorKey, setBusyCounselorKey] = useState<string | null>(null);
+
+  // Flipped Big Schedule Card Modal state
+  const [flippedSessionId, setFlippedSessionId] = useState<string | null>(null);
+  const [attendanceSheetSessionId, setAttendanceSheetSessionId] = useState<string | null>(null);
+  const [busyAttendanceId, setBusyAttendanceId] = useState<string | null>(null);
+  const [busyBulkPmo, setBusyBulkPmo] = useState(false);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [draggingModalCoupleId, setDraggingModalCoupleId] = useState<string | null>(null);
+  const [dragOverAfternoonZone, setDragOverAfternoonZone] = useState(false);
+  const [draggingModalCounselorId, setDraggingModalCounselorId] = useState<string | null>(null);
+  const [dragOverCounselorSidebarLane, setDragOverCounselorSidebarLane] = useState<
+    'orientation' | 'counseling' | null
+  >(null);
+  const [showAfternoonCounselorAdd, setShowAfternoonCounselorAdd] = useState(false);
+
+  // Printing & Certificate Release state
+  const [busyIssueKey, setBusyIssueKey] = useState<string | null>(null);
+  const [busyConfirmPrint, setBusyConfirmPrint] = useState(false);
+  const [didTriggerBrowserPrint, setDidTriggerBrowserPrint] = useState(false);
+  const [printModal, setPrintModal] = useState<{
+    coupleId: string;
+    certType: CertificateType;
+    signatories: CertificateSignatorySnapshot[];
+  } | null>(null);
+  const [printQrDataUrl, setPrintQrDataUrl] = useState('');
+
+  const [hubNotice, setHubNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    studioCouple?: CoupleRecord;
+    studioCertType?: CertificateType;
+    showReleasedLink?: boolean;
+  } | null>(null);
+
+  // Reset modal-specific transient UI when switching flipped schedule
+  useEffect(() => {
+    setDraggingModalCoupleId(null);
+    setDragOverAfternoonZone(false);
+    setDraggingModalCounselorId(null);
+    setDragOverCounselorSidebarLane(null);
+    setShowAfternoonCounselorAdd(false);
+  }, [flippedSessionId]);
+
+  // Close flipped modal on Escape
+  useEffect(() => {
+    if (!flippedSessionId && !printModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (printModal) {
+          setPrintModal(null);
+        } else if (flippedSessionId) {
+          setFlippedSessionId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [flippedSessionId, printModal]);
+
+  // COLUMN 1: Part 2 Completed & Unscheduled Couples
+  const part2UnscheduledAll = useMemo(() => {
+    return scopedCouples
+      .filter((cp) => {
+        if (!isCouplePart2Completed(cp)) return false;
+        if (cp.scheduledSessionId && sessions.some((s) => s.id === cp.scheduledSessionId && s.status !== 'Cancelled')) {
+          return false;
+        }
+        if (enrolledCoupleIdSet.has(cp.id)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aTime = a.intake.part2BrideSubmittedAt || a.intake.part2GroomSubmittedAt || a.updatedAt;
+        const bTime = b.intake.part2BrideSubmittedAt || b.intake.part2GroomSubmittedAt || b.updatedAt;
+        return bTime.localeCompare(aTime);
+      });
+  }, [scopedCouples, sessions, enrolledCoupleIdSet]);
+
+  const col1Couples = useMemo(() => {
+    const q = col1Search.trim().toLowerCase();
+    if (!q) return part2UnscheduledAll;
+    return part2UnscheduledAll.filter((cp) => {
+      const mName = muniById.get(cp.municipalityId)?.name || '';
+      return (
+        cp.groomLabel.toLowerCase().includes(q) ||
+        cp.brideLabel.toLowerCase().includes(q) ||
+        cp.registrationNo.toLowerCase().includes(q) ||
+        mName.toLowerCase().includes(q)
+      );
+    });
+  }, [part2UnscheduledAll, col1Search, muniById]);
+
+  // COLUMN 2: Available Schedules
+  const col2Sessions = useMemo(() => {
+    const q = col2Search.trim().toLowerCase();
+    if (!q) return scopedSessions;
+    return scopedSessions.filter((s) => {
+      const mName = muniById.get(s.municipalityId)?.name || '';
+      return (
+        s.sessionCode.toLowerCase().includes(q) ||
+        s.date.toLowerCase().includes(q) ||
+        s.venue.toLowerCase().includes(q) ||
+        s.track.toLowerCase().includes(q) ||
+        mName.toLowerCase().includes(q)
+      );
+    });
+  }, [scopedSessions, col2Search, muniById]);
+
+  // COLUMN 3: Ready to Print (attendance confirmed, NOT yet confirmed printed)
+  const readyToPrintAll = useMemo<ReadyToPrintItem[]>(() => {
+    const items: ReadyToPrintItem[] = [];
+    for (const cp of scopedCouples) {
+      const att = cp.intake.sessionAttendance;
+      const cpSession = sessionForCouple(cp);
+
+      if (att?.orientationAttended) {
+        const pmoCert = getActiveCertForTrack(cp, 'orientation');
+        if (!pmoCert?.printedAt) {
+          items.push({
+            key: `${cp.id}-orientation`,
+            couple: cp,
+            certType: 'orientation',
+            cert: pmoCert,
+            session: cpSession,
+            attendedAt: att.orientationAttendedAt || cp.updatedAt,
+          });
+        }
+      }
+
+      if (att?.counselingAttended) {
+        const pmcCert = getActiveCertForTrack(cp, 'counseling');
+        if (!pmcCert?.printedAt) {
+          items.push({
+            key: `${cp.id}-counseling`,
+            couple: cp,
+            certType: 'counseling',
+            cert: pmcCert,
+            session: cpSession,
+            attendedAt: att.counselingAttendedAt || cp.updatedAt,
+          });
+        }
+      }
+    }
+
+    return items.sort((a, b) => (b.attendedAt || '').localeCompare(a.attendedAt || ''));
+  }, [scopedCouples, sessions]);
+
+  const col3Items = useMemo(() => {
+    const q = col3Search.trim().toLowerCase();
+    return readyToPrintAll.filter((item) => {
+      if (col3TrackFilter !== 'all' && item.certType !== col3TrackFilter) return false;
+      if (!q) return true;
+      const mName = muniById.get(item.couple.municipalityId)?.name || '';
+      return (
+        item.couple.groomLabel.toLowerCase().includes(q) ||
+        item.couple.brideLabel.toLowerCase().includes(q) ||
+        item.couple.registrationNo.toLowerCase().includes(q) ||
+        (item.cert?.controlNumber || '').toLowerCase().includes(q) ||
+        mName.toLowerCase().includes(q)
+      );
+    });
+  }, [readyToPrintAll, col3TrackFilter, col3Search, muniById]);
+
+  const releasedCount = useMemo(() => {
+    let count = 0;
+    for (const cp of scopedCouples) {
+      const pmo = getActiveCertForTrack(cp, 'orientation');
+      const pmc = getActiveCertForTrack(cp, 'counseling');
+      if (pmo?.printedAt) count += 1;
+      if (pmc?.printedAt) count += 1;
+    }
+    return count;
+  }, [scopedCouples]);
+
+  const totalEnrolledAcrossActiveSessions = useMemo(() => {
+    return scopedSessions
+      .filter((s) => s.status !== 'Cancelled')
+      .reduce((sum, s) => sum + s.enrolledCoupleIds.length, 0);
+  }, [scopedSessions]);
+
+  // Scoped active counselors for the PMOC Hub Draggable Counselor Deck
+  const activeScopeDistrict = useMemo(() => {
+    if (activeMunicipalityId !== 'all') {
+      return muniById.get(activeMunicipalityId)?.district || null;
+    }
+    return null;
+  }, [activeMunicipalityId, muniById]);
+
+  const lentToActiveMuniMap = useMemo(() => {
+    const map = new Map<string, (typeof counselorLendings)[number]>();
+    for (const l of counselorLendings) {
+      if (activeMunicipalityId === 'all') {
+        if (isSuperAdmin || visibleMuniIdSet.has(l.toMunicipalityId)) {
+          if (!map.has(l.counselorId)) map.set(l.counselorId, l);
+        }
+      } else if (l.toMunicipalityId === activeMunicipalityId) {
+        map.set(l.counselorId, l);
+      }
+    }
+    return map;
+  }, [counselorLendings, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const municipalDeckCounselors = useMemo(() => {
+    return counselors
+      .filter((c) => {
+        if (c.status !== 'Active') return false;
+        if (activeMunicipalityId === 'all') {
+          return isSuperAdmin
+            ? true
+            : visibleMuniIdSet.has(c.municipalityId) || lentToActiveMuniMap.has(c.id);
+        }
+        return c.municipalityId === activeMunicipalityId || lentToActiveMuniMap.has(c.id);
+      })
+      .sort((a, b) => {
+        const aLocal =
+          activeMunicipalityId === 'all' || a.municipalityId === activeMunicipalityId ? 0 : 1;
+        const bLocal =
+          activeMunicipalityId === 'all' || b.municipalityId === activeMunicipalityId ? 0 : 1;
+        if (aLocal !== bLocal) return aLocal - bLocal;
+        return a.name.localeCompare(b.name);
+      });
+  }, [counselors, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet, lentToActiveMuniMap]);
+
+  const districtDeckCounselors = useMemo(() => {
+    if (!activeScopeDistrict) return municipalDeckCounselors;
+    const districtMuniIds = new Set(
+      municipalities.filter((m) => m.district === activeScopeDistrict).map((m) => m.id)
+    );
+    return counselors
+      .filter(
+        (c) =>
+          c.status === 'Active' &&
+          (districtMuniIds.has(c.municipalityId) || lentToActiveMuniMap.has(c.id))
+      )
+      .sort((a, b) => {
+        const aRank =
+          a.municipalityId === activeMunicipalityId ? 0 : lentToActiveMuniMap.has(a.id) ? 1 : 2;
+        const bRank =
+          b.municipalityId === activeMunicipalityId ? 0 : lentToActiveMuniMap.has(b.id) ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.name.localeCompare(b.name);
+      });
+  }, [
+    counselors,
+    municipalities,
+    activeScopeDistrict,
+    activeMunicipalityId,
+    municipalDeckCounselors,
+    lentToActiveMuniMap,
+  ]);
+
+  const deckCounselors = useMemo(() => {
+    const base =
+      includeDistrictCounselors && districtDeckCounselors.length > municipalDeckCounselors.length
+        ? districtDeckCounselors
+        : municipalDeckCounselors;
+    const q = counselorSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((c) => {
+      const mName = muniById.get(c.municipalityId)?.name || '';
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.title.toLowerCase().includes(q) ||
+        c.department.toLowerCase().includes(q) ||
+        (c.accreditationNumber || '').toLowerCase().includes(q) ||
+        mName.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    includeDistrictCounselors,
+    districtDeckCounselors,
+    municipalDeckCounselors,
+    counselorSearch,
+    muniById,
+  ]);
+
+  const draggingCouple = useMemo(
+    () => (draggingCoupleId ? couples.find((c) => c.id === draggingCoupleId) || null : null),
+    [draggingCoupleId, couples]
+  );
+
+  const draggingCounselor = useMemo(
+    () => (draggingCounselorId ? counselors.find((c) => c.id === draggingCounselorId) || null : null),
+    [draggingCounselorId, counselors]
+  );
+
+  // Assign couple to schedule (via drag-drop OR accessible dropdown)
+  const handleAssignCoupleToSession = async (session: PMOCSession, coupleId: string) => {
+    if (!canOperateCouplesInMuni(session.municipalityId)) return;
+    const couple = couples.find((c) => c.id === coupleId);
+    if (!couple) return;
+    setHubNotice(null);
+
+    if (session.status === 'Cancelled') {
+      setHubNotice({
+        type: 'err',
+        text: `Schedule ${session.sessionCode} is cancelled and cannot accept couples.`,
+      });
+      return;
+    }
+
+    if (couple.municipalityId !== session.municipalityId) {
+      const coupleMuni = muniById.get(couple.municipalityId)?.name || 'their municipality';
+      const sessionMuni = muniById.get(session.municipalityId)?.name || 'this schedule';
+      setHubNotice({
+        type: 'err',
+        text: `Cannot place ${couple.groomLabel} & ${couple.brideLabel} (${coupleMuni}) into ${session.sessionCode} (${sessionMuni}). Drop onto a schedule in ${coupleMuni}.`,
+      });
+      return;
+    }
+
+    if (couple.status === 'Conflict Detected') {
+      setHubNotice({
+        type: 'err',
+        text: `Resolve the Part 1 discrepancy for ${couple.groomLabel} & ${couple.brideLabel} first before scheduling.`,
+      });
+      return;
+    }
+
+    if (
+      !session.enrolledCoupleIds.includes(couple.id) &&
+      session.enrolledCoupleIds.length >= session.maxCapacity
+    ) {
+      setHubNotice({
+        type: 'err',
+        text: `Schedule ${session.sessionCode} is already at full capacity (${session.maxCapacity}/${session.maxCapacity}).`,
+      });
+      return;
+    }
+
+    setBusyEnrollId(couple.id);
+    await enrollCoupleInSession(session.id, couple.id);
+    setBusyEnrollId(null);
+    setHubNotice({
+      type: 'ok',
+      text: `${couple.groomLabel} & ${couple.brideLabel} assigned to ${session.sessionCode} (${session.date}). Click the schedule card to confirm attendance.`,
+    });
+  };
+
+  // Assign counselor to schedule (Morning Orientation PMO or Afternoon Counseling PMC)
+  const handleAssignCounselorToSchedule = async (
+    session: PMOCSession,
+    counselorId: string,
+    preferredLane?: 'orientation' | 'counseling'
+  ) => {
+    if (!canAssignCounselorsInMunicipality(session.municipalityId)) return;
+    const counselor = counselors.find((c) => c.id === counselorId);
+    if (!counselor) return;
+    setHubNotice(null);
+
+    if (session.status === 'Cancelled') {
+      setHubNotice({
+        type: 'err',
+        text: `Schedule ${session.sessionCode} is cancelled and cannot accept counselor assignments.`,
+      });
+      return;
+    }
+
+    const team = resolveSessionTeamCounselors(session, counselors);
+    const alreadyInPmo = team.orientation.some((c) => c.id === counselor.id);
+    const alreadyInPmc = team.counseling.some((c) => c.id === counselor.id);
+    const targetLane: 'orientation' | 'counseling' =
+      preferredLane || (alreadyInPmo && !alreadyInPmc ? 'counseling' : 'orientation');
+
+    const busyKey = `${session.id}-${counselor.id}-${targetLane}`;
+    setBusyCounselorKey(busyKey);
+    const res = await assignCounselorToSession(session.id, counselor.id, targetLane);
+    setBusyCounselorKey(null);
+
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Could not assign counselor to schedule.',
+      });
+      return;
+    }
+
+    const laneLabel =
+      targetLane === 'counseling' ? 'Afternoon Counseling (PMC)' : 'Morning Orientation (PMO)';
+
+    if (res.alreadyAssigned) {
+      setHubNotice({
+        type: 'ok',
+        text: `${counselor.name} is already assigned to ${laneLabel} for ${session.sessionCode}.`,
+      });
+      return;
+    }
+
+    // Check if the counselor is also scheduled in another municipality on the same date
+    const otherSession = sessions.find(
+      (s) =>
+        s.id !== session.id &&
+        s.status !== 'Cancelled' &&
+        s.date === session.date &&
+        ((s.orientationCounselorIds || []).includes(counselor.id) ||
+          (s.counselingCounselorIds || []).includes(counselor.id) ||
+          s.leadCounselorId === counselor.id)
+    );
+    const otherMuniName = otherSession
+      ? muniById.get(otherSession.municipalityId)?.name || 'another municipality'
+      : null;
+
+    setHubNotice({
+      type: 'ok',
+      text: otherMuniName
+        ? `Assigned ${counselor.name} to ${laneLabel} on ${session.sessionCode} (${session.date}). Note: also booked in ${otherMuniName} on this date.`
+        : `Assigned ${counselor.name} to ${laneLabel} on ${session.sessionCode} (${session.date}).`,
+    });
+  };
+
+  const handleRemoveCounselorFromSchedule = async (
+    session: PMOCSession,
+    counselorId: string,
+    lane: 'orientation' | 'counseling'
+  ) => {
+    if (!canAssignCounselorsInMunicipality(session.municipalityId)) return;
+    const counselor = counselors.find((c) => c.id === counselorId);
+    setBusyCounselorKey(`${session.id}-${counselorId}-${lane}`);
+    const res = await removeCounselorFromSession(session.id, counselorId, lane);
+    setBusyCounselorKey(null);
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Could not remove counselor from schedule.',
+      });
+      return;
+    }
+    const laneLabel =
+      lane === 'counseling' ? 'Afternoon Counseling (PMC)' : 'Morning Orientation (PMO)';
+    setHubNotice({
+      type: 'ok',
+      text: `Removed ${counselor?.name || 'counselor'} from ${laneLabel} on ${session.sessionCode}.`,
+    });
+  };
+
+  // Move enrolled couple into Afternoon Counseling (PMC) via drag-and-drop or button
+  const handleMoveCoupleToAfternoonPmc = async (cp: CoupleRecord) => {
+    if (!canMoveCouplesToPmcInMuni(cp.municipalityId)) return;
+    setHubNotice(null);
+    setBusyAttendanceId(cp.id);
+    const res = await updateCoupleAttendance(cp.id, { counselingAssigned: true });
+    setBusyAttendanceId(null);
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Could not move couple to Afternoon Counseling.',
+      });
+      return;
+    }
+    setHubNotice({
+      type: 'ok',
+      text: `Moved ${cp.groomLabel} & ${cp.brideLabel} into Afternoon Counseling (PMC). Check "PMC Attended" after the session to release their counseling certificate.`,
+    });
+  };
+
+  const handleRemoveCoupleFromAfternoonPmc = async (cp: CoupleRecord) => {
+    if (!canMoveCouplesToPmcInMuni(cp.municipalityId)) return;
+    setHubNotice(null);
+    setBusyAttendanceId(cp.id);
+    const res = await updateCoupleAttendance(cp.id, {
+      counselingAssigned: false,
+      counselingAttended: false,
+    });
+    setBusyAttendanceId(null);
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Could not remove couple from Afternoon Counseling.',
+      });
+      return;
+    }
+    setHubNotice({
+      type: 'ok',
+      text: `Removed ${cp.groomLabel} & ${cp.brideLabel} from the Afternoon Counseling (PMC) list.`,
+    });
+  };
+
+  // Flipped Big Schedule Card resolved data
+  const flippedSession = useMemo(
+    () => (flippedSessionId ? sessions.find((s) => s.id === flippedSessionId) || null : null),
+    [flippedSessionId, sessions]
+  );
+
+  const flippedSessionMuni = flippedSession
+    ? muniById.get(flippedSession.municipalityId) || null
+    : null;
+
+  const flippedSessionTeam = flippedSession
+    ? resolveSessionTeamCounselors(flippedSession, counselors)
+    : { orientation: [], counseling: [] };
+
+  const flippedEnrolledCouples = useMemo(() => {
+    if (!flippedSession) return [];
+    const byId = new Map(couples.map((c) => [c.id, c]));
+    return flippedSession.enrolledCoupleIds
+      .map((id) => byId.get(id))
+      .filter((c): c is CoupleRecord => Boolean(c))
+      .sort((a, b) => a.groomLabel.localeCompare(b.groomLabel));
+  }, [flippedSession, couples]);
+
+  const flippedSessionDateRef = useMemo(
+    () => parseSessionDateRef(flippedSession?.date),
+    [flippedSession?.date]
+  );
+
+  const flippedAfternoonPmcCouples = useMemo(() => {
+    return flippedEnrolledCouples.filter(
+      (cp) =>
+        isMandatoryCounselingCouple(cp, flippedSessionDateRef) ||
+        Boolean(cp.intake.sessionAttendance?.counselingAssigned) ||
+        Boolean(cp.intake.sessionAttendance?.counselingAttended)
+    );
+  }, [flippedEnrolledCouples, flippedSessionDateRef]);
+
+  const flippedAfternoonPmcIdSet = useMemo(
+    () => new Set(flippedAfternoonPmcCouples.map((c) => c.id)),
+    [flippedAfternoonPmcCouples]
+  );
+
+  const flippedHasAfternoonSection = useMemo(() => {
+    if (!flippedSession) return false;
+    return (
+      flippedAfternoonPmcCouples.length > 0 ||
+      flippedSessionTeam.counseling.length > 0 ||
+      flippedSession.track.includes('Counseling') ||
+      showAfternoonCounselorAdd
+    );
+  }, [
+    flippedSession,
+    flippedAfternoonPmcCouples.length,
+    flippedSessionTeam.counseling.length,
+    showAfternoonCounselorAdd,
+  ]);
+
+  const flippedAvailableCounselorsPool = useMemo(() => {
+    if (!flippedSession) return [];
+    const sessionMuni = muniById.get(flippedSession.municipalityId);
+    const districtMuniIds = sessionMuni
+      ? new Set(
+          municipalities
+            .filter((m) => m.district === sessionMuni.district)
+            .map((m) => m.id)
+        )
+      : new Set([flippedSession.municipalityId]);
+    const lentIdsForSessionMuni = new Set(
+      counselorLendings
+        .filter((l) => l.toMunicipalityId === flippedSession.municipalityId)
+        .map((l) => l.counselorId)
+    );
+
+    return counselors
+      .filter(
+        (c) =>
+          c.status === 'Active' &&
+          (districtMuniIds.has(c.municipalityId) || lentIdsForSessionMuni.has(c.id))
+      )
+      .sort((a, b) => {
+        const aRank =
+          a.municipalityId === flippedSession.municipalityId
+            ? 0
+            : lentIdsForSessionMuni.has(a.id)
+            ? 1
+            : 2;
+        const bRank =
+          b.municipalityId === flippedSession.municipalityId
+            ? 0
+            : lentIdsForSessionMuni.has(b.id)
+            ? 1
+            : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.name.localeCompare(b.name);
+      });
+  }, [flippedSession, counselors, municipalities, muniById, counselorLendings]);
+
+  const flippedCanOperateCouples = flippedSession
+    ? canOperateCouplesInMuni(flippedSession.municipalityId)
+    : false;
+  const flippedCanMovePmc = flippedSession
+    ? canMoveCouplesToPmcInMuni(flippedSession.municipalityId)
+    : false;
+  const flippedCanManageCounselors = flippedSession
+    ? canAssignCounselorsInMunicipality(flippedSession.municipalityId)
+    : false;
+
+  const flippedUnconfirmedPmoCount = flippedEnrolledCouples.filter(
+    (cp) => !cp.intake.sessionAttendance?.orientationAttended
+  ).length;
+
+  const handleConfirmAllPmoInFlipped = async () => {
+    if (!flippedSession || !canOperateCouplesInMuni(flippedSession.municipalityId)) return;
+    const unconfirmed = flippedEnrolledCouples.filter(
+      (cp) => !cp.intake.sessionAttendance?.orientationAttended
+    );
+    if (unconfirmed.length === 0) return;
+    setBusyBulkPmo(true);
+    setHubNotice(null);
+    for (const cp of unconfirmed) {
+      await updateCoupleAttendance(cp.id, { orientationAttended: true });
+    }
+    setBusyBulkPmo(false);
+    setHubNotice({
+      type: 'ok',
+      text: `Confirmed Morning Orientation (PMO) attendance for ${unconfirmed.length} couple(s) in ${flippedSession.sessionCode}. Their certificates are now in Ready to Print.`,
+    });
+  };
+
+  // Issue (if Encoder) & Open Print Preview Modal
+  const handleIssueOrPrintCertificate = async (
+    cp: CoupleRecord,
+    certType: CertificateType
+  ) => {
+    if (!canOperateCouplesInMuni(cp.municipalityId)) return;
+    setHubNotice(null);
+
+    const att = cp.intake.sessionAttendance;
+    const attended =
+      certType === 'counseling'
+        ? Boolean(att?.counselingAttended)
+        : Boolean(att?.orientationAttended);
+
+    if (!attended) {
+      setHubNotice({
+        type: 'err',
+        text: `Confirm ${
+          certType === 'counseling' ? 'Counseling (PMC)' : 'Orientation (PMO)'
+        } attendance first before printing the certificate.`,
+      });
+      return;
+    }
+
+    const cpSession = sessionForCouple(cp);
+    const muniCounselors = counselors
+      .filter((c) => c.municipalityId === cp.municipalityId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const existingCert = getActiveCertForTrack(cp, certType);
+
+    const resolvedSignatories = resolveInitialCertificateSignatories({
+      certType,
+      session: cpSession,
+      municipalityCounselors: muniCounselors,
+      allCounselors: counselors,
+      issuedCert: existingCert,
+    });
+
+    if (existingCert) {
+      setDidTriggerBrowserPrint(false);
+      setPrintModal({
+        coupleId: cp.id,
+        certType,
+        signatories: resolvedSignatories,
+      });
+      return;
+    }
+
+    // Assistant Encoders can print already-issued certificates but cannot mint/customize certificates
+    if (isMunicipalAssistant) {
+      setHubNotice({
+        type: 'err',
+        text: 'Only the Municipal Encoder can issue new certificates. Ask the Encoder to issue this certificate first.',
+      });
+      return;
+    }
+
+    // Validate minimum accredited counselors before minting (PMO >= 2, PMC >= 1)
+    const minReq = getMinimumCounselorCount(certType);
+    const accreditedCount = countAccreditedCounselors(resolvedSignatories);
+    if (accreditedCount < minReq) {
+      setHubNotice({
+        type: 'err',
+        text: `${
+          certType === 'counseling' ? 'Counseling (PMC)' : 'Orientation (PMO)'
+        } requires at least ${minReq} accredited counselor(s), but only ${accreditedCount} was resolved for this session/municipality. Assign counselors in Schedules or adjust signatories in Certificate Studio.`,
+        studioCouple: canOpenStudioInMuni(cp.municipalityId) ? cp : undefined,
+        studioCertType: canOpenStudioInMuni(cp.municipalityId) ? certType : undefined,
+      });
+      return;
+    }
+
+    const issueKey = `${cp.id}-${certType}`;
+    setBusyIssueKey(issueKey);
+    const res = await issueCoupleCertificate(cp.id, certType, {
+      signatories: resolvedSignatories,
+    });
+    setBusyIssueKey(null);
+
+    if (!res.success || !res.couple) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Unable to issue certificate.',
+        studioCouple: canOpenStudioInMuni(cp.municipalityId) ? cp : undefined,
+        studioCertType: canOpenStudioInMuni(cp.municipalityId) ? certType : undefined,
+      });
+      return;
+    }
+
+    const minted = getActiveCertForTrack(res.couple, certType);
+    setHubNotice({
+      type: 'ok',
+      text: `${
+        minted ? `${getCertificateTypeLabel(minted)} (${minted.controlNumber})` : 'Certificate'
+      } issued for ${cp.groomLabel} & ${cp.brideLabel}. Print and confirm release below.`,
+    });
+
+    setDidTriggerBrowserPrint(false);
+    setPrintModal({
+      coupleId: res.couple.id,
+      certType,
+      signatories: resolvedSignatories,
+    });
+  };
+
+  // Resolve live certificate context for print modal
+  const printPreviewContext = useMemo(() => {
+    if (!printModal) return null;
+    const cp = couples.find((c) => c.id === printModal.coupleId);
+    if (!cp) return null;
+    const muni = muniById.get(cp.municipalityId);
+    if (!muni) return null;
+
+    const cert = getActiveCertForTrack(cp, printModal.certType);
+    const cpSession = sessionForCouple(cp);
+    const design: CertificateDesign = {
+      ...DEFAULT_CERTIFICATE_DESIGN,
+      ...muni.certificateDesign,
+      validityDays: normalizeValidityDays(muni.certificateDesign.validityDays),
+    };
+    const layout = cert?.customLayoutOverride
+      ? cert.customLayoutOverride
+      : getEffectiveCertificateLayout(design, printModal.certType, muni.name);
+
+    const isSandboxCert = Boolean(
+      isEffectiveSandboxMode ||
+        cert?.isSandbox ||
+        cert?.controlNumber?.toUpperCase().startsWith('SANDBOX-')
+    );
+
+    const matchedForm =
+      forms.find((f) => f.municipalityId === muni.id) ||
+      forms.find((f) => f.municipalityId === 'all') ||
+      activeForm;
+
+    const effectiveSignatories =
+      cert?.signatoriesSnapshot && cert.signatoriesSnapshot.length > 0
+        ? cert.signatoriesSnapshot
+        : printModal.signatories;
+
+    const coupleData = resolveCoupleCertificateData({
+      couple: cp,
+      formFields: matchedForm?.fields || [],
+      municipality: muni,
+      design,
+      certType: printModal.certType,
+      session: cpSession,
+      issuedCert: cert,
+      signatories: effectiveSignatories,
+      isSandboxCert,
+    });
+
+    const logoUrls: [string | undefined, string | undefined, string | undefined] = [
+      muni.logoUrl || undefined,
+      design.additionalLogoUrls?.[0] || undefined,
+      design.additionalLogoUrls?.[1] || undefined,
+    ];
+
+    const verifyUrl = cert
+      ? buildCertificateVerificationUrl({
+          controlNumber: cert.controlNumber,
+          verificationHash: cert.verificationHash,
+        })
+      : buildCertificateVerificationUrl({
+          controlNumber: 'PREVIEW-NOT-ISSUED',
+          verificationHash: 'UPOD-PREVIEW',
+        });
+
+    return {
+      couple: cp,
+      municipality: muni,
+      cert,
+      layout,
+      coupleData,
+      logoUrls,
+      signatories: effectiveSignatories,
+      isSandboxCert,
+      verifyUrl,
+      certType: printModal.certType,
+    };
+  }, [printModal, couples, muniById, sessions, forms, activeForm, isEffectiveSandboxMode]);
+
+  useEffect(() => {
+    if (!printPreviewContext?.verifyUrl) {
+      setPrintQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(printPreviewContext.verifyUrl, {
+      width: 240,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (active) setPrintQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setPrintQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [printPreviewContext?.verifyUrl]);
+
+  // Freeze exact visual format snapshot & move certificate to Certificates Released
+  const handleConfirmPrintedAndRelease = async () => {
+    if (
+      !printPreviewContext ||
+      !printPreviewContext.cert ||
+      !canOperateCouplesInMuni(printPreviewContext.couple.municipalityId)
+    ) {
+      return;
+    }
+
+    const frozenSnapshot: ReleasedCertificateSnapshot = {
+      layout: JSON.parse(JSON.stringify(printPreviewContext.layout)),
+      logoUrls: [...printPreviewContext.logoUrls] as [
+        string | undefined,
+        string | undefined,
+        string | undefined,
+      ],
+      municipalityName: printPreviewContext.municipality.name,
+      municipalityProvince: printPreviewContext.municipality.province,
+      municipalityDistrict: printPreviewContext.municipality.district,
+      municipalityLogoUrl: printPreviewContext.municipality.logoUrl,
+      coupleData: JSON.parse(JSON.stringify(printPreviewContext.coupleData)),
+      signatories: JSON.parse(JSON.stringify(printPreviewContext.signatories)),
+      verificationUrl: printPreviewContext.verifyUrl,
+      isSandboxCert: printPreviewContext.isSandboxCert,
+    };
+
+    setBusyConfirmPrint(true);
+    const res = await markCertificatePrinted(
+      printPreviewContext.couple.id,
+      printPreviewContext.certType,
+      frozenSnapshot
+    );
+    setBusyConfirmPrint(false);
+
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Failed to record printed certificate.',
+      });
+      return;
+    }
+
+    const label =
+      printPreviewContext.certType === 'counseling'
+        ? 'Counseling (PMC)'
+        : 'Orientation (PMO)';
+    const pairLabel = `${printPreviewContext.couple.groomLabel} & ${printPreviewContext.couple.brideLabel}`;
+    const controlNo = printPreviewContext.cert.controlNumber;
+
+    setPrintModal(null);
+    setDidTriggerBrowserPrint(false);
+    setHubNotice({
+      type: 'ok',
+      text: `${label} certificate (${controlNo}) for ${pairLabel} confirmed printed and transferred to Certificates Released with its exact layout preserved.`,
+      showReleasedLink: Boolean(onGoToCertificatesReleased),
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Compact Pipeline Summary */}
+      <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <ClipboardCheck className="w-5 h-5 text-emerald-700" />
+              <span>PMOC Hub</span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Drag Part 2–completed couples onto a PMOC schedule, flip any schedule card to confirm morning Orientation &amp; mandatory afternoon Counseling (≤25), then print and transfer to Certificates Released.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onGoToSchedules}
+              className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Calendar className="w-3.5 h-3.5 text-sky-700" />
+              <span>Manage Schedules</span>
+            </button>
+
+            {onGoToCertificatesReleased && (
+              <button
+                type="button"
+                onClick={onGoToCertificatesReleased}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <FileBadge2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Certificates Released</span>
+                <span className="font-mono-tabular text-slate-300">({releasedCount})</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 4-Column Tabular Pipeline Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
+          <div className="px-5 py-3">
+            <p className="text-[11px] font-medium text-slate-500">Part 2 Queue (Unscheduled)</p>
+            <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
+              {part2UnscheduledAll.length}
+            </p>
+          </div>
+          <div className="px-5 py-3">
+            <p className="text-[11px] font-medium text-slate-500">Active Schedules · Enrolled</p>
+            <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
+              {scopedSessions.filter((s) => s.status !== 'Cancelled').length}
+              <span className="text-xs font-normal text-slate-500">
+                {' '}
+                · {totalEnrolledAcrossActiveSessions} couples
+              </span>
+            </p>
+          </div>
+          <div className="px-5 py-3">
+            <p className="text-[11px] font-medium text-slate-500">Ready to Print</p>
+            <p className="text-lg font-bold text-emerald-700 font-mono-tabular mt-0.5">
+              {readyToPrintAll.length}
+            </p>
+          </div>
+          <div className="px-5 py-3">
+            <p className="text-[11px] font-medium text-slate-500">Printed &amp; Released</p>
+            <p className="text-lg font-bold text-sky-700 font-mono-tabular mt-0.5">
+              {releasedCount}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* District Supervisor Read-Only + Cross-LGU Counselor Assignment Banner */}
+      {isEffectiveDistrictSupervisor &&
+        (activeMunicipalityId === 'all' || !canOperateCouplesInMuni(activeMunicipalityId)) && (
+          <div className="no-print rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-950 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong className="font-semibold">
+                {isTempDistrictSupervisor
+                  ? 'Temporary District Supervisor Mode:'
+                  : 'District Supervisor Mode:'}
+              </strong>{' '}
+              Viewing{' '}
+              <span className="font-semibold">
+                {activeMunicipalityId === 'all'
+                  ? 'all municipalities in your assigned district'
+                  : muniById.get(activeMunicipalityId)?.name || 'this municipality'}
+              </span>{' '}
+              in read-only mode for couples, attendance, and certificate printing, with active cross-municipality counselor assignment.
+            </div>
+          </div>
+        )}
+
+      {/* Status Notice Banner */}
+      {hubNotice && (
+        <div
+          className={`no-print rounded-xl p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+            hubNotice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+              : 'bg-rose-50 border-rose-200 text-rose-950'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {hubNotice.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+            )}
+            <span>{hubNotice.text}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {hubNotice.showReleasedLink && onGoToCertificatesReleased && (
+              <button
+                type="button"
+                onClick={onGoToCertificatesReleased}
+                className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-900 text-white rounded-md font-semibold cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+              >
+                <span>Open Certificates Released</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+            {hubNotice.studioCouple &&
+              hubNotice.studioCertType &&
+              canOpenStudioInMuni(hubNotice.studioCouple.municipalityId) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenCertificateStudio?.(hubNotice.studioCouple!, hubNotice.studioCertType!)
+                  }
+                  className="px-2.5 py-1 bg-slate-900 text-white rounded-md font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Open Certificate Studio
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => setHubNotice(null)}
+              className="text-slate-500 hover:text-slate-900 cursor-pointer"
+              aria-label="Dismiss message"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* PARTNER COUNSELORS CARD DECK (DRAGGABLE ONTO SCHEDULE CARDS) */}
+      <section className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>Partner Counselors</span>
+              <span className="font-mono-tabular text-xs font-semibold text-slate-500">
+                ({deckCounselors.length})
+              </span>
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {canDragDeckCounselors
+                ? isEffectiveDistrictSupervisor
+                  ? 'Drag any counselor from your district onto a schedule card in Column 2 to assign them to Morning Orientation (PMO) or Afternoon Counseling (PMC).'
+                  : 'Drag any counselor card onto a schedule card in Column 2 to assign them to Morning Orientation (PMO) or Afternoon Counseling (PMC).'
+                : 'Active partner counselors in this municipal scope. Municipal Encoders and District Supervisors manage counselor assignments.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {districtDeckCounselors.length > municipalDeckCounselors.length && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={includeDistrictCounselors}
+                  onChange={(e) => setIncludeDistrictCounselors(e.target.checked)}
+                  className="accent-slate-900"
+                />
+                <span>Include District Counselors</span>
+              </label>
+            )}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={counselorSearch}
+                onChange={(e) => setCounselorSearch(e.target.value)}
+                placeholder="Filter counselors..."
+                className="w-44 pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="p-3">
+          {deckCounselors.length === 0 ? (
+            <p className="py-4 text-center text-xs text-slate-500">
+              {municipalDeckCounselors.length === 0
+                ? 'No active counselors registered in this municipal scope yet.'
+                : 'No counselors match your filter.'}
+            </p>
+          ) : (
+            <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+              {deckCounselors.map((c) => {
+                const isDraggingThis = draggingCounselorId === c.id;
+                const cMuni = muniById.get(c.municipalityId);
+                const lentRec = lentToActiveMuniMap.get(c.id);
+                const isLentHere =
+                  Boolean(lentRec) &&
+                  (activeMunicipalityId === 'all' || c.municipalityId !== activeMunicipalityId);
+                const isGuest =
+                  activeMunicipalityId !== 'all' &&
+                  c.municipalityId !== activeMunicipalityId &&
+                  !isLentHere;
+
+                return (
+                  <div
+                    key={c.id}
+                    draggable={canDragDeckCounselors}
+                    onDragStart={(e) => {
+                      if (!canDragDeckCounselors) return;
+                      e.dataTransfer.setData('text/plain', `counselor:${c.id}`);
+                      e.dataTransfer.effectAllowed = 'copyMove';
+                      setDraggingCoupleId(null);
+                      setDraggingCounselorId(c.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingCounselorId(null);
+                      setDragOverSessionId(null);
+                      setDragOverCounselorTarget(null);
+                    }}
+                    className={`w-56 shrink-0 rounded-xl border p-2.5 bg-white transition flex items-center gap-2.5 select-none ${
+                      isDraggingThis
+                        ? 'opacity-50 border-sky-500 bg-sky-50/40'
+                        : canDragDeckCounselors
+                        ? 'border-slate-200 hover:border-sky-400 cursor-grab active:cursor-grabbing'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <CounselorFaceFrame counselor={c} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-1">
+                        <p className="text-xs font-bold text-slate-900 truncate leading-snug">
+                          {c.name}
+                        </p>
+                        {canDragDeckCounselors && (
+                          <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        )}
+                      </div>
+                      <p className="text-[10.5px] text-slate-600 truncate">
+                        {c.title} · {c.department}
+                      </p>
+                      <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
+                        {c.accreditationNumber || c.accreditationLevel}
+                        {isGuest && cMuni ? ` · ${cMuni.name}` : ''}
+                      </p>
+                      {isLentHere && cMuni && (
+                        <p className="text-[10px] font-semibold text-sky-700 truncate">
+                          Lent from {cMuni.name}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 3-COLUMN DRAG-AND-DROP HUB BOARD */}
+      <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* ============================================================
+            COLUMN 1: PART 2 COMPLETED COUPLES (DRAGGABLE CARDS)
+           ============================================================ */}
+        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">1. Part 2 Completed</h2>
+                <p className="text-[11px] text-slate-500">
+                  Drag a couple card onto a schedule in Column 2
+                </p>
+              </div>
+              <span className="font-mono-tabular text-xs font-bold text-slate-700">
+                {part2UnscheduledAll.length}
+              </span>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={col1Search}
+                onChange={(e) => setCol1Search(e.target.value)}
+                placeholder="Search couple or reg. no..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto">
+            {col1Couples.length === 0 ? (
+              <div className="py-12 px-4 text-center space-y-1.5">
+                <p className="text-xs font-semibold text-slate-800">
+                  {part2UnscheduledAll.length === 0
+                    ? 'No unscheduled Part 2 couples waiting'
+                    : 'No couples match your search'}
+                </p>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  {part2UnscheduledAll.length === 0
+                    ? 'Once both Groom and Bride complete Part 2, their card moves automatically from Couples & Resolver to this queue.'
+                    : 'Try clearing the search box.'}
+                </p>
+              </div>
+            ) : (
+              col1Couples.map((cp) => {
+                const ages = resolveCouplePartnerAges(cp);
+                const mandatoryPmc = isMandatoryCounselingCouple(cp);
+                const hasConflict = cp.status === 'Conflict Detected';
+                const muni = muniById.get(cp.municipalityId);
+                const isDragging = draggingCoupleId === cp.id;
+                const isBusy = busyEnrollId === cp.id;
+
+                const compatibleSessions = scopedSessions.filter(
+                  (s) =>
+                    s.municipalityId === cp.municipalityId &&
+                    s.status !== 'Cancelled' &&
+                    s.enrolledCoupleIds.length < s.maxCapacity
+                );
+                const canOperateThisCouple = canOperateCouplesInMuni(cp.municipalityId);
+
+                return (
+                  <div
+                    key={cp.id}
+                    draggable={canOperateThisCouple && !hasConflict && !isBusy}
+                    onDragStart={(e) => {
+                      if (!canOperateThisCouple || hasConflict) return;
+                      e.dataTransfer.setData('text/plain', `couple:${cp.id}`);
+                      e.dataTransfer.effectAllowed = 'move';
+                      setDraggingCounselorId(null);
+                      setDraggingCoupleId(cp.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingCoupleId(null);
+                      setDragOverSessionId(null);
+                    }}
+                    className={`rounded-lg border p-3 transition ${
+                      isDragging
+                        ? 'opacity-50 border-emerald-500 bg-emerald-50/40'
+                        : hasConflict
+                        ? 'border-rose-200 bg-rose-50/40'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    } ${canOperateThisCouple && !hasConflict ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {canOperateThisCouple && !hasConflict && (
+                        <GripVertical className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-xs font-bold text-slate-900 leading-snug">
+                          {cp.groomLabel} &amp; {cp.brideLabel}
+                        </p>
+
+                        <p className="text-[11px] text-slate-500 font-mono-tabular">
+                          {cp.registrationNo}
+                          {activeMunicipalityId === 'all' && muni ? ` · ${muni.name}` : ''}
+                          {ages.groomAge !== null || ages.brideAge !== null
+                            ? ` · Ages ${ages.groomAge ?? '—'} / ${ages.brideAge ?? '—'}`
+                            : ''}
+                        </p>
+
+                        {mandatoryPmc && (
+                          <p className="text-[11px] font-semibold text-amber-800">
+                            Mandatory Afternoon PMC (≤25)
+                          </p>
+                        )}
+
+                        {hasConflict && (
+                          <p className="text-[11px] font-semibold text-rose-700">
+                            Conflict Detected · Resolve in Couples tab
+                          </p>
+                        )}
+
+                        {/* Accessible Click-to-Assign fallback */}
+                        {canOperateThisCouple && !hasConflict && (
+                          <div className="pt-1.5">
+                            <select
+                              aria-label={`Assign ${cp.groomLabel} & ${cp.brideLabel} to schedule`}
+                              value=""
+                              disabled={isBusy || compatibleSessions.length === 0}
+                              onChange={(e) => {
+                                const target = compatibleSessions.find(
+                                  (s) => s.id === e.target.value
+                                );
+                                if (target) {
+                                  void handleAssignCoupleToSession(target, cp.id);
+                                }
+                              }}
+                              className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="">
+                                {isBusy
+                                  ? 'Assigning...'
+                                  : compatibleSessions.length === 0
+                                  ? 'No open schedule in municipality'
+                                  : 'Quick assign to schedule...'}
+                              </option>
+                              {compatibleSessions.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.date} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
+                                  {s.maxCapacity})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* ============================================================
+            COLUMN 2: AVAILABLE SCHEDULES (DROP TARGETS + FLIP CARDS)
+           ============================================================ */}
+        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">2. Available Schedules</h2>
+                <p className="text-[11px] text-slate-500">
+                  Drop couples or counselors here · Click a card to open roster &amp; counselors
+                </p>
+              </div>
+              <span className="font-mono-tabular text-xs font-bold text-slate-700">
+                {col2Sessions.length}
+              </span>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={col2Search}
+                onChange={(e) => setCol2Search(e.target.value)}
+                placeholder="Filter schedule code, date, venue..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+
+            {pendingApprovalCount > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950 flex items-center justify-between gap-2">
+                <span>
+                  <strong className="font-mono-tabular">{pendingApprovalCount}</strong> schedule{' '}
+                  {pendingApprovalCount === 1 ? 'proposal' : 'proposals'} pending Encoder approval.
+                </span>
+                <button
+                  type="button"
+                  onClick={onGoToSchedules}
+                  className="font-semibold text-amber-900 underline hover:text-amber-700 cursor-pointer shrink-0"
+                >
+                  Review
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="p-3 space-y-3 max-h-[68vh] overflow-y-auto">
+            {col2Sessions.length === 0 ? (
+              <div className="py-12 px-4 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-800">No PMOC schedules found</p>
+                <p className="text-[11px] text-slate-500">
+                  Create a municipal PMOC schedule first so couples can be assigned.
+                </p>
+                <button
+                  type="button"
+                  onClick={onGoToSchedules}
+                  className="mt-1 px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Go to Schedules
+                </button>
+              </div>
+            ) : (
+              col2Sessions.map((session) => {
+                const muni = muniById.get(session.municipalityId) || null;
+                const team = resolveSessionTeamCounselors(session, counselors);
+                const enrolledList = couples.filter((c) =>
+                  session.enrolledCoupleIds.includes(c.id)
+                );
+                const sessionDateRef = parseSessionDateRef(session.date);
+                const afternoonPmcCount = enrolledList.filter(
+                  (cp) =>
+                    isMandatoryCounselingCouple(cp, sessionDateRef) ||
+                    Boolean(cp.intake.sessionAttendance?.counselingAssigned) ||
+                    Boolean(cp.intake.sessionAttendance?.counselingAttended)
+                ).length;
+                const pmoAttendedCount = enrolledList.filter(
+                  (cp) => cp.intake.sessionAttendance?.orientationAttended
+                ).length;
+                const pmcAttendedCount = enrolledList.filter(
+                  (cp) => cp.intake.sessionAttendance?.counselingAttended
+                ).length;
+
+                const isCancelled = session.status === 'Cancelled';
+                const isFull = session.enrolledCoupleIds.length >= session.maxCapacity;
+                const isDragOver = dragOverSessionId === session.id;
+                const isCompatibleCoupleDrag =
+                  Boolean(draggingCouple) &&
+                  !isCancelled &&
+                  !isFull &&
+                  draggingCouple!.municipalityId === session.municipalityId;
+                const isIncompatibleCoupleDrag =
+                  Boolean(draggingCouple) && !isCompatibleCoupleDrag;
+                const canCounselorDropOnSession = canAssignCounselorsInMunicipality(
+                  session.municipalityId
+                );
+                const canCoupleDropOnSession = canOperateCouplesInMuni(session.municipalityId);
+                const isCounselorDragTarget =
+                  Boolean(draggingCounselor) && canCounselorDropOnSession && !isCancelled;
+                const isOverPmoLane =
+                  dragOverCounselorTarget?.sessionId === session.id &&
+                  dragOverCounselorTarget.lane === 'orientation';
+                const isOverPmcLane =
+                  dragOverCounselorTarget?.sessionId === session.id &&
+                  dragOverCounselorTarget.lane === 'counseling';
+
+                return (
+                  <div
+                    key={session.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setFlippedSessionId(session.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setFlippedSessionId(session.id);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (isCancelled) return;
+                      if (isCounselorDragTarget) {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        if (dragOverSessionId !== session.id) {
+                          setDragOverSessionId(session.id);
+                        }
+                        return;
+                      }
+                      if (!canCoupleDropOnSession) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = isCompatibleCoupleDrag ? 'move' : 'none';
+                      if (dragOverSessionId !== session.id) {
+                        setDragOverSessionId(session.id);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        if (dragOverSessionId === session.id) {
+                          setDragOverSessionId(null);
+                        }
+                        if (dragOverCounselorTarget?.sessionId === session.id) {
+                          setDragOverCounselorTarget(null);
+                        }
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverSessionId(null);
+                      setDragOverCounselorTarget(null);
+                      const raw = e.dataTransfer.getData('text/plain') || '';
+                      if (raw.startsWith('counselor:') || draggingCounselorId) {
+                        const cid = raw.startsWith('counselor:')
+                          ? raw.slice('counselor:'.length)
+                          : draggingCounselorId || '';
+                        setDraggingCounselorId(null);
+                        if (cid) {
+                          void handleAssignCounselorToSchedule(session, cid);
+                        }
+                        return;
+                      }
+                      const coupleId = raw.startsWith('couple:')
+                        ? raw.slice('couple:'.length)
+                        : raw || draggingCoupleId || '';
+                      setDraggingCoupleId(null);
+                      if (coupleId) {
+                        void handleAssignCoupleToSession(session, coupleId);
+                      }
+                    }}
+                    className={`rounded-xl border p-3.5 text-left transition cursor-pointer select-none space-y-2.5 ${
+                      isDragOver && isCompatibleCoupleDrag
+                        ? 'border-emerald-600 ring-2 ring-emerald-500/30 bg-emerald-50/50'
+                        : isDragOver && isIncompatibleCoupleDrag
+                        ? 'border-rose-400 ring-2 ring-rose-400/20 bg-rose-50/40'
+                        : isDragOver && isCounselorDragTarget
+                        ? 'border-sky-600 ring-2 ring-sky-500/30 bg-sky-50/40'
+                        : isCounselorDragTarget
+                        ? 'border-sky-300 border-dashed bg-sky-50/15'
+                        : isCompatibleCoupleDrag
+                        ? 'border-emerald-300 border-dashed bg-emerald-50/20'
+                        : isCancelled
+                        ? 'border-slate-200 bg-slate-50 opacity-70'
+                        : 'border-slate-200 bg-white hover:border-slate-400'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <MunicipalityLogoBadge municipality={muni} size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 font-mono-tabular truncate">
+                            {session.sessionCode}
+                            {isCancelled && (
+                              <span className="font-sans font-semibold text-rose-700 ml-1.5">
+                                · Cancelled
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-600 truncate">
+                            {muni?.name || 'LGU'} · {session.date}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p
+                          className={`text-xs font-bold font-mono-tabular ${
+                            isFull ? 'text-amber-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {session.enrolledCoupleIds.length}/{session.maxCapacity}
+                        </p>
+                        <p className="text-[10px] text-slate-500">couples</p>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 space-y-0.5">
+                      <p className="flex items-center gap-1.5 font-mono-tabular">
+                        <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span>
+                          {session.startTime} – {session.endTime}
+                        </span>
+                      </p>
+                      <p className="flex items-center gap-1.5 truncate">
+                        <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">{session.venue}</span>
+                      </p>
+                    </div>
+
+                    {/* Compact attendance & afternoon PMC telemetry line + Attendance Sheet trigger */}
+                    <div className="pt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-600 font-mono-tabular">
+                        PMO {pmoAttendedCount}/{enrolledList.length} · PMC {pmcAttendedCount}/
+                        {afternoonPmcCount}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {afternoonPmcCount > 0 && (
+                          <span className="font-semibold text-amber-800">
+                            {afternoonPmcCount} Afternoon PMC
+                          </span>
+                        )}
+                        {!isCancelled && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAttendanceSheetSessionId(session.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                            title="Open printable PMOC Attendance Sheet"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Sheet</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(team.orientation.length > 0 || team.counseling.length > 0) && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="pt-0.5"
+                      >
+                        <SessionCounselorMovingStrip
+                          orientationCounselors={team.orientation}
+                          counselingCounselors={team.counseling}
+                        />
+                      </div>
+                    )}
+
+                    {/* Direct Morning PMO / Afternoon PMC Drop Targets when dragging a Counselor */}
+                    {isCounselorDragTarget && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="grid grid-cols-2 gap-1.5 pt-1"
+                      >
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.dataTransfer.dropEffect = 'copy';
+                            setDragOverSessionId(session.id);
+                            setDragOverCounselorTarget({
+                              sessionId: session.id,
+                              lane: 'orientation',
+                            });
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragOverSessionId(null);
+                            setDragOverCounselorTarget(null);
+                            const raw = e.dataTransfer.getData('text/plain') || '';
+                            const cid = raw.startsWith('counselor:')
+                              ? raw.slice('counselor:'.length)
+                              : draggingCounselorId || '';
+                            setDraggingCounselorId(null);
+                            if (cid) {
+                              void handleAssignCounselorToSchedule(session, cid, 'orientation');
+                            }
+                          }}
+                          className={`rounded-lg border border-dashed px-2 py-2 text-center text-[10.5px] font-semibold transition ${
+                            isOverPmoLane
+                              ? 'border-emerald-600 bg-emerald-100 text-emerald-950'
+                              : 'border-emerald-300 bg-emerald-50/70 text-emerald-800'
+                          }`}
+                        >
+                          Drop → Morning (PMO)
+                        </div>
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.dataTransfer.dropEffect = 'copy';
+                            setDragOverSessionId(session.id);
+                            setDragOverCounselorTarget({
+                              sessionId: session.id,
+                              lane: 'counseling',
+                            });
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragOverSessionId(null);
+                            setDragOverCounselorTarget(null);
+                            const raw = e.dataTransfer.getData('text/plain') || '';
+                            const cid = raw.startsWith('counselor:')
+                              ? raw.slice('counselor:'.length)
+                              : draggingCounselorId || '';
+                            setDraggingCounselorId(null);
+                            if (cid) {
+                              void handleAssignCounselorToSchedule(session, cid, 'counseling');
+                            }
+                          }}
+                          className={`rounded-lg border border-dashed px-2 py-2 text-center text-[10.5px] font-semibold transition ${
+                            isOverPmcLane
+                              ? 'border-sky-600 bg-sky-100 text-sky-950'
+                              : 'border-sky-300 bg-sky-50/70 text-sky-800'
+                          }`}
+                        >
+                          Drop → Afternoon (PMC)
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1 text-[11px] font-semibold text-emerald-800">
+                      <span>
+                        {isDragOver && isCompatibleCoupleDrag
+                          ? 'Release to enroll couple here'
+                          : isDragOver && isIncompatibleCoupleDrag
+                          ? isFull
+                            ? 'Session is full'
+                            : 'Different municipality'
+                          : isCounselorDragTarget
+                          ? `Drop ${draggingCounselor?.name || 'counselor'} onto Morning or Afternoon`
+                          : 'Click to open full schedule & counselors'}
+                      </span>
+                      <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* ============================================================
+            COLUMN 3: READY TO PRINT CERTIFICATES
+           ============================================================ */}
+        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">3. Ready to Print</h2>
+                <p className="text-[11px] text-slate-500">
+                  Attendance-confirmed certificates awaiting print release
+                </p>
+              </div>
+              <span className="font-mono-tabular text-xs font-bold text-emerald-700">
+                {readyToPrintAll.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px] shrink-0">
+                {(
+                  [
+                    { id: 'all' as const, label: 'All' },
+                    { id: 'orientation' as const, label: 'PMO' },
+                    { id: 'counseling' as const, label: 'PMC' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setCol3TrackFilter(t.id)}
+                    className={`px-2 py-1 rounded-md font-semibold cursor-pointer transition ${
+                      col3TrackFilter === t.id
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={col3Search}
+                  onChange={(e) => setCol3Search(e.target.value)}
+                  placeholder="Search couple..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto">
+            {col3Items.length === 0 ? (
+              <div className="py-12 px-4 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  {readyToPrintAll.length === 0
+                    ? 'No unprinted certificates queued'
+                    : 'No certificates match your filter'}
+                </p>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  {readyToPrintAll.length === 0
+                    ? 'Click any schedule in Column 2 to confirm Orientation (PMO) or Counseling (PMC) attendance. Confirmed couples appear here immediately.'
+                    : 'Try switching the track toggle or clearing the search box.'}
+                </p>
+                {onGoToCertificatesReleased && releasedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onGoToCertificatesReleased}
+                    className="mt-1 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileBadge2 className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>View {releasedCount} Released</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              col3Items.map((item) => {
+                const { couple, certType, cert, session } = item;
+                const muni = muniById.get(couple.municipalityId);
+                const isIssuing = busyIssueKey === item.key;
+                const isPmc = certType === 'counseling';
+
+                return (
+                  <div
+                    key={item.key}
+                    className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5 hover:border-slate-300 transition"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[11px] font-bold ${
+                            isPmc ? 'text-sky-800' : 'text-emerald-800'
+                          }`}
+                        >
+                          {isPmc ? 'Counseling (PMC)' : 'Orientation (PMO)'}
+                        </span>
+                        <span className="text-[10.5px] font-mono-tabular text-slate-500">
+                          {cert ? cert.controlNumber : 'Attendance confirmed'}
+                        </span>
+                      </div>
+
+                      <p className="text-xs font-bold text-slate-900 leading-snug">
+                        {couple.groomLabel} &amp; {couple.brideLabel}
+                      </p>
+
+                      <p className="text-[11px] text-slate-500 font-mono-tabular">
+                        {couple.registrationNo}
+                        {activeMunicipalityId === 'all' && muni ? ` · ${muni.name}` : ''}
+                        {session ? ` · ${session.date}` : ''}
+                      </p>
+                    </div>
+
+                    {canOperateCouplesInMuni(couple.municipalityId) && (
+                      <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                        {isMunicipalAssistant && !cert ? (
+                          <span className="text-[11px] font-medium text-slate-500 py-1">
+                            Awaiting Municipal Encoder issuance
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isIssuing}
+                            onClick={() => handleIssueOrPrintCertificate(couple, certType)}
+                            className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                              cert
+                                ? isPmc
+                                  ? 'bg-sky-700 hover:bg-sky-800 text-white'
+                                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                : 'bg-slate-900 hover:bg-slate-800 text-white'
+                            }`}
+                          >
+                            {isIssuing ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Printer className="w-3.5 h-3.5" />
+                            )}
+                            <span>{cert ? 'Print & Release' : 'Issue & Print'}</span>
+                          </button>
+                        )}
+
+                        {canOpenStudioInMuni(couple.municipalityId) && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCertificateStudio?.(couple, certType)}
+                            className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Open in Certificate Studio"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Studio</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* ============================================================
+          3D FLIPPING BIG SCHEDULE CARD MODAL
+          Left: Morning Orientation + Draggable Afternoon Counseling
+          Right: Assigned Counselor List (Divided by Afternoon if any)
+         ============================================================ */}
+      <AnimatePresence>
+        {flippedSession && (
+          <motion.div
+            key="flipped-schedule-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setFlippedSessionId(null)}
+            className="no-print fixed inset-0 z-40 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+            style={{ perspective: 1400 }}
+          >
+            <motion.div
+              key={`flipped-card-${flippedSession.id}`}
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 0, scale: 0.96 }
+                  : { opacity: 0, rotateY: -82, scale: 0.82 }
+              }
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 1, scale: 1 }
+                  : { opacity: 1, rotateY: 0, scale: 1 }
+              }
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0, scale: 0.96 }
+                  : { opacity: 0, rotateY: 72, scale: 0.84 }
+              }
+              transition={{
+                type: 'spring',
+                stiffness: 240,
+                damping: 26,
+                mass: 0.9,
+              }}
+              style={{ transformStyle: 'preserve-3d' }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
+            >
+              {/* Big Schedule Card Header */}
+              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/70">
+                <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <MunicipalityLogoBadge municipality={flippedSessionMuni} size="md" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-mono-tabular text-sm font-bold text-slate-900">
+                          {flippedSession.sessionCode}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-slate-700">
+                          Municipality of {flippedSessionMuni?.name || 'LGU'}
+                        </span>
+                        <span>·</span>
+                        <span>{flippedSession.track}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-700">
+                        <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-slate-900">
+                          <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                          {flippedSession.date}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 font-mono-tabular">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          {flippedSession.startTime} – {flippedSession.endTime}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          {flippedSession.venue}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-slate-900">
+                          <Users className="w-3.5 h-3.5 text-slate-400" />
+                          {flippedEnrolledCouples.length}/{flippedSession.maxCapacity} enrolled
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-end md:self-start shrink-0">
+                    {flippedSession.status !== 'Cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => setAttendanceSheetSessionId(flippedSession.id)}
+                        className="px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Attendance Sheet</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setFlippedSessionId(null)}
+                      className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-200/60 cursor-pointer"
+                      aria-label="Close schedule card"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Big Card 2-Column Split Body: Left = Couples (Morning + Afternoon) | Right = Counselor List */}
+              <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+                {/* LEFT MAIN COLUMN: MORNING ORIENTATION & AFTERNOON COUNSELING COUPLES */}
+                <div className="lg:col-span-8 overflow-y-auto p-6 space-y-6">
+                  {/* SECTION A: MORNING ORIENTATION (PMO) — ALL ENROLLED COUPLES */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Morning Orientation (PMO) — Enrolled Couples (
+                          <span className="font-mono-tabular">{flippedEnrolledCouples.length}</span>)
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          {flippedCanMovePmc
+                            ? 'Confirm PMO attendance, or drag any enrolled couple down into Afternoon Counseling (PMC) to also include them for counseling.'
+                            : 'All couples enrolled in this session. Confirming PMO sends their certificate to Ready to Print.'}
+                        </p>
+                      </div>
+
+                      {flippedCanOperateCouples && flippedUnconfirmedPmoCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={busyBulkPmo}
+                          onClick={handleConfirmAllPmoInFlipped}
+                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 self-start sm:self-auto"
+                        >
+                          {busyBulkPmo ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>Confirm All PMO ({flippedUnconfirmedPmoCount})</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {flippedEnrolledCouples.length === 0 ? (
+                      <div className="py-8 px-4 rounded-xl border border-dashed border-slate-300 text-center space-y-1">
+                        <p className="text-xs font-semibold text-slate-800">
+                          No couples enrolled in {flippedSession.sessionCode} yet
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Close this card and drag Part 2–completed couple cards from Column 1 onto this schedule.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                        {flippedEnrolledCouples.map((cp, idx) => {
+                          const att = cp.intake.sessionAttendance;
+                          const pmoChecked = Boolean(att?.orientationAttended);
+                          const ages = resolveCouplePartnerAges(cp, flippedSessionDateRef);
+                          const mandatoryPmc = isMandatoryCounselingCouple(
+                            cp,
+                            flippedSessionDateRef
+                          );
+                          const alreadyInAfternoon = flippedAfternoonPmcIdSet.has(cp.id);
+                          const canDragToPmc = flippedCanMovePmc && !alreadyInAfternoon;
+                          const isDraggingThisCouple = draggingModalCoupleId === cp.id;
+                          const pmoCert = getActiveCertForTrack(cp, 'orientation');
+                          const isBusyAtt = busyAttendanceId === cp.id;
+                          const noteDraft =
+                            noteDrafts[cp.id] !== undefined
+                              ? noteDrafts[cp.id]
+                              : att?.attendanceNotes || '';
+
+                          return (
+                            <div
+                              key={cp.id}
+                              draggable={canDragToPmc}
+                              onDragStart={(e) => {
+                                if (!canDragToPmc) return;
+                                e.dataTransfer.setData('text/plain', `modal-couple:${cp.id}`);
+                                e.dataTransfer.effectAllowed = 'copyMove';
+                                setDraggingModalCoupleId(cp.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingModalCoupleId(null);
+                                setDragOverAfternoonZone(false);
+                              }}
+                              className={`p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 transition ${
+                                isDraggingThisCouple
+                                  ? 'bg-sky-50/70 opacity-60'
+                                  : canDragToPmc
+                                  ? 'bg-white hover:bg-slate-50/70 cursor-grab active:cursor-grabbing'
+                                  : 'bg-white'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-2">
+                                  {canDragToPmc ? (
+                                    <GripVertical
+                                      className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <span className="w-3.5 shrink-0" />
+                                  )}
+                                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </span>
+                                  <p className="text-xs font-bold text-slate-900 truncate">
+                                    {cp.groomLabel} &amp; {cp.brideLabel}
+                                  </p>
+                                </div>
+                                <p className="text-[11px] text-slate-500 pl-9 font-mono-tabular">
+                                  {cp.registrationNo}
+                                  {' · '}Ages G {ages.groomAge ?? '—'} / B {ages.brideAge ?? '—'}
+                                  {mandatoryPmc ? (
+                                    <span className="font-sans font-semibold text-amber-800">
+                                      {' · '}Mandatory Afternoon PMC (≤25)
+                                    </span>
+                                  ) : alreadyInAfternoon ? (
+                                    <span className="font-sans font-semibold text-sky-800">
+                                      {' · '}In Afternoon PMC
+                                    </span>
+                                  ) : null}
+                                  {pmoCert?.printedAt && (
+                                    <span className="font-sans font-semibold text-emerald-700">
+                                      {' · '}PMO Released
+                                    </span>
+                                  )}
+                                </p>
+
+                                {flippedCanOperateCouples && (
+                                  <div className="pl-9 pt-1 flex items-center gap-1.5 max-w-md">
+                                    <input
+                                      type="text"
+                                      value={noteDraft}
+                                      onChange={(e) =>
+                                        setNoteDrafts((prev) => ({
+                                          ...prev,
+                                          [cp.id]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Attendance remarks..."
+                                      className="flex-1 min-w-0 px-2.5 py-1 text-[11px] border border-slate-200 rounded-md bg-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={isBusyAtt}
+                                      onClick={async () => {
+                                        setBusyAttendanceId(cp.id);
+                                        await updateCoupleAttendance(cp.id, {
+                                          attendanceNotes: noteDraft,
+                                        });
+                                        setBusyAttendanceId(null);
+                                      }}
+                                      className="px-2 py-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 rounded-md text-[11px] cursor-pointer"
+                                      title="Save remarks"
+                                    >
+                                      <Save className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 pl-9 xl:pl-0 shrink-0">
+                                {canDragToPmc && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusyAtt}
+                                    onClick={() => void handleMoveCoupleToAfternoonPmc(cp)}
+                                    className="px-2.5 py-2 border border-sky-200 bg-sky-50/60 hover:bg-sky-100 text-sky-900 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                    title="Also include this couple in Afternoon Counseling (PMC)"
+                                  >
+                                    <ArrowDownRight className="w-3.5 h-3.5" />
+                                    <span>Move to PMC</span>
+                                  </button>
+                                )}
+
+                                <label
+                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                    !flippedCanOperateCouples ? 'cursor-default' : 'cursor-pointer'
+                                  } ${
+                                    pmoChecked
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={!flippedCanOperateCouples || isBusyAtt}
+                                    checked={pmoChecked}
+                                    onChange={async (e) => {
+                                      setBusyAttendanceId(cp.id);
+                                      await updateCoupleAttendance(cp.id, {
+                                        orientationAttended: e.target.checked,
+                                      });
+                                      setBusyAttendanceId(null);
+                                    }}
+                                    className="w-4 h-4 accent-emerald-700"
+                                  />
+                                  <span>PMO Attended</span>
+                                </label>
+
+                                {flippedCanOperateCouples && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      unenrollCoupleFromSession(flippedSession.id, cp.id)
+                                    }
+                                    className="px-2.5 py-2 border border-rose-200 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                    title="Return couple to Part 2 Completed queue"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                    <span>Return</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* SECTION B: AFTERNOON COUNSELING (PMC) — DROP TARGET + MANDATORY & ENCODER-MOVED COUPLES */}
+                  <div
+                    onDragOver={(e) => {
+                      if (!flippedCanMovePmc || !draggingModalCoupleId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                      if (!dragOverAfternoonZone) setDragOverAfternoonZone(true);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDragOverAfternoonZone(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!flippedCanMovePmc) return;
+                      e.preventDefault();
+                      setDragOverAfternoonZone(false);
+                      const raw = e.dataTransfer.getData('text/plain') || '';
+                      const cid = raw.startsWith('modal-couple:')
+                        ? raw.slice('modal-couple:'.length)
+                        : draggingModalCoupleId || '';
+                      setDraggingModalCoupleId(null);
+                      if (!cid) return;
+                      const targetCouple = flippedEnrolledCouples.find((c) => c.id === cid);
+                      if (targetCouple && !flippedAfternoonPmcIdSet.has(targetCouple.id)) {
+                        void handleMoveCoupleToAfternoonPmc(targetCouple);
+                      }
+                    }}
+                    className={`rounded-xl border p-4 space-y-3 transition ${
+                      dragOverAfternoonZone
+                        ? 'border-sky-600 ring-2 ring-sky-500/25 bg-sky-50/70'
+                        : draggingModalCoupleId
+                        ? 'border-sky-400 border-dashed bg-sky-50/35'
+                        : 'border-slate-200 bg-slate-50/40'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Afternoon Counseling (PMC) Session (
+                          <span className="font-mono-tabular">
+                            {flippedAfternoonPmcCouples.length}
+                          </span>
+                          )
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Couples aged 25 &amp; below are included automatically.
+                          {flippedCanMovePmc
+                            ? ' Drag any couple from Morning Orientation above and drop here to move them for Afternoon Counseling.'
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    {draggingModalCoupleId && (
+                      <div className="rounded-lg border border-dashed border-sky-500 bg-white px-3 py-2 text-xs font-semibold text-sky-900 text-center">
+                        Release to add couple to Afternoon Counseling (PMC)
+                      </div>
+                    )}
+
+                    {flippedAfternoonPmcCouples.length === 0 ? (
+                      <div className="py-6 px-4 rounded-xl border border-dashed border-slate-300 bg-white text-center">
+                        <p className="text-xs font-medium text-slate-600">
+                          No couples in Afternoon Counseling yet.
+                        </p>
+                        {flippedCanMovePmc && flippedEnrolledCouples.length > 0 && (
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            Drag any enrolled couple card from Morning Orientation above and drop it here to schedule them for Afternoon Counseling.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
+                        {flippedAfternoonPmcCouples.map((cp, idx) => {
+                          const att = cp.intake.sessionAttendance;
+                          const pmcChecked = Boolean(att?.counselingAttended);
+                          const ages = resolveCouplePartnerAges(cp, flippedSessionDateRef);
+                          const isMandatory = isMandatoryCounselingCouple(
+                            cp,
+                            flippedSessionDateRef
+                          );
+                          const pmcCert = getActiveCertForTrack(cp, 'counseling');
+                          const isBusyAtt = busyAttendanceId === cp.id;
+
+                          return (
+                            <div
+                              key={cp.id}
+                              className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-baseline gap-2">
+                                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </span>
+                                  <p className="text-xs font-bold text-slate-900 truncate">
+                                    {cp.groomLabel} &amp; {cp.brideLabel}
+                                  </p>
+                                </div>
+                                <p className="text-[11px] text-slate-500 pl-6 font-mono-tabular">
+                                  Ages G {ages.groomAge ?? '—'} / B {ages.brideAge ?? '—'}
+                                  {' · '}
+                                  <span
+                                    className={`font-sans font-semibold ${
+                                      isMandatory ? 'text-amber-800' : 'text-sky-800'
+                                    }`}
+                                  >
+                                    {isMandatory ? 'Mandatory (≤25)' : 'Moved for Counseling'}
+                                  </span>
+                                  {pmcCert?.printedAt && (
+                                    <span className="font-sans font-semibold text-sky-700">
+                                      {' · '}PMC Released
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+                                <label
+                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                    !flippedCanOperateCouples ? 'cursor-default' : 'cursor-pointer'
+                                  } ${
+                                    pmcChecked
+                                      ? 'bg-sky-50 border-sky-300 text-sky-950'
+                                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={!flippedCanOperateCouples || isBusyAtt}
+                                    checked={pmcChecked}
+                                    onChange={async (e) => {
+                                      setBusyAttendanceId(cp.id);
+                                      await updateCoupleAttendance(cp.id, {
+                                        counselingAttended: e.target.checked,
+                                      });
+                                      setBusyAttendanceId(null);
+                                    }}
+                                    className="w-4 h-4 accent-sky-700"
+                                  />
+                                  <span>PMC Attended</span>
+                                </label>
+
+                                {!isMandatory &&
+                                  flippedCanMovePmc &&
+                                  !pmcCert?.printedAt && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusyAtt}
+                                      onClick={() => void handleRemoveCoupleFromAfternoonPmc(cp)}
+                                      className="p-2 border border-slate-200 hover:border-rose-200 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-40"
+                                      title="Remove couple from Afternoon Counseling"
+                                      aria-label={`Remove ${cp.groomLabel} & ${cp.brideLabel} from Afternoon Counseling`}
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* RIGHT SIDE COLUMN: ASSIGNED COUNSELOR LIST (DIVIDED BY AFTERNOON IF THERE IS ONE) */}
+                <aside className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50/60 overflow-y-auto p-5 space-y-5">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                        <UserCheck className="w-4 h-4 text-sky-700 shrink-0" />
+                        <span>Assigned Counselors</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {flippedHasAfternoonSection
+                          ? 'Divided into Morning Orientation & Afternoon Counseling'
+                          : 'Morning Orientation (PMO) counselor roster'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* MORNING ORIENTATION (PMO) COUNSELORS */}
+                  <div
+                    onDragOver={(e) => {
+                      if (!flippedCanManageCounselors || !draggingModalCounselorId) return;
+                      e.preventDefault();
+                      setDragOverCounselorSidebarLane('orientation');
+                    }}
+                    onDragLeave={() =>
+                      setDragOverCounselorSidebarLane((curr) =>
+                        curr === 'orientation' ? null : curr
+                      )
+                    }
+                    onDrop={(e) => {
+                      if (!flippedCanManageCounselors) return;
+                      e.preventDefault();
+                      setDragOverCounselorSidebarLane(null);
+                      const cid = draggingModalCounselorId;
+                      setDraggingModalCounselorId(null);
+                      if (cid) {
+                        void handleAssignCounselorToSchedule(
+                          flippedSession,
+                          cid,
+                          'orientation'
+                        );
+                      }
+                    }}
+                    className={`space-y-2.5 rounded-xl transition ${
+                      dragOverCounselorSidebarLane === 'orientation'
+                        ? 'p-2.5 border border-dashed border-emerald-500 bg-emerald-50/50'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-emerald-900">
+                        Morning Orientation (PMO)
+                      </p>
+                      <span
+                        className={`font-mono-tabular text-[11px] font-bold ${
+                          flippedSessionTeam.orientation.length >= 2
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {flippedSessionTeam.orientation.length}/2+
+                      </span>
+                    </div>
+
+                    {flippedSessionTeam.orientation.length === 0 ? (
+                      <div className="p-3.5 rounded-xl border border-dashed border-slate-300 bg-white text-center text-[11px] text-slate-500">
+                        No Morning Orientation counselors assigned yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {flippedSessionTeam.orientation.map((c) => {
+                          const isBusy =
+                            busyCounselorKey === `${flippedSession.id}-${c.id}-orientation`;
+                          return (
+                            <div
+                              key={`pmo-${c.id}`}
+                              draggable={flippedCanManageCounselors}
+                              onDragStart={() => setDraggingModalCounselorId(c.id)}
+                              onDragEnd={() => {
+                                setDraggingModalCounselorId(null);
+                                setDragOverCounselorSidebarLane(null);
+                              }}
+                              className={`bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 ${
+                                flippedCanManageCounselors
+                                  ? 'hover:border-slate-300 cursor-grab active:cursor-grabbing'
+                                  : ''
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <CounselorFaceFrame counselor={c} size="sm" />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-slate-900 truncate">
+                                    {c.name}
+                                  </p>
+                                  <p className="text-[10.5px] text-slate-500 truncate">
+                                    {c.title} · {c.department}
+                                  </p>
+                                  {c.accreditationNumber && (
+                                    <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
+                                      Accred. {c.accreditationNumber}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              {flippedCanManageCounselors && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleRemoveCounselorFromSchedule(
+                                      flippedSession,
+                                      c.id,
+                                      'orientation'
+                                    )
+                                  }
+                                  className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer shrink-0 disabled:opacity-40"
+                                  title="Remove from Morning Orientation"
+                                  aria-label={`Remove ${c.name} from Morning Orientation`}
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {flippedCanManageCounselors && (
+                      <select
+                        aria-label="Add Morning Orientation counselor"
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            void handleAssignCounselorToSchedule(
+                              flippedSession,
+                              e.target.value,
+                              'orientation'
+                            );
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-700 font-medium cursor-pointer"
+                      >
+                        <option value="">+ Add Morning (PMO) counselor...</option>
+                        {flippedAvailableCounselorsPool
+                          .filter(
+                            (c) => !flippedSessionTeam.orientation.some((x) => x.id === c.id)
+                          )
+                          .map((c) => {
+                            const cMuni = muniById.get(c.municipalityId);
+                            const isGuest = c.municipalityId !== flippedSession.municipalityId;
+                            return (
+                              <option key={c.id} value={c.id}>
+                                {c.name} · {c.department}
+                                {isGuest && cMuni ? ` (${cMuni.name})` : ''}
+                              </option>
+                            );
+                          })}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* AFTERNOON COUNSELING (PMC) COUNSELORS — DIVIDED WHEN AN AFTERNOON SESSION EXISTS */}
+                  {flippedHasAfternoonSection ? (
+                    <div
+                      onDragOver={(e) => {
+                        if (!flippedCanManageCounselors || !draggingModalCounselorId) return;
+                        e.preventDefault();
+                        setDragOverCounselorSidebarLane('counseling');
+                      }}
+                      onDragLeave={() =>
+                        setDragOverCounselorSidebarLane((curr) =>
+                          curr === 'counseling' ? null : curr
+                        )
+                      }
+                      onDrop={(e) => {
+                        if (!flippedCanManageCounselors) return;
+                        e.preventDefault();
+                        setDragOverCounselorSidebarLane(null);
+                        const cid = draggingModalCounselorId;
+                        setDraggingModalCounselorId(null);
+                        if (cid) {
+                          void handleAssignCounselorToSchedule(
+                            flippedSession,
+                            cid,
+                            'counseling'
+                          );
+                        }
+                      }}
+                      className={`pt-5 border-t border-slate-200 space-y-2.5 transition ${
+                        dragOverCounselorSidebarLane === 'counseling'
+                          ? 'p-2.5 rounded-xl border border-dashed border-sky-500 bg-sky-50/60'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-sky-900">
+                          Afternoon Counseling (PMC)
+                        </p>
+                        <span
+                          className={`font-mono-tabular text-[11px] font-bold ${
+                            flippedSessionTeam.counseling.length >= 1
+                              ? 'text-sky-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {flippedSessionTeam.counseling.length}/1+
+                        </span>
+                      </div>
+
+                      {flippedSessionTeam.counseling.length === 0 ? (
+                        <div className="p-3.5 rounded-xl border border-dashed border-sky-300 bg-white text-center text-[11px] text-slate-500">
+                          No Afternoon Counseling counselors assigned yet.
+                          {flippedCanManageCounselors
+                            ? ' Drag a Morning counselor here or select one below.'
+                            : ''}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {flippedSessionTeam.counseling.map((c) => {
+                            const isBusy =
+                              busyCounselorKey === `${flippedSession.id}-${c.id}-counseling`;
+                            return (
+                              <div
+                                key={`pmc-${c.id}`}
+                                draggable={flippedCanManageCounselors}
+                                onDragStart={() => setDraggingModalCounselorId(c.id)}
+                                onDragEnd={() => {
+                                  setDraggingModalCounselorId(null);
+                                  setDragOverCounselorSidebarLane(null);
+                                }}
+                                className={`bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 ${
+                                  flippedCanManageCounselors
+                                    ? 'hover:border-slate-300 cursor-grab active:cursor-grabbing'
+                                    : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <CounselorFaceFrame counselor={c} size="sm" />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-slate-900 truncate">
+                                      {c.name}
+                                    </p>
+                                    <p className="text-[10.5px] text-slate-500 truncate">
+                                      {c.title} · {c.department}
+                                    </p>
+                                    {c.accreditationNumber && (
+                                      <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
+                                        Accred. {c.accreditationNumber}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                {flippedCanManageCounselors && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRemoveCounselorFromSchedule(
+                                        flippedSession,
+                                        c.id,
+                                        'counseling'
+                                      )
+                                    }
+                                    className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer shrink-0 disabled:opacity-40"
+                                    title="Remove from Afternoon Counseling"
+                                    aria-label={`Remove ${c.name} from Afternoon Counseling`}
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {flippedCanManageCounselors && (
+                        <select
+                          aria-label="Add Afternoon Counseling counselor"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              void handleAssignCounselorToSchedule(
+                                flippedSession,
+                                e.target.value,
+                                'counseling'
+                              );
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-700 font-medium cursor-pointer"
+                        >
+                          <option value="">+ Add Afternoon (PMC) counselor...</option>
+                          {flippedAvailableCounselorsPool
+                            .filter(
+                              (c) => !flippedSessionTeam.counseling.some((x) => x.id === c.id)
+                            )
+                            .map((c) => {
+                              const cMuni = muniById.get(c.municipalityId);
+                              const isGuest = c.municipalityId !== flippedSession.municipalityId;
+                              return (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} · {c.department}
+                                  {isGuest && cMuni ? ` (${cMuni.name})` : ''}
+                                </option>
+                              );
+                            })}
+                        </select>
+                      )}
+                    </div>
+                  ) : (
+                    flippedCanManageCounselors && (
+                      <div className="pt-4 border-t border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setShowAfternoonCounselorAdd(true)}
+                          className="w-full px-3 py-2 border border-dashed border-slate-300 hover:border-sky-400 bg-white text-slate-700 hover:text-sky-900 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Afternoon Counseling Counselor</span>
+                        </button>
+                      </div>
+                    )
+                  )}
+                </aside>
+              </div>
+
+              {/* Big Card Footer */}
+              <div className="px-6 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-slate-600">
+                  Confirmed Orientation and Counseling couples appear automatically in{' '}
+                  <strong className="text-slate-900">Column 3 (Ready to Print)</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setFlippedSessionId(null)}
+                  className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ============================================================
+          OFFICIAL CERTIFICATE PRINT & CONFIRM RELEASE MODAL
+         ============================================================ */}
+      {printPreviewContext && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="no-print px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span className="truncate">
+                    {printPreviewContext.certType === 'counseling'
+                      ? 'Pre-Marriage Counseling (PMC) Certificate'
+                      : 'Pre-Marriage Orientation (PMO) Certificate'}{' '}
+                    · {printPreviewContext.couple.groomLabel} &amp;{' '}
+                    {printPreviewContext.couple.brideLabel}
+                  </span>
+                </h2>
+                {printPreviewContext.cert && (
+                  <p className="text-[11px] font-mono-tabular text-slate-500">
+                    Control No: {printPreviewContext.cert.controlNumber} · Verified Attendance
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDidTriggerBrowserPrint(true);
+                    window.print();
+                  }}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print Certificate</span>
+                </button>
+
+                {printPreviewContext.cert &&
+                  canOperateCouplesInMuni(printPreviewContext.couple.municipalityId) && (
+                    <button
+                      type="button"
+                      disabled={busyConfirmPrint}
+                      onClick={handleConfirmPrintedAndRelease}
+                      className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      {busyConfirmPrint ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>Confirm Printed &amp; Transfer</span>
+                    </button>
+                  )}
+
+                {canOpenStudioInMuni(printPreviewContext.couple.municipalityId) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetCouple = printPreviewContext.couple;
+                      const targetType = printPreviewContext.certType;
+                      setPrintModal(null);
+                      onOpenCertificateStudio?.(targetCouple, targetType);
+                    }}
+                    className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{isSuperAdmin ? 'View Certificate' : 'Studio'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPrintModal(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-800 cursor-pointer"
+                  aria-label="Close print preview"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="no-print px-5 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {didTriggerBrowserPrint
+                  ? 'Once printing finishes, click "Confirm Printed & Transfer" to lock this exact certificate format into Certificates Released.'
+                  : 'Step 1: Click "Print Certificate". Step 2: Click "Confirm Printed & Transfer" to freeze this exact visual copy in Certificates Released.'}
+              </span>
+            </div>
+
+            {printPreviewContext.isSandboxCert && (
+              <div className="no-print px-5 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex items-center gap-2">
+                <FlaskConical className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  <strong>SANDBOX CERTIFICATE:</strong> Carries a{' '}
+                  <code className="font-mono font-bold">SANDBOX-</code> control number and is
+                  watermarked <strong>NOT VALID FOR MARRIAGE LICENSE</strong>.
+                </span>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto p-4 bg-slate-100">
+              <CertificateCanvasEditor
+                layout={printPreviewContext.layout}
+                municipality={printPreviewContext.municipality}
+                logoUrls={printPreviewContext.logoUrls}
+                coupleData={printPreviewContext.coupleData}
+                signatories={printPreviewContext.signatories}
+                issuedCert={printPreviewContext.cert}
+                footerQrDataUrl={printQrDataUrl}
+                isSandboxCert={printPreviewContext.isSandboxCert}
+                readOnly={true}
+                selectedBlockId={null}
+                onSelectBlock={() => {}}
+                onUpdateBlock={() => {}}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Official Printable PMOC Session Attendance Sheet Modal */}
+      <PMOCAttendanceSheetModal
+        session={
+          attendanceSheetSessionId
+            ? sessions.find((s) => s.id === attendanceSheetSessionId) || null
+            : null
+        }
+        onClose={() => setAttendanceSheetSessionId(null)}
+        municipalities={municipalities}
+        couples={couples}
+        counselors={counselors}
+        isSandboxMode={isEffectiveSandboxMode}
+      />
+    </div>
+  );
+};

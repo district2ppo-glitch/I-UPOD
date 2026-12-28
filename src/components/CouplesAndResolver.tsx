@@ -1,13 +1,33 @@
 import React, { useState, useMemo } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
+import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { CoupleRecord, DiscrepancyItem, FormQuestionField } from '../types';
 import {
+  calculateAgeOnDate,
   evaluatePart2CounselorComparison,
   evaluatePartnerDiscrepancies,
   formatAnswerForDisplay,
+  getAgeLegalBracket,
   getFieldStage,
+  getMatrixConfig,
+  getMaxBirthDateForMarriageDate,
+  getMinTentativeMarriageDate,
+  getSingleMatrixQuestionInfo,
+  getVisibleOptionsForParty,
+  isFieldAvailableForParty,
+  parseMatrixAnswerValue,
+  validateBirthDateAgainstMarriageDate,
+  validateTentativeMarriageDate,
 } from '../utils/pmocUtils';
+import { isCouplePart2Completed } from '../utils/certificateLayout';
 import { QrCodeBox } from './QrCodeBox';
+import {
+  EMPTY_STRUCTURED_NAME,
+  StructuredNameFields,
+  StructuredNameValue,
+  formatStructuredName,
+  validateStructuredName,
+} from './StructuredNameFields';
 import {
   Plus,
   Copy,
@@ -26,6 +46,8 @@ import {
   MonitorSmartphone,
   FileSpreadsheet,
   ShieldAlert,
+  Globe,
+  ClipboardCheck,
 } from 'lucide-react';
 
 interface CouplesAndResolverProps {
@@ -35,6 +57,7 @@ interface CouplesAndResolverProps {
     kioskMode?: boolean
   ) => void;
   onOpenCertificate: (couple: CoupleRecord) => void;
+  onGoToPMOCHub?: () => void;
 }
 
 type ModalTab = 'qr_checkin' | 'part1_sync' | 'part2_counselor';
@@ -42,6 +65,7 @@ type ModalTab = 'qr_checkin' | 'part1_sync' | 'part2_counselor';
 export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   onOpenPhoneSimulator,
   onOpenCertificate,
+  onGoToPMOCHub,
 }) => {
   const {
     municipalities,
@@ -53,17 +77,44 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     couples,
     forms,
     activeForm,
+    canOperateAsEncoderInMunicipality,
     createCoupleCase,
     resolvePartnerDiscrepancy,
     unlockPart2ForCouple,
     regeneratePartnerPin,
     submitStaffPaperPart2,
+    updateCoupleAttendance,
     deleteCoupleCase,
     refreshAll,
   } = useIUPOD();
 
+  const canOperateCouplesInMuni = (muniId: string): boolean => {
+    if (isSuperAdmin) return true;
+    if (isMunicipalAssistant) return true; // Strictly locked to single home municipality in context
+    return canOperateAsEncoderInMunicipality(muniId);
+  };
+
+  const canEncoderWriteInMuni = (muniId: string): boolean => {
+    if (isSuperAdmin) return true;
+    if (isMunicipalAssistant) return false;
+    return canOperateAsEncoderInMunicipality(muniId);
+  };
+
+  const editableMunicipalities = useMemo(() => {
+    const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
+    if (isSuperAdmin) return pool;
+    if (isMunicipalAssistant) return visibleMunicipalities;
+    return pool.filter((m) => canOperateAsEncoderInMunicipality(m.id));
+  }, [isSuperAdmin, isMunicipalAssistant, municipalities, visibleMunicipalities, canOperateAsEncoderInMunicipality]);
+
+  const canOperateActiveScope =
+    activeMunicipalityId === 'all'
+      ? editableMunicipalities.length > 0
+      : canOperateCouplesInMuni(activeMunicipalityId);
+
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [showWalkInQrModal, setShowWalkInQrModal] = useState(false);
+  const [qrPosterScope, setQrPosterScope] = useState<'municipal' | 'provincial'>('municipal');
   const [walkInMuniId, setWalkInMuniId] = useState(
     activeMunicipalityId !== 'all' ? activeMunicipalityId : visibleMunicipalities[0]?.id || ''
   );
@@ -71,10 +122,19 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   const [targetMuniId, setTargetMuniId] = useState(
     activeMunicipalityId !== 'all' ? activeMunicipalityId : visibleMunicipalities[0]?.id || ''
   );
-  const [groomHint, setGroomHint] = useState('');
-  const [brideHint, setBrideHint] = useState('');
+  const [groomParts, setGroomParts] = useState<StructuredNameValue>({ ...EMPTY_STRUCTURED_NAME });
+  const [groomDob, setGroomDob] = useState('');
+  const [brideParts, setBrideParts] = useState<StructuredNameValue>({ ...EMPTY_STRUCTURED_NAME });
+  const [brideDob, setBrideDob] = useState('');
   const [weddingDate, setWeddingDate] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+
+  const minTentativeMarriageDate = useMemo(() => getMinTentativeMarriageDate(), []);
+  const maxBirthDateForWedding = useMemo(
+    () => getMaxBirthDateForMarriageDate(weddingDate),
+    [weddingDate]
+  );
 
   const [selectedCoupleId, setSelectedCoupleId] = useState<string | null>(null);
   const [modalTab, setModalTab] = useState<ModalTab>('qr_checkin');
@@ -83,6 +143,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const [resolvingQId, setResolvingQId] = useState<string | null>(null);
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
+  const [savingAttendance, setSavingAttendance] = useState(false);
 
   // Staff Paper Entry state for Part 2 zero-device fallback
   const [paperParty, setPaperParty] = useState<'groom' | 'bride' | null>(null);
@@ -103,6 +164,14 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     return couples.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
 
+  // Couples unfinished with Part 1 or Part 2 stay here; once both finish Part 2 they move to PMOC Hub
+  const activeIntakeCouples = useMemo(
+    () => scopedCouples.filter((c) => !isCouplePart2Completed(c)),
+    [scopedCouples]
+  );
+
+  const graduatedPart2Count = scopedCouples.length - activeIntakeCouples.length;
+
   const selectedCouple = useMemo(
     () => couples.find((c) => c.id === selectedCoupleId) || null,
     [couples, selectedCoupleId]
@@ -118,24 +187,73 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
 
   const handleCreateCouple = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateError(null);
     const muniToUse =
-      activeMunicipalityId !== 'all' ? activeMunicipalityId : targetMuniId || municipalities[0]?.id;
-    if (!muniToUse) return;
+      activeMunicipalityId !== 'all'
+        ? activeMunicipalityId
+        : targetMuniId || editableMunicipalities[0]?.id;
+    if (!muniToUse || !canOperateCouplesInMuni(muniToUse)) {
+      setCreateError('You do not have permission to register couples in this municipality.');
+      return;
+    }
+
+    const weddingErr = validateTentativeMarriageDate(weddingDate);
+    if (weddingErr) {
+      setCreateError(weddingErr);
+      return;
+    }
+
+    const groomErr = validateStructuredName(groomParts, 'Groom', true);
+    if (groomErr) {
+      setCreateError(groomErr);
+      return;
+    }
+    const groomDobErr = validateBirthDateAgainstMarriageDate(groomDob, weddingDate, 'Groom');
+    if (groomDobErr) {
+      setCreateError(groomDobErr);
+      return;
+    }
+
+    const brideErr = validateStructuredName(brideParts, 'Bride', false);
+    if (brideErr) {
+      setCreateError(brideErr);
+      return;
+    }
+    const brideDobErr = validateBirthDateAgainstMarriageDate(brideDob, weddingDate, 'Bride');
+    if (brideDobErr) {
+      setCreateError(brideDobErr);
+      return;
+    }
+
+    const groomAgeOnWedding = calculateAgeOnDate(groomDob, weddingDate) ?? undefined;
+    const brideAgeOnWedding = calculateAgeOnDate(brideDob, weddingDate) ?? undefined;
+
     setCreating(true);
     const res = await createCoupleCase({
       municipalityId: muniToUse,
-      groomLabel: groomHint,
-      brideLabel: brideHint,
-      targetWeddingDate: weddingDate || undefined,
+      groomLabel: formatStructuredName(groomParts, true),
+      brideLabel: formatStructuredName(brideParts, false),
+      groomBirthDate: groomDob,
+      brideBirthDate: brideDob,
+      groomAge: groomAgeOnWedding,
+      brideAge: brideAgeOnWedding,
+      groomNameParts: groomParts,
+      brideNameParts: brideParts,
+      targetWeddingDate: weddingDate,
     });
     setCreating(false);
     if (res.success && res.couple) {
       setShowCreateForm(false);
-      setGroomHint('');
-      setBrideHint('');
+      setGroomParts({ ...EMPTY_STRUCTURED_NAME });
+      setGroomDob('');
+      setBrideParts({ ...EMPTY_STRUCTURED_NAME });
+      setBrideDob('');
       setWeddingDate('');
+      setCreateError(null);
       setModalTab('qr_checkin');
       setSelectedCoupleId(res.couple.id);
+    } else if (res.error) {
+      setCreateError(res.error);
     }
   };
 
@@ -147,6 +265,11 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   const buildWalkInPosterLink = (muniId: string) => {
     const base = window.location.origin + window.location.pathname;
     return `${base}?walkin=${encodeURIComponent(muniId)}`;
+  };
+
+  const buildProvincialApplyLink = () => {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}?apply=1`;
   };
 
   const buildPhoneLink = (code: string, party: 'groom' | 'bride') => {
@@ -186,7 +309,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     setResolvingQId(null);
   };
 
-  const renderPaperFieldControl = (q: FormQuestionField) => {
+  const renderPaperFieldControl = (q: FormQuestionField, party: 'groom' | 'bride') => {
     const val = paperAnswers[q.id];
     const setVal = (v: any) => setPaperAnswers((p) => ({ ...p, [q.id]: v }));
 
@@ -233,6 +356,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     }
 
     if ((q.type === 'radio' || q.type === 'select') && q.options) {
+      const visibleOpts = getVisibleOptionsForParty(q, party);
       return (
         <select
           value={val || ''}
@@ -240,12 +364,103 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
           className="w-full p-2 text-xs border border-slate-300 rounded-lg bg-white"
         >
           <option value="">Select answer...</option>
-          {q.options.map((opt) => (
+          {visibleOpts.map((opt) => (
             <option key={opt} value={opt}>
               {opt}
             </option>
           ))}
         </select>
+      );
+    }
+
+    if (q.type === 'checkbox' && q.options) {
+      const visibleOpts = getVisibleOptionsForParty(q, party);
+      const selectedArr = Array.isArray(val) ? val : [];
+      return (
+        <div className="space-y-1.5 pt-0.5">
+          {visibleOpts.map((opt) => {
+            const isChecked = selectedArr.includes(opt);
+            return (
+              <label
+                key={opt}
+                className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={() =>
+                    setVal(
+                      isChecked
+                        ? selectedArr.filter((x: string) => x !== opt)
+                        : [...selectedArr, opt]
+                    )
+                  }
+                  className="accent-slate-900 w-3.5 h-3.5 rounded shrink-0"
+                />
+                <span>{opt}</span>
+              </label>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (q.type === 'likert_matrix') {
+      const mCfg = getMatrixConfig(q);
+      const statements = mCfg.statements.map((s) => s.trim()).filter(Boolean);
+      const parsed = parseMatrixAnswerValue(val);
+      const isSingle = statements.length === 1;
+      return (
+        <div className={isSingle ? 'space-y-1.5 pt-1' : 'space-y-2.5 pt-1 divide-y divide-slate-100'}>
+          {statements.map((stmt, idx) => {
+            const rowAns = parsed[stmt] || { rating: '', reason: '' };
+            return (
+              <div key={`${idx}_${stmt}`} className={idx > 0 ? 'pt-2.5 space-y-1.5' : 'space-y-1.5'}>
+                {!isSingle && (
+                  <p className="text-[11px] font-medium text-slate-800">
+                    <span className="font-mono-tabular text-slate-400 mr-1">{idx + 1}.</span>
+                    {stmt}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {mCfg.scaleOptions.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() =>
+                        setVal({
+                          ...parsed,
+                          [stmt]: { ...rowAns, rating: opt },
+                        })
+                      }
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                        rowAns.rating === opt
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+                {mCfg.allowReason && (
+                  <input
+                    type="text"
+                    value={rowAns.reason || ''}
+                    onChange={(e) =>
+                      setVal({
+                        ...parsed,
+                        [stmt]: { ...rowAns, rating: rowAns.rating || '', reason: e.target.value },
+                      })
+                    }
+                    placeholder={mCfg.reasonPlaceholder || 'Reason (optional)...'}
+                    className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
       );
     }
 
@@ -302,33 +517,36 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
             <span>Refresh</span>
           </button>
 
-          {!isViewOnly && (
+          {canOperateActiveScope && !isViewOnly && (
             <>
               <button
                 type="button"
-                disabled={visibleMunicipalities.length === 0}
+                disabled={editableMunicipalities.length === 0}
                 onClick={() => {
                   setWalkInMuniId(
-                    activeMunicipalityId !== 'all'
+                    activeMunicipalityId !== 'all' && canOperateCouplesInMuni(activeMunicipalityId)
                       ? activeMunicipalityId
-                      : visibleMunicipalities[0]?.id || ''
+                      : editableMunicipalities[0]?.id || ''
+                  );
+                  setQrPosterScope(
+                    isSuperAdmin && activeMunicipalityId === 'all' ? 'provincial' : 'municipal'
                   );
                   setShowWalkInQrModal(true);
                 }}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40"
               >
                 <QrCode className="w-3.5 h-3.5 text-sky-700" />
-                <span>Walk-In Desk QR</span>
+                <span>QR &amp; Online Link</span>
               </button>
 
               <button
                 type="button"
-                disabled={visibleMunicipalities.length === 0}
+                disabled={editableMunicipalities.length === 0}
                 onClick={() => {
                   setTargetMuniId(
-                    activeMunicipalityId !== 'all'
+                    activeMunicipalityId !== 'all' && canOperateCouplesInMuni(activeMunicipalityId)
                       ? activeMunicipalityId
-                      : visibleMunicipalities[0]?.id || ''
+                      : editableMunicipalities[0]?.id || ''
                   );
                   setShowCreateForm((v) => !v);
                 }}
@@ -348,7 +566,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         </div>
       )}
 
-      {isViewOnly && (
+      {(isViewOnly || !canOperateActiveScope) && (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-700">
           <strong>View-Only Mode:</strong> You are inspecting couple progress within your assigned jurisdiction. Editing, PIN issuance, and confidential counselor answers are locked.
         </div>
@@ -361,7 +579,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
       )}
 
       {/* Create Couple Modal / Inline Card */}
-      {showCreateForm && (
+      {showCreateForm && canOperateActiveScope && (
         <form
           onSubmit={handleCreateCouple}
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
@@ -379,64 +597,148 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            {isSuperAdmin && activeMunicipalityId === 'all' && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(isSuperAdmin || editableMunicipalities.length > 1) &&
+                activeMunicipalityId === 'all' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Municipality <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      required
+                      value={targetMuniId}
+                      onChange={(e) => setTargetMuniId(e.target.value)}
+                      className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {editableMunicipalities.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Municipality *
+                  Tentative Marriage Date <span className="text-rose-600">*</span>
                 </label>
-                <select
+                <input
+                  type="date"
                   required
-                  value={targetMuniId}
-                  onChange={(e) => setTargetMuniId(e.target.value)}
-                  className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  {municipalities.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
+                  min={minTentativeMarriageDate}
+                  value={weddingDate}
+                  onChange={(e) => {
+                    setWeddingDate(e.target.value);
+                    if (createError) setCreateError(null);
+                  }}
+                  className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Future date only — more than 10 days from today (earliest: {minTentativeMarriageDate}).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="flex flex-col justify-between gap-3 p-3.5 rounded-xl bg-slate-50/70 border border-slate-200">
+                <StructuredNameFields
+                  title="Groom's Legal Name"
+                  value={groomParts}
+                  onChange={setGroomParts}
+                  includeSuffix={true}
+                  compact
+                />
+                <div className="pt-2 border-t border-slate-200 space-y-1">
+                  <label className="block font-semibold text-slate-700">
+                    Groom&apos;s Date of Birth <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    max={maxBirthDateForWedding}
+                    value={groomDob}
+                    onChange={(e) => {
+                      setGroomDob(e.target.value);
+                      if (createError) setCreateError(null);
+                    }}
+                    className="w-full p-2 border border-slate-300 rounded-lg bg-white font-mono-tabular"
+                  />
+                  {(() => {
+                    const gBracket = getAgeLegalBracket(
+                      calculateAgeOnDate(groomDob, weddingDate || undefined)
+                    );
+                    if (!gBracket) return null;
+                    return (
+                      <p
+                        className={`text-[11px] font-semibold ${
+                          gBracket.severity === 'critical'
+                            ? 'text-rose-700'
+                            : gBracket.severity === 'warning'
+                            ? 'text-amber-700'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {gBracket.label}
+                      </p>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between gap-3 p-3.5 rounded-xl bg-slate-50/70 border border-slate-200">
+                <StructuredNameFields
+                  title="Bride's Legal Name"
+                  value={brideParts}
+                  onChange={setBrideParts}
+                  includeSuffix={false}
+                  compact
+                />
+                <div className="pt-2 border-t border-slate-200 space-y-1">
+                  <label className="block font-semibold text-slate-700">
+                    Bride&apos;s Date of Birth <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    max={maxBirthDateForWedding}
+                    value={brideDob}
+                    onChange={(e) => {
+                      setBrideDob(e.target.value);
+                      if (createError) setCreateError(null);
+                    }}
+                    className="w-full p-2 border border-slate-300 rounded-lg bg-white font-mono-tabular"
+                  />
+                  {(() => {
+                    const bBracket = getAgeLegalBracket(
+                      calculateAgeOnDate(brideDob, weddingDate || undefined)
+                    );
+                    if (!bBracket) return null;
+                    return (
+                      <p
+                        className={`text-[11px] font-semibold ${
+                          bBracket.severity === 'critical'
+                            ? 'text-rose-700'
+                            : bBracket.severity === 'warning'
+                            ? 'text-amber-700'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {bBracket.label}
+                      </p>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+
+            {createError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{createError}</span>
               </div>
             )}
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Groom Name (optional)
-              </label>
-              <input
-                type="text"
-                value={groomHint}
-                onChange={(e) => setGroomHint(e.target.value)}
-                placeholder="Or filled on phone / kiosk"
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Bride Name (optional)
-              </label>
-              <input
-                type="text"
-                value={brideHint}
-                onChange={(e) => setBrideHint(e.target.value)}
-                placeholder="Or filled on phone / kiosk"
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Target Wedding Date
-              </label>
-              <input
-                type="date"
-                value={weddingDate}
-                onChange={(e) => setWeddingDate(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
           </div>
 
           <div className="flex justify-end gap-2">
@@ -458,14 +760,56 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         </form>
       )}
 
-      {/* Couples Table */}
+      {/* Part 2 Graduation Handoff Strip */}
+      {graduatedPart2Count > 0 && (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              <strong className="font-mono-tabular">{graduatedPart2Count}</strong>{' '}
+              {graduatedPart2Count === 1 ? 'couple has' : 'couples have'} completed Part 2 and moved out to{' '}
+              <strong>PMOC Hub</strong> for scheduling, attendance, and certificate printing.
+            </span>
+          </div>
+          {onGoToPMOCHub && (
+            <button
+              type="button"
+              onClick={onGoToPMOCHub}
+              className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span>Open PMOC Hub</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Couples Table (Unfinished Part 1 / Part 2 Queue) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {scopedCouples.length === 0 ? (
+        {activeIntakeCouples.length === 0 ? (
           <div className="py-14 px-6 text-center space-y-2">
-            <p className="text-sm font-semibold text-slate-900">No couple cases yet</p>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Create a couple case (or print the Walk-In Desk QR) to collect Part 1 on phones, unlock Part 2 at the office with unique PINs, and review confidential counselor results.
+            <p className="text-sm font-semibold text-slate-900">
+              {graduatedPart2Count > 0
+                ? 'All registered couples have completed Part 2'
+                : 'No active Part 1 / Part 2 couple cases yet'}
             </p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              {graduatedPart2Count > 0
+                ? 'Couples who completed Part 2 automatically move to PMOC Hub for drag-and-drop scheduling, session attendance, and certificate printing.'
+                : 'Create a couple case (or print the Walk-In Desk QR) to collect Part 1 on phones and unlock Part 2 at the office with unique PINs.'}
+            </p>
+            {graduatedPart2Count > 0 && onGoToPMOCHub && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={onGoToPMOCHub}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>Go to PMOC Hub</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -481,7 +825,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {scopedCouples.map((cp) => {
+                {activeIntakeCouples.map((cp) => {
                   const muni = municipalities.find((m) => m.id === cp.municipalityId);
                   const form = getFormForCouple(cp);
                   const check = evaluatePartnerDiscrepancies(form.fields, cp.intake);
@@ -503,8 +847,8 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <p className="font-semibold text-slate-900">{cp.groomLabel}</p>
-                        <p className="font-semibold text-slate-700 mt-0.5">{cp.brideLabel}</p>
+                        <p className="font-semibold text-slate-900 whitespace-nowrap">{cp.groomLabel}</p>
+                        <p className="font-semibold text-slate-700 mt-0.5 whitespace-nowrap">{cp.brideLabel}</p>
                       </td>
 
                       <td className="py-3.5 px-4 space-y-1">
@@ -571,9 +915,10 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const canSeePart2 = !isViewOnly && !isMunicipalAssistant;
+                              const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
+                              const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
                               setModalTab(
-                                isViewOnly
+                                !canOperateCp
                                   ? 'part1_sync'
                                   : canSeePart2 && (p2GroomDone || p2BrideDone)
                                   ? 'part2_counselor'
@@ -588,10 +933,14 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                             className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>{isViewOnly ? 'Inspect' : 'QR / Check-In'}</span>
+                            <span>
+                              {canOperateCouplesInMuni(cp.municipalityId)
+                                ? 'QR / Check-In'
+                                : 'Inspect'}
+                            </span>
                           </button>
 
-                          {!isViewOnly && (
+                          {canEncoderWriteInMuni(cp.municipalityId) && (
                             <button
                               type="button"
                               onClick={() => onOpenCertificate(cp)}
@@ -602,7 +951,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                             </button>
                           )}
 
-                          {!isViewOnly && !isMunicipalAssistant && (
+                          {canEncoderWriteInMuni(cp.municipalityId) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -627,20 +976,29 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         )}
       </div>
 
-      {/* Walk-In Poster QR Code Modal */}
-      {showWalkInQrModal && municipalities.length > 0 && (() => {
-        const muni = municipalities.find((m) => m.id === walkInMuniId) || municipalities[0];
-        const walkInUrl = buildWalkInPosterLink(muni.id);
+      {/* Walk-In & Provincial Online Application QR Code Modal */}
+      {showWalkInQrModal && editableMunicipalities.length > 0 && (() => {
+        const muni =
+          editableMunicipalities.find((m) => m.id === walkInMuniId) ||
+          editableMunicipalities[0];
+        const isProvincialPoster = qrPosterScope === 'provincial';
+        const activePosterUrl = isProvincialPoster
+          ? buildProvincialApplyLink()
+          : buildWalkInPosterLink(muni.id);
         return (
           <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-6 space-y-5">
-              <div className="flex items-center justify-between">
+            <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-6 space-y-4">
+              <div className="no-print flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Walk-In Desk Poster QR Code
+                    {isProvincialPoster
+                      ? 'Shared Provincial Online Link'
+                      : 'Municipal Walk-In Desk QR'}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Display this 1 QR code at your counter for walk-in couples with phones.
+                    {isProvincialPoster
+                      ? 'One link for the whole province — couples pick their municipality first.'
+                      : 'Display this QR at your counter to auto-lock couples to your municipality.'}
                   </p>
                 </div>
                 <button
@@ -652,8 +1010,35 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                 </button>
               </div>
 
-              {isSuperAdmin && municipalities.length > 1 && (
-                <div>
+              <div className="no-print grid grid-cols-2 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg text-xs">
+                <button
+                  type="button"
+                  onClick={() => setQrPosterScope('provincial')}
+                  className={`py-1.5 px-2.5 font-semibold rounded-md transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    isProvincialPoster
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 text-sky-700" />
+                  <span>Provincial Online</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrPosterScope('municipal')}
+                  className={`py-1.5 px-2.5 font-semibold rounded-md transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    !isProvincialPoster
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Municipal Desk</span>
+                </button>
+              </div>
+
+              {!isProvincialPoster && editableMunicipalities.length > 1 && (
+                <div className="no-print">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Municipality Desk
                   </label>
@@ -662,7 +1047,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                     onChange={(e) => setWalkInMuniId(e.target.value)}
                     className="w-full p-2 text-xs border border-slate-300 rounded-lg bg-white"
                   >
-                    {municipalities.map((m) => (
+                    {editableMunicipalities.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}
                       </option>
@@ -671,21 +1056,38 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col items-center bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="poster-print-area flex flex-col items-center bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-center">
+                <IupodOfficialLogo variant="full" className="h-11 w-auto" />
+                <div className="space-y-0.5">
+                  <p className="font-friendly-display text-sm font-bold text-slate-900">
+                    {isProvincialPoster
+                      ? 'Province of Iloilo · Online PMOC Application'
+                      : `Municipality of ${muni.name}, Province of Iloilo`}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {isProvincialPoster
+                      ? 'Scan or open this link, choose your municipality, and complete your PMOC Intake'
+                      : 'Scan to start your Pre-Marriage Orientation & Counseling (PMOC) Intake'}
+                  </p>
+                </div>
                 <QrCodeBox
-                  value={walkInUrl}
+                  value={activePosterUrl}
                   size={200}
-                  label={`PMOC Walk-In · Municipality of ${muni.name}`}
+                  label={
+                    isProvincialPoster
+                      ? 'Province of Iloilo · Online PMOC Intake'
+                      : `PMOC Walk-In · Municipality of ${muni.name}`
+                  }
                 />
                 <p className="font-mono-tabular text-[11px] text-slate-600 text-center break-all">
-                  {walkInUrl}
+                  {activePosterUrl}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="no-print flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => copyText('walkin_qr', walkInUrl)}
+                  onClick={() => copyText('walkin_qr', activePosterUrl)}
                   className="flex-1 py-2.5 px-3 border border-slate-300 hover:bg-slate-50 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {copiedKey === 'walkin_qr' ? (
@@ -693,7 +1095,13 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                   ) : (
                     <Copy className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedKey === 'walkin_qr' ? 'Copied Link' : 'Copy Walk-In Link'}</span>
+                  <span>
+                    {copiedKey === 'walkin_qr'
+                      ? 'Copied Link'
+                      : isProvincialPoster
+                      ? 'Copy Provincial Link'
+                      : 'Copy Walk-In Link'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -751,7 +1159,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
 
               {/* Modal Sub-Tabs */}
               <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2">
-                {!isViewOnly && (
+                {canOperateCouplesInMuni(selectedCouple.municipalityId) && (
                   <button
                     type="button"
                     onClick={() => setModalTab('qr_checkin')}
@@ -775,7 +1183,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                 >
                   Part 1 Reconciliation ({matchSummary.unresolvedCount})
                 </button>
-                {!isViewOnly && !isMunicipalAssistant && (
+                {canEncoderWriteInMuni(selectedCouple.municipalityId) && (
                   <button
                     type="button"
                     onClick={() => setModalTab('part2_counselor')}
@@ -983,6 +1391,125 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                             </button>
                           </div>
                         </div>
+
+                        {/* Session Attendance Verification Checklist & Dual Certificate Status (Encoder & Assistant) */}
+                        <div className="border border-emerald-200 rounded-xl p-5 bg-emerald-50/30 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                                <ClipboardCheck className="w-4 h-4 text-emerald-700" />
+                                <span>Session Attendance Checklist (Encoder / Assistant)</span>
+                              </h3>
+                              <p className="text-xs text-slate-600 mt-0.5">
+                                Confirm actual attendance before Orientation (PMO) or Counseling (PMC) certificates can be issued.
+                              </p>
+                            </div>
+                            {canEncoderWriteInMuni(selectedCouple.municipalityId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const target = selectedCouple;
+                                  setSelectedCoupleId(null);
+                                  onOpenCertificate(target);
+                                }}
+                                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                <span>Certificate Studio</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <label
+                              className={`p-3.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${
+                                selectedCouple.intake.sessionAttendance?.orientationAttended
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={savingAttendance}
+                                checked={Boolean(
+                                  selectedCouple.intake.sessionAttendance?.orientationAttended
+                                )}
+                                onChange={async (e) => {
+                                  setSavingAttendance(true);
+                                  await updateCoupleAttendance(selectedCouple.id, {
+                                    orientationAttended: e.target.checked,
+                                  });
+                                  setSavingAttendance(false);
+                                }}
+                                className="w-4 h-4 accent-emerald-700 mt-0.5 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-bold">Attended Orientation (PMO)</p>
+                                {selectedCouple.intake.sessionAttendance?.orientationAttended ? (
+                                  <p className="text-[11px] text-emerald-800 mt-0.5">
+                                    Verified by{' '}
+                                    {selectedCouple.intake.sessionAttendance.orientationVerifiedBy ||
+                                      'Staff'}
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    Unlocks Orientation Certificate
+                                  </p>
+                                )}
+                                {selectedCouple.orientationCertificate &&
+                                  !selectedCouple.orientationCertificate.revokedAt && (
+                                    <p className="text-[10px] font-mono-tabular font-bold text-emerald-800 mt-1">
+                                      Issued: {selectedCouple.orientationCertificate.controlNumber}
+                                    </p>
+                                  )}
+                              </div>
+                            </label>
+
+                            <label
+                              className={`p-3.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${
+                                selectedCouple.intake.sessionAttendance?.counselingAttended
+                                  ? 'bg-sky-50 border-sky-300 text-sky-950'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={savingAttendance}
+                                checked={Boolean(
+                                  selectedCouple.intake.sessionAttendance?.counselingAttended
+                                )}
+                                onChange={async (e) => {
+                                  setSavingAttendance(true);
+                                  await updateCoupleAttendance(selectedCouple.id, {
+                                    counselingAttended: e.target.checked,
+                                  });
+                                  setSavingAttendance(false);
+                                }}
+                                className="w-4 h-4 accent-sky-700 mt-0.5 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-bold">Attended Counseling (PMC)</p>
+                                {selectedCouple.intake.sessionAttendance?.counselingAttended ? (
+                                  <p className="text-[11px] text-sky-800 mt-0.5">
+                                    Verified by{' '}
+                                    {selectedCouple.intake.sessionAttendance.counselingVerifiedBy ||
+                                      'Staff'}
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    Unlocks Counseling Certificate
+                                  </p>
+                                )}
+                                {selectedCouple.counselingCertificate &&
+                                  !selectedCouple.counselingCertificate.revokedAt && (
+                                    <p className="text-[10px] font-mono-tabular font-bold text-sky-800 mt-1">
+                                      Issued: {selectedCouple.counselingCertificate.controlNumber}
+                                    </p>
+                                  )}
+                              </div>
+                            </label>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1036,7 +1563,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                     <p className="text-sm font-bold text-slate-900">
                                       {formatAnswerForDisplay(item.groomValue)}
                                     </p>
-                                    {!isViewOnly && !isMunicipalAssistant && (
+                                    {canEncoderWriteInMuni(selectedCouple.municipalityId) && (
                                       <button
                                         type="button"
                                         disabled={isBusy}
@@ -1055,7 +1582,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                     <p className="text-sm font-bold text-slate-900">
                                       {formatAnswerForDisplay(item.brideValue)}
                                     </p>
-                                    {!isViewOnly && !isMunicipalAssistant && (
+                                    {canEncoderWriteInMuni(selectedCouple.municipalityId) && (
                                       <button
                                         type="button"
                                         disabled={isBusy}
@@ -1068,7 +1595,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                   </div>
                                 </div>
 
-                                {!isViewOnly && !isMunicipalAssistant ? (
+                                {canEncoderWriteInMuni(selectedCouple.municipalityId) ? (
                                   <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
                                     <span className="text-[11px] font-semibold text-slate-600 block">
                                       Or Enter Jointly Agreed Answer &amp; Resolution Note:
@@ -1133,10 +1660,11 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                             <tbody className="divide-y divide-slate-100">
                               {part1Fields.map((q) => {
                                 const resRecord = selectedCouple.intake.resolutions?.[q.id];
+                                const singleMatrixInfo = getSingleMatrixQuestionInfo(q);
                                 return (
                                   <tr key={q.id}>
                                     <td className="py-2.5 px-3 font-medium text-slate-800">
-                                      <div>{q.label}</div>
+                                      <div>{singleMatrixInfo.combinedLabel}</div>
                                       {resRecord && (
                                         <div className="text-[11px] text-emerald-700 mt-0.5">
                                           Resolved by {resRecord.resolvedBy}
@@ -1144,15 +1672,77 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                         </div>
                                       )}
                                     </td>
-                                    <td className="py-2.5 px-3 text-slate-700">
-                                      {q.audience === 'bride_only'
-                                        ? '— (Bride only)'
-                                        : formatAnswerForDisplay(selectedCouple.intake.groomAnswers[q.id])}
+                                    <td className="py-2.5 px-3 text-slate-700 align-top">
+                                      {q.audience === 'bride_only' ? (
+                                        '— (Bride only)'
+                                      ) : q.type === 'likert_matrix' ? (
+                                        (() => {
+                                          const parsed = parseMatrixAnswerValue(
+                                            selectedCouple.intake.groomAnswers[q.id]
+                                          );
+                                          const entries = Object.entries(parsed).filter(([, e]) =>
+                                            Boolean(e.rating)
+                                          );
+                                          if (entries.length === 0) return '—';
+                                          return (
+                                            <div className="space-y-1.5">
+                                              {entries.map(([stmt, e]) => (
+                                                <div key={stmt} className="leading-snug">
+                                                  {!singleMatrixInfo.isSingleStatement && (
+                                                    <span className="text-slate-600">{stmt}: </span>
+                                                  )}
+                                                  <strong className="text-slate-900">{e.rating}</strong>
+                                                  {e.reason?.trim() && (
+                                                    <div className="text-[11px] text-slate-500">
+                                                      Reason: {e.reason.trim()}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              ))}
+                                            </div>
+                                          );
+                                        })()
+                                      ) : (
+                                        formatAnswerForDisplay(
+                                          selectedCouple.intake.groomAnswers[q.id]
+                                        )
+                                      )}
                                     </td>
-                                    <td className="py-2.5 px-3 text-slate-700">
-                                      {q.audience === 'groom_only'
-                                        ? '— (Groom only)'
-                                        : formatAnswerForDisplay(selectedCouple.intake.brideAnswers[q.id])}
+                                    <td className="py-2.5 px-3 text-slate-700 align-top">
+                                      {q.audience === 'groom_only' ? (
+                                        '— (Groom only)'
+                                      ) : q.type === 'likert_matrix' ? (
+                                        (() => {
+                                          const parsed = parseMatrixAnswerValue(
+                                            selectedCouple.intake.brideAnswers[q.id]
+                                          );
+                                          const entries = Object.entries(parsed).filter(([, e]) =>
+                                            Boolean(e.rating)
+                                          );
+                                          if (entries.length === 0) return '—';
+                                          return (
+                                            <div className="space-y-1.5">
+                                              {entries.map(([stmt, e]) => (
+                                                <div key={stmt} className="leading-snug">
+                                                  {!singleMatrixInfo.isSingleStatement && (
+                                                    <span className="text-slate-600">{stmt}: </span>
+                                                  )}
+                                                  <strong className="text-slate-900">{e.rating}</strong>
+                                                  {e.reason?.trim() && (
+                                                    <div className="text-[11px] text-slate-500">
+                                                      Reason: {e.reason.trim()}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              ))}
+                                            </div>
+                                          );
+                                        })()
+                                      ) : (
+                                        formatAnswerForDisplay(
+                                          selectedCouple.intake.brideAnswers[q.id]
+                                        )
+                                      )}
                                     </td>
                                   </tr>
                                 );
@@ -1240,17 +1830,13 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                           </p>
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             {part2Fields
-                              .filter(
-                                (f) =>
-                                  !(f.audience === 'groom_only' && paperParty !== 'groom') &&
-                                  !(f.audience === 'bride_only' && paperParty !== 'bride')
-                              )
+                              .filter((f) => isFieldAvailableForParty(f, paperParty))
                               .map((q) => (
                                 <div key={q.id} className="space-y-1 bg-white p-3 rounded-lg border border-slate-200">
                                   <label className="block text-xs font-semibold text-slate-800">
-                                    {q.label}
+                                    {getSingleMatrixQuestionInfo(q).combinedLabel}
                                   </label>
-                                  {renderPaperFieldControl(q)}
+                                  {renderPaperFieldControl(q, paperParty)}
                                 </div>
                               ))}
                           </div>
@@ -1308,25 +1894,81 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                 className={row.answersDiffer ? 'bg-amber-50/40' : ''}
                               >
                                 <td className="py-3 px-3 font-medium text-slate-900">
-                                  <div>{row.question.label}</div>
+                                  <div>{getSingleMatrixQuestionInfo(row.question).combinedLabel}</div>
                                   <span className="text-[11px] text-slate-400">
                                     {row.question.category}
                                   </span>
                                 </td>
-                                <td className="py-3 px-3 text-slate-800">
-                                  {row.question.audience === 'bride_only'
-                                    ? '— (Bride only)'
-                                    : formatAnswerForDisplay(row.groomValue)}
+                                <td className="py-3 px-3 text-slate-800 align-top">
+                                  {row.question.audience === 'bride_only' ? (
+                                    '— (Bride only)'
+                                  ) : row.question.type === 'likert_matrix' ? (
+                                    (() => {
+                                      const singleInfo = getSingleMatrixQuestionInfo(row.question);
+                                      const parsed = parseMatrixAnswerValue(row.groomValue);
+                                      const entries = Object.entries(parsed).filter(([, e]) =>
+                                        Boolean(e.rating)
+                                      );
+                                      if (entries.length === 0) return '—';
+                                      return (
+                                        <div className="space-y-1.5">
+                                          {entries.map(([stmt, e]) => (
+                                            <div key={stmt} className="leading-snug">
+                                              {!singleInfo.isSingleStatement && (
+                                                <span className="text-slate-600">{stmt}: </span>
+                                              )}
+                                              <strong className="text-slate-900">{e.rating}</strong>
+                                              {e.reason?.trim() && (
+                                                <div className="text-[11px] text-slate-500">
+                                                  Reason: {e.reason.trim()}
+                                                </div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      );
+                                    })()
+                                  ) : (
+                                    formatAnswerForDisplay(row.groomValue)
+                                  )}
                                   {row.groomAlerts.map((al) => (
                                     <div key={al.id} className="text-[11px] text-rose-700 mt-1">
                                       Flag: {al.message}
                                     </div>
                                   ))}
                                 </td>
-                                <td className="py-3 px-3 text-slate-800">
-                                  {row.question.audience === 'groom_only'
-                                    ? '— (Groom only)'
-                                    : formatAnswerForDisplay(row.brideValue)}
+                                <td className="py-3 px-3 text-slate-800 align-top">
+                                  {row.question.audience === 'groom_only' ? (
+                                    '— (Groom only)'
+                                  ) : row.question.type === 'likert_matrix' ? (
+                                    (() => {
+                                      const singleInfo = getSingleMatrixQuestionInfo(row.question);
+                                      const parsed = parseMatrixAnswerValue(row.brideValue);
+                                      const entries = Object.entries(parsed).filter(([, e]) =>
+                                        Boolean(e.rating)
+                                      );
+                                      if (entries.length === 0) return '—';
+                                      return (
+                                        <div className="space-y-1.5">
+                                          {entries.map(([stmt, e]) => (
+                                            <div key={stmt} className="leading-snug">
+                                              {!singleInfo.isSingleStatement && (
+                                                <span className="text-slate-600">{stmt}: </span>
+                                              )}
+                                              <strong className="text-slate-900">{e.rating}</strong>
+                                              {e.reason?.trim() && (
+                                                <div className="text-[11px] text-slate-500">
+                                                  Reason: {e.reason.trim()}
+                                                </div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      );
+                                    })()
+                                  ) : (
+                                    formatAnswerForDisplay(row.brideValue)
+                                  )}
                                   {row.brideAlerts.map((al) => (
                                     <div key={al.id} className="text-[11px] text-rose-700 mt-1">
                                       Flag: {al.message}

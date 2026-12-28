@@ -1,7 +1,25 @@
 import React, { useState, useMemo } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { Counselor } from '../types';
-import { Plus, Edit2, Trash2, X, UserCheck } from 'lucide-react';
+import {
+  evaluateAccreditationStatus,
+  formatAccreditationDate,
+  getExpiringCounselorAlerts,
+  parseLocalIsoDate,
+} from '../utils/counselorAccreditation';
+import {
+  Plus,
+  Edit2,
+  Trash2,
+  X,
+  UserCheck,
+  AlertTriangle,
+  Bell,
+  CalendarClock,
+  CheckCircle2,
+  ArrowRightLeft,
+  RotateCcw,
+} from 'lucide-react';
 
 const DEPARTMENTS: Counselor['department'][] = [
   'MHO (Health)',
@@ -24,19 +42,34 @@ export const MunicipalCounselors: React.FC = () => {
     visibleMunicipalities,
     activeMunicipalityId,
     isSuperAdmin,
-    isViewOnly,
     isMunicipalAssistant,
+    isEffectiveDistrictSupervisor,
     counselors,
+    counselorLendings,
+    canOperateAsEncoderInMunicipality,
     saveCounselor,
     removeCounselor,
+    recallLentCounselor,
   } = useIUPOD();
 
-  const canManageCounselors = !isViewOnly && !isMunicipalAssistant;
+  const editableMunicipalities = useMemo(() => {
+    if (isSuperAdmin) return municipalities;
+    if (isMunicipalAssistant) return [];
+    return visibleMunicipalities.filter((m) => canOperateAsEncoderInMunicipality(m.id));
+  }, [isSuperAdmin, isMunicipalAssistant, municipalities, visibleMunicipalities, canOperateAsEncoderInMunicipality]);
+
+  const canManageCounselors =
+    !isMunicipalAssistant &&
+    (activeMunicipalityId === 'all'
+      ? editableMunicipalities.length > 0
+      : isSuperAdmin || canOperateAsEncoderInMunicipality(activeMunicipalityId));
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [muniId, setMuniId] = useState(
-    activeMunicipalityId !== 'all' ? activeMunicipalityId : visibleMunicipalities[0]?.id || ''
+    activeMunicipalityId !== 'all'
+      ? activeMunicipalityId
+      : editableMunicipalities[0]?.id || visibleMunicipalities[0]?.id || ''
   );
   const [name, setName] = useState('');
   const [title, setTitle] = useState('PMOC Partner Counselor');
@@ -44,15 +77,22 @@ export const MunicipalCounselors: React.FC = () => {
   const [accreditationNumber, setAccreditationNumber] = useState('');
   const [accreditationLevel, setAccreditationLevel] =
     useState<Counselor['accreditationLevel']>('Level II - Counselor');
+  const [accreditationDateGranted, setAccreditationDateGranted] = useState('');
+  const [accreditationValidUntil, setAccreditationValidUntil] = useState('');
   const [contact, setContact] = useState('');
-  const [email, setEmail] = useState('');
   const [status, setStatus] = useState<'Active' | 'Inactive'>('Active');
   const [saving, setSaving] = useState(false);
+  const [busyRecallId, setBusyRecallId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
     [visibleMunicipalities]
+  );
+
+  const muniById = useMemo(
+    () => new Map(municipalities.map((m) => [m.id, m])),
+    [municipalities]
   );
 
   const scopedCounselors = useMemo(() => {
@@ -63,16 +103,50 @@ export const MunicipalCounselors: React.FC = () => {
     return counselors.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [counselors, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
 
+  const lentInScope = useMemo(() => {
+    return counselorLendings
+      .filter((l) => {
+        if (activeMunicipalityId === 'all') {
+          return isSuperAdmin || visibleMuniIdSet.has(l.toMunicipalityId);
+        }
+        return l.toMunicipalityId === activeMunicipalityId;
+      })
+      .map((lending) => {
+        const counselor = counselors.find((c) => c.id === lending.counselorId);
+        return counselor ? { lending, counselor } : null;
+      })
+      .filter(
+        (x): x is { lending: (typeof counselorLendings)[number]; counselor: Counselor } =>
+          Boolean(x)
+      );
+  }, [counselorLendings, counselors, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const expiringAlerts = useMemo(
+    () => getExpiringCounselorAlerts(scopedCounselors),
+    [scopedCounselors]
+  );
+
+  const liveFormValidity = useMemo(
+    () => evaluateAccreditationStatus(accreditationValidUntil),
+    [accreditationValidUntil]
+  );
+
   const openNew = () => {
     setEditingId(undefined);
-    setMuniId(activeMunicipalityId !== 'all' ? activeMunicipalityId : municipalities[0]?.id || '');
+    setMuniId(
+      activeMunicipalityId !== 'all' &&
+        (isSuperAdmin || canOperateAsEncoderInMunicipality(activeMunicipalityId))
+        ? activeMunicipalityId
+        : editableMunicipalities[0]?.id || municipalities[0]?.id || ''
+    );
     setName('');
     setTitle('PMOC Partner Counselor');
     setDepartment('MHO (Health)');
     setAccreditationNumber('');
     setAccreditationLevel('Level II - Counselor');
+    setAccreditationDateGranted('');
+    setAccreditationValidUntil('');
     setContact('');
-    setEmail('');
     setStatus('Active');
     setErrorMsg(null);
     setShowForm(true);
@@ -86,8 +160,9 @@ export const MunicipalCounselors: React.FC = () => {
     setDepartment(c.department);
     setAccreditationNumber(c.accreditationNumber);
     setAccreditationLevel(c.accreditationLevel);
+    setAccreditationDateGranted(c.accreditationDateGranted || '');
+    setAccreditationValidUntil(c.accreditationValidUntil || '');
     setContact(c.contact);
-    setEmail(c.email);
     setStatus(c.status);
     setErrorMsg(null);
     setShowForm(true);
@@ -100,6 +175,13 @@ export const MunicipalCounselors: React.FC = () => {
       setErrorMsg('Please select a municipality.');
       return;
     }
+    const grantedDate = parseLocalIsoDate(accreditationDateGranted);
+    const validUntilDate = parseLocalIsoDate(accreditationValidUntil);
+    if (grantedDate && validUntilDate && validUntilDate.getTime() < grantedDate.getTime()) {
+      setErrorMsg('Accreditation validity date must be on or after the Date Granted.');
+      return;
+    }
+
     setSaving(true);
     const res = await saveCounselor({
       id: editingId,
@@ -109,8 +191,9 @@ export const MunicipalCounselors: React.FC = () => {
       department,
       accreditationNumber,
       accreditationLevel,
+      accreditationDateGranted,
+      accreditationValidUntil,
       contact,
-      email,
       status,
     });
     setSaving(false);
@@ -121,6 +204,17 @@ export const MunicipalCounselors: React.FC = () => {
     setShowForm(false);
   };
 
+  if (isMunicipalAssistant) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-1.5">
+        <p className="text-sm font-bold text-slate-900">Access Restricted</p>
+        <p className="text-xs text-slate-500">
+          The Counselor Editor and Partner Counselors Directory can only be accessed by the Municipal Encoder.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -129,7 +223,7 @@ export const MunicipalCounselors: React.FC = () => {
             Partner Counselors Directory
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Appoint and maintain accredited PMOC counselors independent to your municipality.
+            Appoint and maintain accredited PMOC counselors and track accreditation validity dates.
           </p>
         </div>
 
@@ -149,6 +243,78 @@ export const MunicipalCounselors: React.FC = () => {
       {!canManageCounselors && (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-700">
           <strong>Read-Only Directory:</strong> Appointing, editing, or removing partner counselors is restricted to the Municipal Encoder or Super Admin.
+        </div>
+      )}
+
+      {/* 6-Month Accreditation Renewal Notification Banner */}
+      {expiringAlerts.length > 0 && (
+        <div
+          role="alert"
+          className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xs font-bold text-amber-950">
+                Accreditation Renewal Alert ({expiringAlerts.length}{' '}
+                {expiringAlerts.length === 1 ? 'Counselor' : 'Counselors'})
+              </h2>
+              <p className="text-xs text-amber-900/90 mt-0.5">
+                The following active partner counselor accreditations have expired or will expire within 6 months. Please coordinate accreditation renewal.
+              </p>
+            </div>
+          </div>
+
+          <div className="divide-y divide-amber-200/80 border-t border-amber-200/80 pt-1">
+            {expiringAlerts.map(({ counselor, status: validity }) => {
+              const muni = municipalities.find((m) => m.id === counselor.municipalityId);
+              const isExpired = validity.state === 'expired';
+              return (
+                <div
+                  key={counselor.id}
+                  className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-900">{counselor.name}</span>
+                    {muni && activeMunicipalityId === 'all' && (
+                      <span className="text-slate-600"> · {muni.name}</span>
+                    )}
+                    {counselor.accreditationNumber && (
+                      <span className="font-mono-tabular text-slate-600">
+                        {' '}
+                        · {counselor.accreditationNumber}
+                      </span>
+                    )}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                      <span className="text-slate-700">
+                        Valid until{' '}
+                        <strong className="font-mono-tabular">
+                          {formatAccreditationDate(counselor.accreditationValidUntil)}
+                        </strong>
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          isExpired ? 'text-rose-700' : 'text-amber-800'
+                        }`}
+                      >
+                        · {validity.detail}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(isSuperAdmin || canOperateAsEncoderInMunicipality(counselor.municipalityId)) && (
+                    <button
+                      type="button"
+                      onClick={() => openEdit(counselor)}
+                      className="self-start sm:self-auto px-3 py-1.5 text-[11px] font-semibold bg-white border border-amber-300 hover:bg-amber-100/70 text-amber-950 rounded-lg cursor-pointer shrink-0"
+                    >
+                      Update Validity
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -178,25 +344,26 @@ export const MunicipalCounselors: React.FC = () => {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-            {isSuperAdmin && activeMunicipalityId === 'all' && (
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Municipality *
-                </label>
-                <select
-                  required
-                  value={muniId}
-                  onChange={(e) => setMuniId(e.target.value)}
-                  className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  {municipalities.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            {(isSuperAdmin || editableMunicipalities.length > 1) &&
+              activeMunicipalityId === 'all' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Municipality *
+                  </label>
+                  <select
+                    required
+                    value={muniId}
+                    onChange={(e) => setMuniId(e.target.value)}
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {editableMunicipalities.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
@@ -264,23 +431,55 @@ export const MunicipalCounselors: React.FC = () => {
             </div>
 
             <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Date Granted (Accreditation)
+              </label>
+              <input
+                type="date"
+                value={accreditationDateGranted}
+                onChange={(e) => setAccreditationDateGranted(e.target.value)}
+                className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Accreditation Validity (Valid Until)
+              </label>
+              <input
+                type="date"
+                value={accreditationValidUntil}
+                min={accreditationDateGranted || undefined}
+                onChange={(e) => setAccreditationValidUntil(e.target.value)}
+                className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+              />
+              {accreditationValidUntil &&
+                (liveFormValidity.state === 'expired' ||
+                  liveFormValidity.state === 'expiring_soon') && (
+                  <p
+                    className={`mt-1 text-[11px] font-semibold flex items-center gap-1 ${
+                      liveFormValidity.state === 'expired'
+                        ? 'text-rose-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    <span>
+                      {liveFormValidity.state === 'expired'
+                        ? `${liveFormValidity.detail} — renewal required.`
+                        : `${liveFormValidity.detail} (within 6-month alert window).`}
+                    </span>
+                  </p>
+                )}
+            </div>
+
+            <div>
               <label className="block font-semibold text-slate-700 mb-1">Contact Number</label>
               <input
                 type="text"
                 value={contact}
                 onChange={(e) => setContact(e.target.value)}
                 placeholder="09XX XXX XXXX"
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Email Address</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="counselor@lgu.gov.ph"
                 className="w-full p-2.5 border border-slate-300 rounded-lg"
               />
             </div>
@@ -336,6 +535,7 @@ export const MunicipalCounselors: React.FC = () => {
                   <th className="py-3 px-4">Counselor Name</th>
                   <th className="py-3 px-4">Agency &amp; Level</th>
                   <th className="py-3 px-4">Accreditation</th>
+                  <th className="py-3 px-4">Date Granted &amp; Validity</th>
                   <th className="py-3 px-4">Contact</th>
                   <th className="py-3 px-4">Status</th>
                   {canManageCounselors && <th className="py-3 px-4 text-right">Actions</th>}
@@ -344,8 +544,22 @@ export const MunicipalCounselors: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {scopedCounselors.map((c) => {
                   const muni = municipalities.find((m) => m.id === c.municipalityId);
+                  const validity = evaluateAccreditationStatus(c.accreditationValidUntil);
+                  const isActiveAlert =
+                    c.status === 'Active' &&
+                    (validity.state === 'expired' || validity.state === 'expiring_soon');
+
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/60">
+                    <tr
+                      key={c.id}
+                      className={
+                        isActiveAlert && validity.state === 'expired'
+                          ? 'bg-rose-50/45 hover:bg-rose-50/70'
+                          : isActiveAlert && validity.state === 'expiring_soon'
+                          ? 'bg-amber-50/45 hover:bg-amber-50/70'
+                          : 'hover:bg-slate-50/60'
+                      }
+                    >
                       <td className="py-3.5 px-4">
                         <p className="font-bold text-slate-900">{c.name}</p>
                         <p className="text-[11px] text-slate-500">
@@ -360,35 +574,72 @@ export const MunicipalCounselors: React.FC = () => {
                       <td className="py-3.5 px-4 font-mono-tabular text-slate-700">
                         {c.accreditationNumber || '—'}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-600">
-                        <div>{c.contact || '—'}</div>
-                        <div className="text-[11px] text-slate-400">{c.email}</div>
+                      <td className="py-3.5 px-4">
+                        <div className="space-y-0.5">
+                          <div className="text-[11px] text-slate-600">
+                            <span className="text-slate-400">Granted:</span>{' '}
+                            <span className="font-mono-tabular font-medium text-slate-700">
+                              {formatAccreditationDate(c.accreditationDateGranted)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            <span className="text-slate-400">Valid until:</span>{' '}
+                            <span className="font-mono-tabular font-semibold text-slate-900">
+                              {formatAccreditationDate(c.accreditationValidUntil)}
+                            </span>
+                          </div>
+                          {validity.state === 'expired' && (
+                            <p className="text-[11px] font-semibold text-rose-700 flex items-center gap-1 pt-0.5">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>{validity.detail}</span>
+                            </p>
+                          )}
+                          {validity.state === 'expiring_soon' && (
+                            <p className="text-[11px] font-semibold text-amber-800 flex items-center gap-1 pt-0.5">
+                              <CalendarClock className="w-3 h-3 shrink-0" />
+                              <span>{validity.detail}</span>
+                            </p>
+                          )}
+                          {validity.state === 'valid' && (
+                            <p className="text-[11px] font-medium text-emerald-700 flex items-center gap-1 pt-0.5">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>{validity.detail}</span>
+                            </p>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-700 font-mono-tabular">
+                        {c.contact || '—'}
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-800">{c.status}</td>
                       {canManageCounselors && (
                         <td className="py-3.5 px-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEdit(c)}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
-                              title="Edit"
-                            >
-                              <Edit2 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (confirm(`Remove counselor ${c.name}?`)) {
-                                  removeCounselor(c.id);
-                                }
-                              }}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
-                              title="Remove"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
+                          {isSuperAdmin || canOperateAsEncoderInMunicipality(c.municipalityId) ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEdit(c)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                                title="Edit"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Remove counselor ${c.name}?`)) {
+                                    removeCounselor(c.id);
+                                  }
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                title="Remove"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">View only</span>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -399,6 +650,78 @@ export const MunicipalCounselors: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Lent / Cross-Municipality Counselors Roster */}
+      {lentInScope.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <ArrowRightLeft className="w-4 h-4 text-sky-700 shrink-0" />
+                <span>Lent / Detailed Counselors ({lentInScope.length})</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Accredited counselors temporarily detailed from another municipality in the district. They are automatically available in PMOC Hub and PMOC Schedules.
+              </p>
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100">
+            {lentInScope.map(({ lending, counselor }) => {
+              const fromMuni = muniById.get(lending.fromMunicipalityId);
+              const toMuni = muniById.get(lending.toMunicipalityId);
+              const canRecall = isSuperAdmin || isEffectiveDistrictSupervisor;
+              return (
+                <div
+                  key={lending.id}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">{counselor.name}</span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-[11px] font-semibold text-sky-800">
+                        <ArrowRightLeft className="w-3 h-3" />
+                        <span>
+                          Lent from {fromMuni?.name || 'Home LGU'}
+                          {activeMunicipalityId === 'all' && toMuni ? ` → ${toMuni.name}` : ''}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {counselor.title} · {counselor.department}
+                      {counselor.accreditationNumber
+                        ? ` · Accred. ${counselor.accreditationNumber}`
+                        : ''}
+                    </p>
+                    {lending.note && (
+                      <p className="text-[11px] text-slate-500">Note: {lending.note}</p>
+                    )}
+                    <p className="text-[10.5px] text-slate-400">
+                      Assigned by {lending.assignedBy}
+                    </p>
+                  </div>
+
+                  {canRecall && (
+                    <button
+                      type="button"
+                      disabled={busyRecallId === lending.id}
+                      onClick={async () => {
+                        setBusyRecallId(lending.id);
+                        await recallLentCounselor(lending.id);
+                        setBusyRecallId(null);
+                      }}
+                      className="self-start sm:self-auto px-3 py-1.5 border border-slate-300 hover:border-rose-300 bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{busyRecallId === lending.id ? 'Recalling...' : 'Recall'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

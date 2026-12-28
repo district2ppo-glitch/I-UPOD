@@ -25,6 +25,63 @@ export type CertificateBorderStyle =
   | 'heritage_gold'
   | 'minimal_frame';
 
+export type CertificatePaperSize = 'a4' | 'letter' | 'folio' | 'legal' | 'a5';
+
+export type CertificateOrientation = 'landscape' | 'portrait';
+
+export type CertificateBlockKind =
+  | 'text'
+  | 'seal'
+  | 'parties'
+  | 'counselors'
+  | 'qr_footer';
+
+export type CertificateFontFamily = 'serif' | 'sans' | 'mono';
+
+export type CertificateTextAlign = 'left' | 'center' | 'right';
+
+export interface CertificateCanvasBlock {
+  id: string;
+  kind: CertificateBlockKind;
+  label: string;
+  visible: boolean;
+  x: number; // Percentage 0..100 from left of physical sheet
+  y: number; // Percentage 0..100 from top of physical sheet
+  width: number; // Percentage 5..100 of sheet width
+  height: number; // Percentage 4..100 of sheet height
+  content?: string; // Editable text template supporting {{merge_tokens}}
+  fontFamily?: CertificateFontFamily;
+  fontSizePt?: number; // Logical font size in points (scaled uniformly with paper zoom)
+  fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold';
+  italic?: boolean;
+  uppercase?: boolean;
+  align?: CertificateTextAlign;
+  color?: string;
+  lineHeight?: number;
+  showDividerLines?: boolean;
+  showAccreditation?: boolean; // For counselors block: render Accreditation No. beneath title
+  showAgeAndAddress?: boolean; // For parties block: show auto-computed age & full address
+  logoSlot?: 1 | 2 | 3; // For seal blocks: which uploaded municipal logo slot (1..3) to display
+  opacity?: number; // 0.05..1 opacity for seal/logo blocks (enables translucent background placement)
+  isBackgroundLayer?: boolean; // When true, renders behind text layers as a background graphic
+}
+
+export interface CertificateLayoutTemplate {
+  paperSize: CertificatePaperSize;
+  orientation: CertificateOrientation;
+  borderStyle: CertificateBorderStyle;
+  showBorder: boolean;
+  accentColor: string;
+  backgroundImageUrl?: string;
+  backgroundOpacity?: number; // 0.1..1
+  showLogoWatermark: boolean;
+  watermarkLogoSlot?: 1 | 2 | 3; // Which uploaded logo (1..3) is used for the translucent center background logo
+  watermarkOpacity?: number; // 0.04..0.5 translucency for center background logo
+  watermarkScale?: number; // 20..75 (% width of sheet) for center background logo
+  showVerificationCode: boolean;
+  blocks: CertificateCanvasBlock[];
+}
+
 export interface CertificateDesign {
   headerCountry: string;
   provinceLine: string;
@@ -39,12 +96,23 @@ export interface CertificateDesign {
   accentColor: string;
   showLogoWatermark: boolean;
   showVerificationCode: boolean;
+  validityDays?: number; // Custom validity period in days (default 120; 0 = no automatic expiration)
+  additionalLogoUrls?: Array<string | undefined>; // Extra municipal/partner seals: index 0 = Logo 2, index 1 = Logo 3 (Logo 1 is municipality.logoUrl)
   signatory1Name: string;
   signatory1Title: string;
   signatory2Name: string;
   signatory2Title: string;
   signatory3Name: string;
   signatory3Title: string;
+  // Separate freeform drag-and-resize layouts for Orientation (PMO) and Counseling (PMC)
+  pmoLayout?: CertificateLayoutTemplate;
+  pmcLayout?: CertificateLayoutTemplate;
+}
+
+export interface MunicipalityApplicantGuide {
+  postPart1Instructions: string;
+  officeAddress: string;
+  sessionWhatToBring: string;
 }
 
 export interface Municipality {
@@ -56,6 +124,7 @@ export interface Municipality {
   contactNumber: string;
   logoUrl?: string;
   certificateDesign: CertificateDesign;
+  applicantGuide?: MunicipalityApplicantGuide;
   createdAt: string;
 }
 
@@ -73,8 +142,11 @@ export interface Counselor {
     | 'Faith-Based';
   accreditationNumber: string;
   accreditationLevel: 'Level I - Orientor' | 'Level II - Counselor' | 'Master Trainer';
+  accreditationDateGranted?: string;
+  accreditationValidUntil?: string;
   contact: string;
-  email: string;
+  email?: string;
+  photoUrl?: string; // Ready for counselor profile/face photo attachment
   status: 'Active' | 'Inactive';
   createdAt: string;
 }
@@ -83,6 +155,19 @@ export type SessionTrack =
   | 'Standard Orientation (25+)'
   | 'Orientation & Counseling (18-25)'
   | 'Special Track (Remarriage / Mixed)';
+
+export interface PendingSessionTransfer {
+  targetDate: string; // Proposed YYYY-MM-DD awaiting Municipal Encoder confirmation
+  requestedBy: string;
+  requestedById: string;
+  requestedAt: string;
+}
+
+export interface PendingSessionApproval {
+  requestedBy: string;
+  requestedById: string;
+  requestedAt: string;
+}
 
 export interface PMOCSession {
   id: string;
@@ -95,10 +180,82 @@ export interface PMOCSession {
   track: SessionTrack;
   leadCounselorId: string;
   coCounselorIds: string[];
+  orientationCounselorIds?: string[]; // Assigned Orientation (PMO) counselors (min 2 recommended)
+  counselingCounselorIds?: string[]; // Assigned Counseling (PMC) counselors (min 1 recommended)
   maxCapacity: number;
   enrolledCoupleIds: string[];
   status: 'Scheduled' | 'Completed' | 'Cancelled';
   notes?: string;
+  pendingTransfer?: PendingSessionTransfer;
+  pendingApproval?: PendingSessionApproval;
+  isSandbox?: boolean;
+}
+
+export interface LiveGoRequest {
+  municipalityId: string;
+  requestedBy: string;
+  requestedById: string;
+  requestedAt: string;
+  note?: string;
+}
+
+export interface LiveGoDecision {
+  status: 'declined';
+  decidedBy: string;
+  decidedAt: string;
+  note?: string;
+}
+
+export interface SandboxConfig {
+  sandboxDistricts: string[]; // Legacy district-level sandbox overrides
+  /** Municipality IDs explicitly approved by Super Admin for LIVE production.
+   *  All municipalities NOT in this list (including all current & newly created LGUs) default to SANDBOX. */
+  liveMunicipalityIds?: string[];
+  /** ISO timestamp when each municipality entered/started Sandbox (falls back to municipality.createdAt). */
+  municipalitySandboxSince?: Record<string, string>;
+  /** Pending Go-Live requests submitted by Municipal Encoders awaiting Super Admin approval. */
+  liveRequests?: Record<string, LiveGoRequest>;
+  /** Most recent Super Admin feedback when keeping an LGU in Sandbox for more practice time. */
+  liveDecisions?: Record<string, LiveGoDecision>;
+  /** Recommended minimum days in Sandbox for training guidance (default 14; Super Admin always has final say). */
+  recommendedSandboxDays?: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type TemporaryAssignmentKind =
+  | 'encoder_temp_muni'
+  | 'supervisor_temp_scope'
+  | 'temp_district_supervisor';
+
+export interface TemporaryStaffAssignment {
+  id: string;
+  userId: string;
+  targetScope: string; // Municipality ID or Congressional District name
+  kind: TemporaryAssignmentKind;
+  assignedBy: string;
+  assignedById: string;
+  assignedAt: string;
+  note?: string;
+}
+
+export interface CounselorLendingRecord {
+  id: string;
+  counselorId: string;
+  fromMunicipalityId: string;
+  toMunicipalityId: string;
+  district: string;
+  assignedBy: string;
+  assignedById: string;
+  assignedAt: string;
+  note?: string;
+}
+
+export interface StaffDelegationConfig {
+  temporaryAssignments: TemporaryStaffAssignment[];
+  counselorLendings: CounselorLendingRecord[];
+  updatedAt: string;
+  updatedBy?: string;
 }
 
 export type QuestionType =
@@ -111,7 +268,12 @@ export type QuestionType =
   | 'scale_1_5'
   | 'date'
   | 'date_birthdate_auto_age'
-  | 'number';
+  | 'number'
+  | 'phone_ph'
+  | 'address_ph_foreign'
+  | 'occupation_sector'
+  | 'religion_group'
+  | 'likert_matrix';
 
 export type FormStage = 'part1_pre_intake' | 'part2_office_exam';
 
@@ -125,18 +287,96 @@ export type QuestionCategory =
   | 'Health & Legal'
   | 'General';
 
+export interface GuidedChoiceOption {
+  value: string;
+  hint?: string;
+  requiresSpecific?: boolean;
+  specificPrompt?: string;
+  specificPlaceholder?: string;
+  subOptions?: string[];
+  shortTag?: string;
+}
+
+export interface AddressFieldConfig {
+  allowApplyingMunicipality?: boolean;
+  allowOtherIloiloMunicipalities?: boolean;
+  allowIloiloCity?: boolean;
+  iloiloCityDistricts?: string[];
+  allowOtherPhProvinces?: boolean;
+  allowForeign?: boolean;
+  foreignPrompt?: string;
+  foreignPlaceholder?: string;
+}
+
+export interface MatrixFieldConfig {
+  statements: string[];
+  scaleOptions: string[];
+  allowReason: boolean;
+  requireReason?: boolean;
+  reasonPlaceholder?: string;
+}
+
+export interface MatrixStatementAnswer {
+  rating: string;
+  reason?: string;
+}
+
+export type MatrixAnswerValue = Record<string, MatrixStatementAnswer>;
+
+export type ConditionalRuleOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'in'
+  | 'not_in'
+  | 'contains'
+  | 'not_contains'
+  | 'greater_than'
+  | 'less_than';
+
 export interface ConditionalDisplayRule {
   dependsOnQuestionId: string;
-  operator: 'equals' | 'not_equals' | 'contains' | 'greater_than' | 'less_than';
+  operator: ConditionalRuleOperator;
   value: string;
 }
 
 export interface ConditionalAlertRule {
   id: string;
-  operator: 'equals' | 'not_equals' | 'contains' | 'greater_than' | 'less_than';
+  operator: ConditionalRuleOperator;
   triggerValue: string;
   severity: 'info' | 'warning' | 'critical';
   message: string;
+}
+
+export type ReportGroupingMode =
+  | 'category_map'
+  | 'numeric_brackets'
+  | 'address_scope'
+  | 'date_quarter';
+
+export interface ReportCategoryGroupRule {
+  id: string;
+  label: string;
+  matchValues: string[];
+}
+
+export interface ReportNumericBracketRule {
+  id: string;
+  label: string;
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface ReportGroupingConfig {
+  enabled: boolean;
+  mode: ReportGroupingMode;
+  categoryGroups?: ReportCategoryGroupRule[];
+  unmatchedLabel?: string;
+  numericBrackets?: ReportNumericBracketRule[];
+  blankLabel?: string;
+  localResidentLabel?: string;
+  otherIloiloLabel?: string;
+  otherPhLabel?: string;
+  foreignLabel?: string;
 }
 
 export interface FormQuestionField {
@@ -150,12 +390,19 @@ export interface FormQuestionField {
   notApplicableLabel?: string;
   audience: QuestionAudience;
   mustMatchPartner: boolean; // Used in Part 1 so Groom & Bride factual answers match
+  assignMunicipalityOnMatch?: boolean; // When true, matching Groom & Bride choice auto-assigns couple's municipality
+  optionMunicipalityMap?: Record<string, string>; // Maps choice label (e.g. "Leganes") -> municipalityId
+  optionAudienceMap?: Record<string, QuestionAudience>; // Per-choice visibility for radio/checkbox/select ('both' | 'groom_only' | 'bride_only')
   options?: string[];
+  guidedOptions?: GuidedChoiceOption[]; // Editable categories/sub-choices for Occupation (2-Step) & Religion Compilation
+  addressConfig?: AddressFieldConfig; // Editable branch/district settings for Address (PH / Foreign)
+  matrixConfig?: MatrixFieldConfig; // Grouped statements rated on a shared scale (e.g. Agree/Neutral/Disagree) with optional reason
   placeholder?: string;
   helperText?: string;
   layoutWidth: 'full' | 'half' | 'third';
   conditionalDisplay?: ConditionalDisplayRule;
   conditionalAlerts?: ConditionalAlertRule[];
+  reportGrouping?: ReportGroupingConfig;
 }
 
 export interface FormTemplate {
@@ -196,6 +443,17 @@ export type CoupleStatus =
 
 export type SubmissionChannel = 'phone' | 'kiosk' | 'paper_staff';
 
+export interface CoupleSessionAttendance {
+  orientationAttended: boolean;
+  orientationAttendedAt?: string;
+  orientationVerifiedBy?: string;
+  counselingAssigned?: boolean; // Set true when Encoder moves a >25 couple into Afternoon Counseling (PMC)
+  counselingAttended: boolean;
+  counselingAttendedAt?: string;
+  counselingVerifiedBy?: string;
+  attendanceNotes?: string;
+}
+
 export interface CoupleIntakeSubmission {
   groomName?: string;
   brideName?: string;
@@ -218,13 +476,76 @@ export interface CoupleIntakeSubmission {
   part2BrideVia?: SubmissionChannel;
   part2GroomAnswers?: Record<string, any>;
   part2BrideAnswers?: Record<string, any>;
+  // Session attendance verified by Encoder or Assistant before certificate issuance
+  sessionAttendance?: CoupleSessionAttendance;
+}
+
+export type CertificateType = 'orientation' | 'counseling';
+
+export interface CertificateSignatorySnapshot {
+  counselorId?: string;
+  name: string;
+  title: string;
+  accreditationNumber?: string;
+  isAccreditedCounselor?: boolean;
+}
+
+export interface ResolvedCoupleCertificateData {
+  groomName: string;
+  groomAge: number | null;
+  groomAgeText: string;
+  groomBirthDate?: string;
+  groomAddress: string;
+  brideName: string;
+  brideAge: number | null;
+  brideAgeText: string;
+  brideBirthDate?: string;
+  brideAddress: string;
+  ageReferenceDateLabel: string;
+  municipalityName: string;
+  municipalityTitle: string;
+  province: string;
+  officeLine: string;
+  programName: string;
+  sessionDate: string;
+  sessionVenue: string;
+  issuedDate: string;
+  validUntil: string;
+  controlNumber: string;
+  counselorNames: string;
+  tokenMap: Record<string, string>;
+}
+
+export interface ReleasedCertificateSnapshot {
+  layout: CertificateLayoutTemplate;
+  logoUrls: [string | undefined, string | undefined, string | undefined];
+  municipalityName: string;
+  municipalityProvince: string;
+  municipalityDistrict: string;
+  municipalityLogoUrl?: string;
+  coupleData: ResolvedCoupleCertificateData;
+  signatories: CertificateSignatorySnapshot[];
+  verificationUrl: string;
+  isSandboxCert?: boolean;
 }
 
 export interface IssuedCertificate {
+  certificateType?: CertificateType;
   controlNumber: string;
   issuedAt: string;
   issuedBy: string;
   verificationHash: string;
+  validityDays?: number; // Snapshot of municipality's configured validity days at issuance (0 = no expiry)
+  expiresAt?: string | null; // ISO timestamp when certificate expires, or null when no expiration
+  revokedAt?: string;
+  revokedBy?: string;
+  revokedReason?: string;
+  signatoriesSnapshot?: CertificateSignatorySnapshot[];
+  customLayoutOverride?: CertificateLayoutTemplate; // Optional one-off layout/text tweak saved for this couple
+  printedAt?: string; // ISO timestamp when staff confirmed printing & transferred to Certificates Released
+  printedBy?: string;
+  printedSnapshot?: ReleasedCertificateSnapshot; // Immutable visual format snapshot frozen at print time
+  isSandbox?: boolean;
 }
 
 export interface CoupleRecord {
@@ -239,7 +560,89 @@ export interface CoupleRecord {
   scheduledSessionId?: string;
   status: CoupleStatus;
   intake: CoupleIntakeSubmission;
-  certificate?: IssuedCertificate;
+  certificate?: IssuedCertificate; // Legacy / primary issued certificate pointer
+  orientationCertificate?: IssuedCertificate;
+  counselingCertificate?: IssuedCertificate;
+  isSandbox?: boolean;
   createdAt: string;
   updatedAt: string;
 }
+
+export type BannerNoticeSeverity = 'warning' | 'reminder';
+
+export type BannerNoticeTargetRole =
+  | 'district_supervisor'
+  | 'municipal_encoder'
+  | 'municipal_assistant';
+
+export type BannerNoticeScopeMode =
+  | 'all_authorized'
+  | 'districts'
+  | 'municipalities'
+  | 'mixed';
+
+export interface StaffBannerNotice {
+  id: string;
+  severity: BannerNoticeSeverity;
+  title: string;
+  message: string;
+  targetRoles: BannerNoticeTargetRole[];
+  scopeMode: BannerNoticeScopeMode;
+  targetDistricts: string[];
+  targetMunicipalityIds: string[];
+  /** Author's authorized district boundary when created by a District Supervisor (hard read/write clamp) */
+  authorDistrictScope?: string[];
+  /** Mandatory exact expiration ISO timestamp */
+  expiresAt: string;
+  manuallyExpiredAt?: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: 'super_admin' | 'province_manager' | 'district_supervisor';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BannerNoticesConfig {
+  notices: StaffBannerNotice[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type CalendarNoteKind = 'lgu_no_work' | 'official_activity';
+
+export type CalendarNoteScopeType = 'all' | 'districts' | 'municipalities';
+
+export interface CalendarNoteRecord {
+  id: string;
+  kind: CalendarNoteKind;
+  title: string;
+  description?: string;
+  /** Inclusive start date YYYY-MM-DD */
+  startDate: string;
+  /** Inclusive end date YYYY-MM-DD (same as startDate for single-day notes) */
+  endDate: string;
+  /** When true, marks the entire calendar month of startDate (YYYY-MM) */
+  isWholeMonth?: boolean;
+  /** Optional time & venue for official Manager/Supervisor activities */
+  startTime?: string;
+  endTime?: string;
+  venue?: string;
+  scopeType: CalendarNoteScopeType;
+  targetDistricts: string[];
+  targetMunicipalityIds: string[];
+  /** Hard district scope boundary when authored by a District Supervisor */
+  authorDistrictScope?: string[];
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: UserRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarNotesConfig {
+  notes: CalendarNoteRecord[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+
