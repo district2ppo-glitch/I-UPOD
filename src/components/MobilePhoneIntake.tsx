@@ -72,6 +72,12 @@ import {
   isPhilippineContactField,
   validatePhilippineMobileNumber,
 } from '../utils/phPhoneUtils';
+import { downloadCouplePassCardPng } from '../utils/couplePassCard';
+import {
+  clearPart1Draft,
+  loadPart1Draft,
+  savePart1Draft,
+} from '../utils/part1DraftStorage';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -101,6 +107,7 @@ import {
   BookmarkCheck,
   ClipboardList,
   FlaskConical,
+  Download,
 } from 'lucide-react';
 
 export interface IntakePreviewConfig {
@@ -347,6 +354,10 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const [fixingQuestionId, setFixingQuestionId] = useState<string | null>(null);
   const [checkingPartner, setCheckingPartner] = useState(false);
   const [copiedMyLink, setCopiedMyLink] = useState(false);
+  const [downloadingPassCard, setDownloadingPassCard] = useState(false);
+  const [passCardSaved, setPassCardSaved] = useState(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<string | null>(null);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<string | null>(null);
 
   // Part 2 In-Office Blind & Shuffled Exam state
   const [pinInput, setPinInput] = useState('');
@@ -508,15 +519,31 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         ownAnswers[dobField.id] = savedDob;
       }
 
-      setPartnerNameParts(
-        hydrateStructuredName(
-          ownName,
-          ownAnswers && typeof ownAnswers.__nameParts === 'object' ? ownAnswers.__nameParts : null,
-          party !== 'bride'
-        )
+      const baseNameParts = hydrateStructuredName(
+        ownName,
+        ownAnswers && typeof ownAnswers.__nameParts === 'object' ? ownAnswers.__nameParts : null,
+        party !== 'bride'
       );
-      setPartnerBirthDate(savedDob || '');
-      setPart1Answers(ownAnswers);
+
+      // Restore any unsaved local Part 1 phone draft so weak signal / reloads never lose progress
+      const savedDraft =
+        !isPreview && !alreadySubmittedPart1 ? loadPart1Draft(c.registrationNo, party) : null;
+
+      if (savedDraft) {
+        const mergedAnswers = { ...ownAnswers, ...savedDraft.answers };
+        setPartnerNameParts(savedDraft.partnerNameParts || baseNameParts);
+        setPartnerBirthDate(savedDraft.partnerBirthDate || savedDob || '');
+        setPart1Answers(mergedAnswers);
+        setPart1StepIdx(typeof savedDraft.stepIdx === 'number' && savedDraft.stepIdx >= 0 ? savedDraft.stepIdx : 0);
+        setRestoredDraftAt(savedDraft.savedAt);
+        setLastDraftSavedAt(savedDraft.savedAt);
+      } else {
+        setPartnerNameParts(baseNameParts);
+        setPartnerBirthDate(savedDob || '');
+        setPart1Answers(ownAnswers);
+        setRestoredDraftAt(null);
+        setLastDraftSavedAt(null);
+      }
 
       if (alreadySubmittedPart2) {
         setScreen('part2_sealed');
@@ -1285,9 +1312,63 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       return;
     }
 
+    clearPart1Draft(couple.registrationNo, activeParty);
+    setRestoredDraftAt(null);
+    setLastDraftSavedAt(null);
     setCouple(res.couple);
     setScreen('status_hub');
     if (onSubmittedCouple) onSubmittedCouple(res.couple);
+  };
+
+  // Debounced local auto-save for Part 1 answers on the couple's phone (never stores Part 2 exam answers)
+  useEffect(() => {
+    if (isPreview || screen !== 'part1_form' || !couple?.registrationNo || !activeParty) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const nowIso = new Date().toISOString();
+      savePart1Draft({
+        registrationNo: couple.registrationNo,
+        party: activeParty,
+        partnerName: formatStructuredName(partnerNameParts, activeParty !== 'bride'),
+        partnerNameParts,
+        partnerBirthDate,
+        answers: part1Answers,
+        stepIdx: part1StepIdx,
+        savedAt: nowIso,
+      });
+      setLastDraftSavedAt(nowIso);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    isPreview,
+    screen,
+    couple?.registrationNo,
+    activeParty,
+    partnerNameParts,
+    partnerBirthDate,
+    part1Answers,
+    part1StepIdx,
+  ]);
+
+  const handleDownloadPassCard = async () => {
+    if (!couple || downloadingPassCard) return;
+    setDownloadingPassCard(true);
+    try {
+      const base = window.location.origin + window.location.pathname;
+      const intakeUrl = `${base}?intake=${encodeURIComponent(couple.registrationNo)}`;
+      await downloadCouplePassCardPng({
+        couple,
+        municipality,
+        intakeUrl,
+      });
+      setPassCardSaved(true);
+      window.setTimeout(() => setPassCardSaved(false), 2600);
+    } catch {
+      // ignore download errors
+    } finally {
+      setDownloadingPassCard(false);
+    }
   };
 
   const handleSelfUpdateDiscrepancy = async (item: DiscrepancyItem, newValue: any) => {
@@ -2868,6 +2949,28 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                     )}
                     <span>{copiedGateShare ? 'Link Copied' : 'Copy Link'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadPassCard}
+                    disabled={downloadingPassCard}
+                    className="col-span-2 py-2.5 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                  >
+                    {downloadingPassCard ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : passCardSaved ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {downloadingPassCard
+                        ? 'Generating Pass Card...'
+                        : passCardSaved
+                        ? 'Pass Card Saved to Device!'
+                        : 'Save Pass Card (PNG with QR + Code)'}
+                    </span>
+                  </button>
                 </div>
               </div>
             )}
@@ -3729,6 +3832,22 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
+                onClick={handleDownloadPassCard}
+                disabled={downloadingPassCard}
+                className="min-h-[44px] px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {downloadingPassCard ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : passCardSaved ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{passCardSaved ? 'Pass Card Saved!' : 'Save Pass Card (PNG)'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleCopyOwnLink}
                 className="min-h-[44px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
               >
@@ -4017,6 +4136,40 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       {renderSandboxBanner()}
 
       <form noValidate onSubmit={handleSubmitPart1} className="max-w-2xl mx-auto px-3 sm:px-4 pt-4 sm:pt-6 space-y-4">
+        {/* Restored / Auto-saved Part 1 Phone Draft Indicator */}
+        {!isPreview && (restoredDraftAt || lastDraftSavedAt) && (
+          <div className="bg-emerald-50/90 border border-emerald-200 rounded-xl px-3.5 py-2 text-xs text-emerald-900 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <BookmarkCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span className="truncate font-medium">
+                {restoredDraftAt
+                  ? 'Draft restored · Auto-saving answers on this phone'
+                  : 'Answers auto-saved on this phone'}
+              </span>
+            </div>
+            {restoredDraftAt && couple && activeParty && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearPart1Draft(couple.registrationNo, activeParty);
+                  setRestoredDraftAt(null);
+                  setLastDraftSavedAt(null);
+                  const freshAnswers = {
+                    ...((activeParty === 'groom'
+                      ? couple.intake.groomAnswers
+                      : couple.intake.brideAnswers) || {}),
+                  };
+                  setPart1Answers(freshAnswers);
+                  setPart1StepIdx(0);
+                }}
+                className="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 underline shrink-0 cursor-pointer"
+              >
+                Discard Draft
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Form Title Banner (shown on Step 1) */}
         {isFirstPart1Step && (
           <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-1.5">
