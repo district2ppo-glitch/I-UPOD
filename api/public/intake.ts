@@ -47,6 +47,11 @@ export async function GET(request: Request): Promise<Response> {
   const listMunicipalities = url.searchParams.get('listMunicipalities') === '1';
 
   try {
+    const stripPublicMuniLayouts = (m: ReturnType<typeof mapMunicipalityFromRow>) => {
+      const { pmoLayout: _pmo, pmcLayout: _pmc, ...lightDesign } = (m.certificateDesign || {}) as any;
+      return { ...m, certificateDesign: lightDesign };
+    };
+
     if (listMunicipalities) {
       const { data, error } = await admin
         .from('municipalities')
@@ -55,7 +60,7 @@ export async function GET(request: Request): Promise<Response> {
       if (error) throw new Error(error.message);
       emitMetric('iupod.public_intake.get', 1, { action: 'list_municipalities', outcome: 'success' });
       return Response.json(
-        { municipalities: (data || []).map(mapMunicipalityFromRow) },
+        { municipalities: (data || []).map(mapMunicipalityFromRow).map(stripPublicMuniLayouts) },
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -72,7 +77,7 @@ export async function GET(request: Request): Promise<Response> {
       }
       emitMetric('iupod.public_intake.get', 1, { action: 'municipality', outcome: 'success' });
       return Response.json(
-        { municipality: mapMunicipalityFromRow(data) },
+        { municipality: stripPublicMuniLayouts(mapMunicipalityFromRow(data)) },
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -106,12 +111,42 @@ export async function GET(request: Request): Promise<Response> {
       admin.from('sessions').select('*').eq('municipality_id', couple.municipalityId),
     ]);
 
-    const municipality = muniRes.data ? mapMunicipalityFromRow(muniRes.data) : null;
+    const municipality = muniRes.data ? stripPublicMuniLayouts(mapMunicipalityFromRow(muniRes.data)) : null;
     const allForms = (formsRes.data || [])
       .map(mapFormFromRow)
       .filter((f): f is NonNullable<typeof f> => f !== null);
     const muniForm = allForms.find((f) => f.municipalityId === couple.municipalityId);
     const globalForm = allForms.find((f) => f.municipalityId === 'all') || allForms[0] || null;
+    const selectedForm = muniForm || globalForm;
+
+    // Protect supervised Part 2 exam integrity: do not send Part 2 questions to the browser
+    // while Part 2 is still locked (keep a single stub so the UI still displays the Locked card).
+    const sanitizedForm = selectedForm
+      ? couple.intake.part2Unlocked
+        ? selectedForm
+        : (() => {
+            const part1Only = selectedForm.fields.filter((f) => f.stage !== 'part2_office_exam');
+            const hasPart2 = selectedForm.fields.some((f) => f.stage === 'part2_office_exam');
+            return {
+              ...selectedForm,
+              fields: hasPart2
+                ? [
+                    ...part1Only,
+                    {
+                      id: '__part2_locked_stub',
+                      label: '',
+                      type: 'text' as const,
+                      stage: 'part2_office_exam' as const,
+                      audience: 'both' as const,
+                      category: 'In-Office Assessment',
+                      required: false,
+                      mustMatchPartner: false,
+                    },
+                  ]
+                : part1Only,
+            };
+          })()
+      : null;
 
     const mappedSessions = (sessionsRes.data || [])
       .map(mapSessionFromRow)
@@ -151,7 +186,7 @@ export async function GET(request: Request): Promise<Response> {
       {
         couple,
         municipality,
-        form: muniForm || globalForm,
+        form: sanitizedForm,
         session: sanitizedSession,
         leadCounselorName,
       },

@@ -3413,7 +3413,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     const progressPct = total > 0 ? Math.round(((safeIdx + 1) / total) * 100) : 100;
 
     return (
-      <div className="min-h-screen bg-slate-50 pb-28">
+      <div className="min-h-screen bg-slate-50 pb-40">
         <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-sky-800 whitespace-nowrap">
             {partyLabel} · Blind Mode
@@ -3944,7 +3944,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const hasMultiplePart1Steps = part1Steps.length > 1;
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-32">
+    <div className="min-h-screen bg-slate-50 pb-44">
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="h-14 px-3 sm:px-4 flex items-center justify-between gap-2">
           <button
@@ -4179,7 +4179,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               <div
                 key={q.id}
                 id={`intake-q-${q.id}`}
-                className={`scroll-mt-32 bg-white border rounded-2xl p-4 sm:p-5 space-y-3 transition-colors ${
+                className={`scroll-mt-32 scroll-mb-36 bg-white border rounded-2xl p-4 sm:p-5 space-y-3 transition-colors ${
                   isHighlighted ? 'border-rose-400 ring-2 ring-rose-100' : 'border-slate-200'
                 }`}
               >

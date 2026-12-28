@@ -26,7 +26,11 @@ export async function GET(): Promise<Response> {
     if (userRes.error) throw new Error(userRes.error.message);
     if (configRes.error) throw new Error(configRes.error.message);
 
-    const municipalities = (muniRes.data || []).map(mapMunicipalityFromRow);
+    const municipalities = (muniRes.data || []).map((row) => {
+      const m = mapMunicipalityFromRow(row);
+      const { pmoLayout: _pmo, pmcLayout: _pmc, ...lightDesign } = (m.certificateDesign || {}) as any;
+      return { ...m, certificateDesign: lightDesign };
+    });
     const staffScopeMarkers = (userRes.data || [])
       .map((row) =>
         toPublicStaffScopeMarker(
