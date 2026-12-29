@@ -88,6 +88,11 @@ const MalthusianScreensaverOverlay = lazy(() =>
     default: m.MalthusianScreensaverOverlay,
   }))
 );
+const SeasonFlingGame = lazy(() =>
+  import('./components/minigame/SeasonFlingGame').then((m) => ({
+    default: m.SeasonFlingGame,
+  }))
+);
 
 const LazyViewFallback: React.FC<{ label?: string }> = ({ label = 'Loading module...' }) => (
   <div className="min-h-[40vh] flex flex-col items-center justify-center gap-3 p-8 text-slate-600">
@@ -633,6 +638,7 @@ function MainShell() {
     isMunicipalEncoder,
     isMunicipalAssistant,
     isSuperAdmin,
+    assignedDistrict,
     superAdminIconUrl,
     activeTheme,
     counselors,
@@ -677,6 +683,7 @@ function MainShell() {
   const [dismissedLiveReqSig, setDismissedLiveReqSig] = useState<string>('');
   const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [seasonFlingOpen, setSeasonFlingOpen] = useState(false);
   const [goLiveNote, setGoLiveNote] = useState('');
   const [goLiveBusy, setGoLiveBusy] = useState(false);
   const [goLiveFeedback, setGoLiveFeedback] = useState<{
@@ -1090,6 +1097,7 @@ function MainShell() {
         navItems={navItems}
         hideLogoForTransition={Boolean(loginTransition)}
         onOpenProfileModal={() => setProfileModalOpen(true)}
+        onOpenSeasonFling={() => setSeasonFlingOpen(true)}
       />
 
       {isEffectiveSandboxMode && (
@@ -1632,6 +1640,26 @@ function MainShell() {
           mandatory={needsMandatoryProfileCompletion}
           onClose={() => setProfileModalOpen(false)}
         />
+      )}
+
+      {currentUser && seasonFlingOpen && (
+        <Suspense fallback={null}>
+          <SeasonFlingGame
+            userId={currentUser.id}
+            playerName={currentUser.name}
+            groupTag={
+              activeMunicipality?.name ||
+              (currentUser.municipalityId && currentUser.municipalityId !== 'all'
+                ? municipalities.find((m) => m.id === currentUser.municipalityId)?.name
+                : undefined) ||
+              (assignedDistrict ? assignedDistrict.replace(' Congressional District', '') : undefined) ||
+              'PPO Iloilo'
+            }
+            isSuperAdmin={isSuperAdmin}
+            asModal
+            onClose={() => setSeasonFlingOpen(false)}
+          />
+        </Suspense>
       )}
 
       {currentUser && (idleScreensaverActive || (isSuperAdmin && previewScreensaverActive)) && (

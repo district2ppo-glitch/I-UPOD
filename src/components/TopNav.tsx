@@ -3,7 +3,7 @@ import { useIUPOD } from '../context/IUPODContext';
 import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
 import { isCouplePart2Completed, isMandatoryCounselingCouple } from '../utils/certificateLayout';
-import { Check, FlaskConical, Globe2, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
+import { Check, FlaskConical, Gamepad2, Globe2, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
 import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
 import type { DockNavItem } from './LeftDockNav';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
@@ -32,6 +32,7 @@ interface TopNavProps {
   navItems: DockNavItem[];
   hideLogoForTransition?: boolean;
   onOpenProfileModal?: () => void;
+  onOpenSeasonFling?: () => void;
 }
 
 const ROLE_SHORT_LABELS: Record<string, string> = {
@@ -345,6 +346,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   navItems,
   hideLogoForTransition = false,
   onOpenProfileModal,
+  onOpenSeasonFling,
 }) => {
   const {
     currentUser,
@@ -644,6 +646,19 @@ export const TopNav: React.FC<TopNavProps> = ({
               </div>
             )}
           </div>
+
+          {currentUser && onOpenSeasonFling && (
+            <button
+              type="button"
+              onClick={onOpenSeasonFling}
+              title="Play Season Fling — Daily 2D Slingshot Mini-Game & LGU Leaderboard"
+              aria-label="Open Season Fling daily mini-game"
+              className="px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50/90 border border-indigo-200 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition"
+            >
+              <Gamepad2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="hidden lg:inline">Season Fling</span>
+            </button>
+          )}
 
           {isSuperAdmin && (
             <button
