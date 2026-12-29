@@ -24,6 +24,7 @@ import {
   MunicipalityApplicantGuide,
   PartnerResolution,
   PMOCSession,
+  PublicBirthdayHighlight,
   ReleasedCertificateSnapshot,
   SandboxConfig,
   StaffBannerNotice,
@@ -66,6 +67,7 @@ import {
   upsertSessionRemote,
   upsertStaffCredentialVaultRemote,
   upsertUserRemote,
+  updateOwnProfileRemote,
 } from '../lib/supabaseService';
 import {
   ApiNotConfiguredError,
@@ -137,6 +139,14 @@ import {
   canUserManageCalendarNote,
   filterCalendarNotesForUser,
 } from '../utils/calendarOpsUtils';
+import {
+  type BirthdayCelebrant,
+  collectBirthdayCelebrants,
+  getBirthdayMmDdForYear,
+  getMissingStaffProfileFields,
+  isStaffProfileComplete,
+  isStaffProfileRequiredRole,
+} from '../utils/birthdayUtils';
 
 interface IUPODContextValue {
   loading: boolean;
@@ -218,6 +228,24 @@ interface IUPODContextValue {
   activeBannerNoticesForUser: StaffBannerNotice[];
   bannerNoticeClockMs: number;
   canManageBannerNotices: boolean;
+  birthdayCelebrants: BirthdayCelebrant[];
+  todayBirthdays: PublicBirthdayHighlight[];
+  isOwnProfileComplete: boolean;
+  missingOwnProfileFields: string[];
+  needsMandatoryProfileCompletion: boolean;
+  updateOwnProfile: (profile: {
+    name: string;
+    email: string;
+    designation: string;
+    contactNumber: string;
+    birthday: string;
+    sex: string;
+    officeEmployed: string;
+    educationalAttainment: string;
+    course?: string;
+    employeeId?: string;
+    accreditationNumber?: string;
+  }) => Promise<{ success: boolean; user?: User; error?: string }>;
   createBannerNotice: (input: {
     severity: BannerNoticeSeverity;
     title: string;
@@ -272,6 +300,8 @@ interface IUPODContextValue {
   counselors: Counselor[];
   couples: CoupleRecord[];
   sessions: PMOCSession[];
+  benchmarkCouples: CoupleRecord[];
+  benchmarkSessions: PMOCSession[];
   rawCouples: CoupleRecord[];
   rawSessions: PMOCSession[];
   forms: FormTemplate[];
@@ -390,6 +420,7 @@ interface IUPODContextValue {
     assignedScopes?: string[];
     designation?: string;
     contactNumber?: string;
+    birthday?: string;
   }) => Promise<{ success: boolean; user?: User; error?: string }>;
   updateStaffAssignments: (
     userId: string,
@@ -558,6 +589,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [counselors, setCounselors] = useState<Counselor[]>([]);
   const [allCouples, setAllCouples] = useState<CoupleRecord[]>([]);
   const [allSessions, setAllSessions] = useState<PMOCSession[]>([]);
+  const [allBenchmarkCouples, setAllBenchmarkCouples] = useState<CoupleRecord[] | null>(null);
+  const [allBenchmarkSessions, setAllBenchmarkSessions] = useState<PMOCSession[] | null>(null);
   const [forms, setForms] = useState<FormTemplate[]>([]);
   const [sandboxDistricts, setSandboxDistricts] = useState<string[]>([]);
   const [liveMunicipalityIds, setLiveMunicipalityIds] = useState<string[]>([]);
@@ -593,6 +626,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isEncoderVaultUnlocked, setIsEncoderVaultUnlocked] = useState<boolean>(false);
   const [almanacVersion, setAlmanacVersion] = useState<number>(0);
   const [almanacSyncedAt, setAlmanacSyncedAt] = useState<string | null>(null);
+  const [publicTodayBirthdays, setPublicTodayBirthdays] = useState<PublicBirthdayHighlight[]>([]);
   const [userThemeId, setUserThemeIdState] = useState<string>('ocean');
 
   useEffect(() => {
@@ -640,6 +674,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCounselors([]);
       setAllCouples([]);
       setAllSessions([]);
+      setAllBenchmarkCouples(null);
+      setAllBenchmarkSessions(null);
       setForms([]);
       const sc = boot.data.sandboxConfig;
       setSandboxDistricts(sc?.sandboxDistricts || []);
@@ -655,6 +691,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSandboxConfigUpdatedAt(sc?.updatedAt || null);
       setSandboxConfigUpdatedBy(sc?.updatedBy);
       setSuperAdminIconUrl(boot.data.superAdminIconUrl);
+      setPublicTodayBirthdays(boot.data.todayBirthdays || []);
       if (boot.data.almanacSyncedAt) {
         setAlmanacSyncedAt(boot.data.almanacSyncedAt);
       }
@@ -700,6 +737,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCounselors(res.data.counselors);
       setAllCouples(res.data.couples);
       setAllSessions(res.data.sessions);
+      setAllBenchmarkCouples(res.data.benchmarkCouples || null);
+      setAllBenchmarkSessions(res.data.benchmarkSessions || null);
       setForms(res.data.forms);
       const sc = res.data.sandboxConfig;
       setSandboxDistricts(sc?.sandboxDistricts || []);
@@ -1586,6 +1625,110 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isEffectiveSandboxMode = isCurrentScopeLockedToSandbox || workspaceMode === 'sandbox';
 
+  const birthdayCelebrants = useMemo(
+    () => collectBirthdayCelebrants(users, counselors, municipalities),
+    [users, counselors, municipalities]
+  );
+
+  const todayBirthdays = useMemo<PublicBirthdayHighlight[]>(() => {
+    const now = new Date(bannerNoticeClockMs);
+    const yr = now.getFullYear();
+    const todayMmDd = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const computed = birthdayCelebrants
+      .filter((c) => getBirthdayMmDdForYear(c.birthday, yr) === todayMmDd)
+      .map(({ id, name, roleLabel, scopeLabel, mmdd, personType }) => ({
+        id,
+        name,
+        roleLabel,
+        scopeLabel,
+        mmdd,
+        personType,
+      }));
+    if (computed.length > 0 || currentUser) {
+      return computed;
+    }
+    return publicTodayBirthdays;
+  }, [bannerNoticeClockMs, birthdayCelebrants, currentUser, publicTodayBirthdays]);
+
+  const missingOwnProfileFields = useMemo(
+    () => getMissingStaffProfileFields(currentUser),
+    [currentUser]
+  );
+
+  const isOwnProfileComplete = useMemo(
+    () => isStaffProfileComplete(currentUser),
+    [currentUser]
+  );
+
+  const needsMandatoryProfileCompletion = useMemo(
+    () =>
+      Boolean(
+        currentUser &&
+          isStaffProfileRequiredRole(currentUser.role) &&
+          !isEffectiveSandboxMode &&
+          !isOwnProfileComplete
+      ),
+    [currentUser, isEffectiveSandboxMode, isOwnProfileComplete]
+  );
+
+  const updateOwnProfile = useCallback(
+    async (profile: {
+      name: string;
+      email: string;
+      designation: string;
+      contactNumber: string;
+      birthday: string;
+      sex: string;
+      officeEmployed: string;
+      educationalAttainment: string;
+      course?: string;
+      employeeId?: string;
+      accreditationNumber?: string;
+    }): Promise<{ success: boolean; user?: User; error?: string }> => {
+      if (!currentUser) {
+        return { success: false, error: 'You must be signed in to update your profile.' };
+      }
+      const nextUser: User = {
+        ...currentUser,
+        name: profile.name.trim(),
+        email: profile.email.trim().toLowerCase(),
+        designation: profile.designation.trim(),
+        contactNumber: profile.contactNumber.trim(),
+        birthday: profile.birthday.trim(),
+        sex: profile.sex.trim(),
+        officeEmployed: profile.officeEmployed.trim(),
+        educationalAttainment: profile.educationalAttainment.trim(),
+        course: (profile.course || '').trim() || undefined,
+        employeeId: (profile.employeeId || '').trim() || undefined,
+        accreditationNumber: (profile.accreditationNumber || '').trim() || undefined,
+      };
+      const res = await updateOwnProfileRemote({
+        id: currentUser.id,
+        name: profile.name.trim(),
+        email: profile.email.trim().toLowerCase(),
+        designation: profile.designation.trim(),
+        contactNumber: profile.contactNumber.trim(),
+        birthday: profile.birthday.trim(),
+        sex: profile.sex.trim(),
+        officeEmployed: profile.officeEmployed.trim(),
+        educationalAttainment: profile.educationalAttainment.trim(),
+        course: (profile.course || '').trim() || undefined,
+        employeeId: (profile.employeeId || '').trim() || undefined,
+        accreditationNumber: (profile.accreditationNumber || '').trim() || undefined,
+      });
+      if (res.error) {
+        return { success: false, error: res.error };
+      }
+      const savedUser = res.user || nextUser;
+      setCurrentUser(savedUser);
+      setUsers((prev) => prev.map((u) => (u.id === savedUser.id ? { ...u, ...savedUser } : u)));
+      return { success: true, user: savedUser };
+    },
+    [currentUser]
+  );
+
   const setWorkspaceMode = useCallback(
     (mode: 'live' | 'sandbox') => {
       if (isCurrentScopeLockedToSandbox && mode === 'live') {
@@ -1607,6 +1750,16 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     () => allSessions.filter((s) => Boolean(s.isSandbox) === isEffectiveSandboxMode),
     [allSessions, isEffectiveSandboxMode]
   );
+
+  const benchmarkCouples = useMemo(() => {
+    const src = allBenchmarkCouples || allCouples;
+    return src.filter((c) => Boolean(c.isSandbox) === isEffectiveSandboxMode);
+  }, [allBenchmarkCouples, allCouples, isEffectiveSandboxMode]);
+
+  const benchmarkSessions = useMemo(() => {
+    const src = allBenchmarkSessions || allSessions;
+    return src.filter((s) => Boolean(s.isSandbox) === isEffectiveSandboxMode);
+  }, [allBenchmarkSessions, allSessions, isEffectiveSandboxMode]);
 
   // Strict municipality isolation for Assistant Encoders: expose ONLY their directly assigned municipality(ies) across the entire app
   const assistantAllowedMuniIdSet = useMemo(() => {
@@ -2279,6 +2432,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     assignedScopes?: string[];
     designation?: string;
     contactNumber?: string;
+    birthday?: string;
   }) => {
     const targetRole: UserRole = input.role || 'municipal_encoder';
     const rawScopes =
@@ -2387,6 +2541,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       municipalityId: normalizedScopeValue,
       designation: input.designation?.trim() || defaultDesignation,
       contactNumber: input.contactNumber?.trim(),
+      birthday: input.birthday?.trim() || undefined,
       passwordHash,
       status: 'Active',
       createdAt: new Date().toISOString(),
@@ -3880,7 +4035,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       accreditationDateGranted: (input.accreditationDateGranted || '').trim(),
       accreditationValidUntil: (input.accreditationValidUntil || '').trim(),
       contact: input.contact.trim(),
-      email: '',
+      email: (input.email || existing?.email || '').trim(),
+      birthday: (input.birthday || '').trim() || undefined,
       status: input.status,
       createdAt: existing?.createdAt || new Date().toISOString(),
     };
@@ -5431,6 +5587,12 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeBannerNoticesForUser,
         bannerNoticeClockMs,
         canManageBannerNotices,
+        birthdayCelebrants,
+        todayBirthdays,
+        isOwnProfileComplete,
+        missingOwnProfileFields,
+        needsMandatoryProfileCompletion,
+        updateOwnProfile,
         createBannerNotice,
         updateBannerNotice,
         expireBannerNoticeNow,
@@ -5448,6 +5610,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         counselors: exposedCounselors,
         couples: exposedCouples,
         sessions: exposedSessions,
+        benchmarkCouples: assistantAllowedMuniIdSet ? exposedCouples : benchmarkCouples,
+        benchmarkSessions: assistantAllowedMuniIdSet ? exposedSessions : benchmarkSessions,
         rawCouples: exposedRawCouples,
         rawSessions: exposedRawSessions,
         forms: exposedForms,

@@ -1,4 +1,5 @@
 import { Counselor } from '../types';
+import { formatDateMmDdYyyy } from './dateFormat';
 
 export type AccreditationValidityState = 'valid' | 'expiring_soon' | 'expired' | 'not_set';
 
@@ -40,11 +41,7 @@ export function parseLocalIsoDate(iso?: string): Date | null {
 export function formatAccreditationDate(iso?: string): string {
   const d = parseLocalIsoDate(iso);
   if (!d) return '—';
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return formatDateMmDdYyyy(d, '—');
 }
 
 /**

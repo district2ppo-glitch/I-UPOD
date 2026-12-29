@@ -8,7 +8,10 @@ import {
 } from './IloiloDistrictMap';
 import { ILOILO_MAP_LGUS, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { calculateAge, evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { PMOCCalendarCard } from './PMOCCalendarCard';
+import { CoupleCrosstabAnalyticsCard } from './CoupleCrosstabAnalyticsCard';
+import { MunicipalityComparisonCard } from './MunicipalityComparisonCard';
 import { QuestionAnswerAnalyticsCard } from './QuestionAnswerAnalyticsCard';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import {
@@ -31,6 +34,8 @@ import {
   AlertTriangle,
   Award,
   Calendar,
+  CalendarDays,
+  GitCompare,
   UserCheck,
   ShieldCheck,
   ArrowLeft,
@@ -62,6 +67,46 @@ function getDayShortLabel(date: Date): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+const MONTH_OPTIONS = [
+  { value: '1', label: 'January' },
+  { value: '2', label: 'February' },
+  { value: '3', label: 'March' },
+  { value: '4', label: 'April' },
+  { value: '5', label: 'May' },
+  { value: '6', label: 'June' },
+  { value: '7', label: 'July' },
+  { value: '8', label: 'August' },
+  { value: '9', label: 'September' },
+  { value: '10', label: 'October' },
+  { value: '11', label: 'November' },
+  { value: '12', label: 'December' },
+];
+
+function matchesSelectedPeriod(
+  isoOrDate: string | undefined,
+  selectedYear: string,
+  selectedMonth: string
+): boolean {
+  if (selectedYear === 'all' && selectedMonth === 'all') return true;
+  if (!isoOrDate) return false;
+  // Support both YYYY-MM-DD and full ISO timestamps cleanly
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoOrDate.trim());
+  let yr: number;
+  let mo: number;
+  if (isoMatch) {
+    yr = Number(isoMatch[1]);
+    mo = Number(isoMatch[2]);
+  } else {
+    const d = new Date(isoOrDate);
+    if (Number.isNaN(d.getTime())) return false;
+    yr = d.getFullYear();
+    mo = d.getMonth() + 1;
+  }
+  if (selectedYear !== 'all' && yr !== Number(selectedYear)) return false;
+  if (selectedMonth !== 'all' && mo !== Number(selectedMonth)) return false;
+  return true;
+}
+
 export const StatisticsDashboard: React.FC = () => {
   const {
     currentUser,
@@ -82,6 +127,8 @@ export const StatisticsDashboard: React.FC = () => {
     users,
     couples,
     sessions,
+    benchmarkCouples,
+    benchmarkSessions,
     counselors,
     counselorLendings,
     forms,
@@ -103,6 +150,55 @@ export const StatisticsDashboard: React.FC = () => {
   const [showAllDistrictsInSnapshot, setShowAllDistrictsInSnapshot] = useState(false);
   const [showEmptyMunicipalitiesInTable, setShowEmptyMunicipalitiesInTable] = useState(false);
   const [showOfficialReportModal, setShowOfficialReportModal] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [showMunicipalityComparison, setShowMunicipalityComparison] = useState<boolean>(false);
+
+  const availableYears = useMemo(() => {
+    const years = new Set<number>([new Date().getFullYear()]);
+    for (const cp of couples) {
+      const d = new Date(cp.createdAt);
+      if (!Number.isNaN(d.getTime())) years.add(d.getFullYear());
+    }
+    for (const sess of sessions) {
+      const yr = Number(sess.date?.slice(0, 4));
+      if (Number.isFinite(yr) && yr >= 2020) years.add(yr);
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [couples, sessions]);
+
+  const periodCouples = useMemo(
+    () => couples.filter((cp) => matchesSelectedPeriod(cp.createdAt, selectedYear, selectedMonth)),
+    [couples, selectedYear, selectedMonth]
+  );
+
+  const periodSessions = useMemo(
+    () => sessions.filter((s) => matchesSelectedPeriod(s.date, selectedYear, selectedMonth)),
+    [sessions, selectedYear, selectedMonth]
+  );
+
+  const periodBenchmarkCouples = useMemo(
+    () =>
+      benchmarkCouples.filter((cp) =>
+        matchesSelectedPeriod(cp.createdAt, selectedYear, selectedMonth)
+      ),
+    [benchmarkCouples, selectedYear, selectedMonth]
+  );
+
+  const periodBenchmarkSessions = useMemo(
+    () =>
+      benchmarkSessions.filter((s) =>
+        matchesSelectedPeriod(s.date, selectedYear, selectedMonth)
+      ),
+    [benchmarkSessions, selectedYear, selectedMonth]
+  );
+
+  const periodLabel = useMemo(() => {
+    if (selectedYear === 'all' && selectedMonth === 'all') return 'All Years (All-Time)';
+    if (selectedMonth === 'all') return `Whole Year ${selectedYear}`;
+    const mName = MONTH_OPTIONS.find((m) => m.value === selectedMonth)?.label || `Month ${selectedMonth}`;
+    return selectedYear === 'all' ? `${mName} (All Years)` : `${mName} ${selectedYear}`;
+  }, [selectedYear, selectedMonth]);
 
   const effectiveDistrict = effectiveAssignedDistrict || selectedDistrictScope;
 
@@ -179,7 +275,7 @@ export const StatisticsDashboard: React.FC = () => {
       };
     }
 
-    for (const cp of couples) {
+    for (const cp of periodCouples) {
       const bucket = result[cp.municipalityId];
       if (!bucket) continue;
       bucket.couples += 1;
@@ -205,7 +301,7 @@ export const StatisticsDashboard: React.FC = () => {
       }
     }
 
-    for (const sess of sessions) {
+    for (const sess of periodSessions) {
       if (result[sess.municipalityId]) {
         result[sess.municipalityId].sessions += 1;
       }
@@ -218,7 +314,7 @@ export const StatisticsDashboard: React.FC = () => {
     }
 
     return result;
-  }, [municipalities, couples, sessions, counselors, forms, activeForm]);
+  }, [municipalities, periodCouples, periodSessions, counselors, forms, activeForm]);
 
   // Determine municipalities included in current inspection scope
   const scopedMunicipalities = useMemo(() => {
@@ -239,18 +335,38 @@ export const StatisticsDashboard: React.FC = () => {
     isSuperAdmin || (currentUser && isProvinceManager && userHasProvinceWideScope(currentUser))
   );
 
+  const canCompareDistrictsAndProvince = Boolean(
+    isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor
+  );
+
+  const comparableMunicipalities = useMemo(
+    () => (canCompareDistrictsAndProvince ? municipalities : visibleMunicipalities),
+    [canCompareDistrictsAndProvince, municipalities, visibleMunicipalities]
+  );
+
   const scopedCouples = useMemo(() => {
     if (
       hasFullProvinceAccess &&
       !activeLgu &&
       effectiveDistrict === 'All Districts'
     ) {
-      return couples;
+      return periodCouples;
     }
-    return couples.filter((c) => scopedMuniIds.has(c.municipalityId));
-  }, [couples, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
+    return periodCouples.filter((c) => scopedMuniIds.has(c.municipalityId));
+  }, [periodCouples, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
   const scopedSessions = useMemo(() => {
+    if (
+      hasFullProvinceAccess &&
+      !activeLgu &&
+      effectiveDistrict === 'All Districts'
+    ) {
+      return periodSessions;
+    }
+    return periodSessions.filter((s) => scopedMuniIds.has(s.municipalityId));
+  }, [periodSessions, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
+
+  const allScopedCalendarSessions = useMemo(() => {
     if (
       hasFullProvinceAccess &&
       !activeLgu &&
@@ -699,11 +815,11 @@ export const StatisticsDashboard: React.FC = () => {
     const activatedLgusTotal = districtRows.reduce((s, r) => s + r.activated, 0);
     const activeDistrictsCount = districtRows.filter((r) => r.activated > 0).length;
     const couplesServed = hasFullProvinceAccess
-      ? couples.length
-      : couples.filter((c) => scopeMuniIds.has(c.municipalityId)).length;
+      ? periodCouples.length
+      : periodCouples.filter((c) => scopeMuniIds.has(c.municipalityId)).length;
     const sessionsCount = hasFullProvinceAccess
-      ? sessions.length
-      : sessions.filter((s) => scopeMuniIds.has(s.municipalityId)).length;
+      ? periodSessions.length
+      : periodSessions.filter((s) => scopeMuniIds.has(s.municipalityId)).length;
 
     return {
       totalProvinceLgus: provinceLgus.length,
@@ -721,8 +837,8 @@ export const StatisticsDashboard: React.FC = () => {
     municipalities,
     visibleMunicipalities,
     statsByMuniId,
-    couples,
-    sessions,
+    periodCouples,
+    periodSessions,
   ]);
 
   const canSwitchDistrictInSnapshot =
@@ -756,15 +872,7 @@ export const StatisticsDashboard: React.FC = () => {
         scopedMunicipalities.length === 1 ? 'municipality' : 'municipalities'
       } in your coverage`;
 
-  const generatedStamp = useMemo(
-    () =>
-      new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      }),
-    []
-  );
+  const generatedStamp = useMemo(() => formatDateMmDdYyyy(new Date()), []);
 
   const handleOutsideMapZoomOut = () => {
     if (isSingleMunicipalityLocked) return;
@@ -791,7 +899,7 @@ export const StatisticsDashboard: React.FC = () => {
               PMOC Statistical &amp; Visual Analytics Report
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              {scopeTitle} · {scopeSubtitle}
+              {scopeTitle} · {scopeSubtitle} · Period: {periodLabel}
             </p>
           </div>
         </div>
@@ -882,6 +990,139 @@ export const StatisticsDashboard: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Dashboard Period Filter (Month or Whole Year) + Municipality Comparison Toggle Switch */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="no-print bg-white border border-slate-200 rounded-2xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-2xs"
+      >
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+            <CalendarDays className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Period:</span>
+          </span>
+
+          <select
+            aria-label="Filter dashboard by year"
+            value={selectedYear}
+            onChange={(e) => {
+              const nextYr = e.target.value;
+              setSelectedYear(nextYr);
+              if (nextYr === 'all') {
+                setSelectedMonth('all');
+              }
+            }}
+            className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
+          >
+            <option value="all">All Years</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={String(yr)}>
+                {yr}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter dashboard by month or whole year"
+            value={selectedMonth}
+            onChange={(e) => {
+              const nextMo = e.target.value;
+              setSelectedMonth(nextMo);
+              if (nextMo !== 'all' && selectedYear === 'all') {
+                setSelectedYear(String(availableYears[0]));
+              }
+            }}
+            className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
+          >
+            <option value="all">Whole Year (All Months)</option>
+            {MONTH_OPTIONS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px]">
+            <span>Showing: {periodLabel}</span>
+            <span className="text-sky-600 font-mono-tabular">({scopedCouples.length} couples)</span>
+          </span>
+
+          {(selectedYear !== 'all' || selectedMonth !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedYear('all');
+                setSelectedMonth('all');
+              }}
+              className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              Reset Period
+            </button>
+          )}
+        </div>
+
+        {/* Toggle Switch for Municipality vs Municipality Comparison Area */}
+        {comparableMunicipalities.length >= 2 && (
+          <div className="flex items-center justify-between lg:justify-end gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200">
+            <div className="flex items-center gap-2 text-xs">
+              <GitCompare
+                className={`w-4 h-4 shrink-0 ${
+                  showMunicipalityComparison ? 'text-pink-600' : 'text-slate-500'
+                }`}
+              />
+              <span className="font-bold text-slate-800">
+                {canCompareDistrictsAndProvince
+                  ? 'Compare LGU / Districts / Province'
+                  : 'Compare Municipalities'}
+              </span>
+              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                {canCompareDistrictsAndProvince
+                  ? '(Cross-LGU, Inter-District & Whole Province)'
+                  : '(e.g., Leganes vs any LGU)'}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showMunicipalityComparison}
+              aria-label="Toggle Municipality vs Municipality Comparison Area"
+              onClick={() => setShowMunicipalityComparison((v) => !v)}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-1 ${
+                showMunicipalityComparison
+                  ? 'bg-gradient-to-r from-sky-500 to-pink-500'
+                  : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                  showMunicipalityComparison ? 'translate-x-[22px]' : 'translate-x-[3px]'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Interactive Cross-Municipality, Inter-District & Whole Province Comparison Studio */}
+      {showMunicipalityComparison && comparableMunicipalities.length >= 2 && (
+        <MunicipalityComparisonCard
+          municipalities={comparableMunicipalities}
+          couples={canCompareDistrictsAndProvince ? periodBenchmarkCouples : periodCouples}
+          sessions={canCompareDistrictsAndProvince ? periodBenchmarkSessions : periodSessions}
+          counselors={counselors}
+          forms={forms}
+          activeForm={scopedActiveForm}
+          defaultPrimaryMuniId={selectedMunicipalityRecord?.id || activeMunicipality?.id || null}
+          defaultPrimaryDistrict={
+            effectiveDistrict !== 'All Districts'
+              ? effectiveDistrict
+              : effectiveAssignedDistrict || null
+          }
+          allowDistrictAndProvinceModes={canCompareDistrictsAndProvince}
+          periodLabel={periodLabel}
+          onClose={() => setShowMunicipalityComparison(false)}
+        />
+      )}
 
       {/* Main Grid: Map + Active Scope KPI Summary & Age Donut */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -1490,6 +1731,18 @@ export const StatisticsDashboard: React.FC = () => {
         </div>
       )}
 
+      {/* Couple Encoded Data Insights & Crosstab Comparison Graphs */}
+      {(!activeLgu || selectedMunicipalityRecord) && scopedCouples.length > 0 && (
+        <CoupleCrosstabAnalyticsCard
+          couples={scopedCouples}
+          forms={forms}
+          activeForm={scopedActiveForm}
+          municipalities={scopedMunicipalities.length > 0 ? scopedMunicipalities : municipalities}
+          scopeLabel={scopeTitle}
+          activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
+        />
+      )}
+
       {/* Question-by-Question Answer Charts (only chosen answers displayed) */}
       <QuestionAnswerAnalyticsCard
         couples={scopedCouples}
@@ -1499,10 +1752,10 @@ export const StatisticsDashboard: React.FC = () => {
         activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
       />
 
-      {/* Special PMOC Calendar & Philippine Marriage, Love & Counseling Almanac (interactive screen tool) */}
+      {/* PMOC Schedule Calendar */}
       <div className="no-print">
         <PMOCCalendarCard
-          sessions={scopedSessions}
+          sessions={allScopedCalendarSessions}
           municipalities={municipalities}
           activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
         />

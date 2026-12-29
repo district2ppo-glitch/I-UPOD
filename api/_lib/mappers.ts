@@ -134,6 +134,15 @@ export function mapUserFromRow(row: any): User {
     municipalityId: row.municipality_id || (role === 'super_admin' ? 'all' : 'unassigned'),
     designation: row.designation || 'Municipal Encoder',
     contactNumber: row.contact_number || '',
+    birthday: typeof row.birthday === 'string' ? row.birthday.trim() : '',
+    sex: typeof row.sex === 'string' ? row.sex.trim() : '',
+    officeEmployed: typeof row.office_employed === 'string' ? row.office_employed.trim() : '',
+    educationalAttainment:
+      typeof row.educational_attainment === 'string' ? row.educational_attainment.trim() : '',
+    course: typeof row.course === 'string' ? row.course.trim() : '',
+    employeeId: typeof row.employee_id === 'string' ? row.employee_id.trim() : '',
+    accreditationNumber:
+      typeof row.accreditation_number === 'string' ? row.accreditation_number.trim() : '',
     passwordHash: row.password || '',
     status: row.status === 'Suspended' ? 'Suspended' : 'Active',
     createdAt: row.created_at || new Date().toISOString(),
@@ -181,6 +190,13 @@ function decodeAccreditationDatesFromLegacyEmail(rawEmail: unknown): {
   return { granted: granted.trim(), validUntil: validUntil.trim() };
 }
 
+const BDAY_BIO_PREFIX = 'bday::';
+
+function decodeCounselorBirthdayFromBio(rawBio: unknown): string {
+  if (typeof rawBio !== 'string' || !rawBio.startsWith(BDAY_BIO_PREFIX)) return '';
+  return rawBio.slice(BDAY_BIO_PREFIX.length, BDAY_BIO_PREFIX.length + 10).trim();
+}
+
 export function mapCounselorFromRow(row: any): Counselor {
   const legacyDates = decodeAccreditationDatesFromLegacyEmail(row.email);
   const accreditationDateGranted =
@@ -192,6 +208,10 @@ export function mapCounselorFromRow(row: any): Counselor {
     (typeof row.accreditation_expiry === 'string' && row.accreditation_expiry.trim()) ||
     (typeof row.accreditation_valid_until === 'string' && row.accreditation_valid_until.trim()) ||
     legacyDates.validUntil ||
+    '';
+  const birthday =
+    (typeof row.birthday === 'string' && row.birthday.trim()) ||
+    decodeCounselorBirthdayFromBio(row.bio) ||
     '';
 
   return {
@@ -207,6 +227,7 @@ export function mapCounselorFromRow(row: any): Counselor {
     contact: row.contact || '',
     email:
       typeof row.email === 'string' && !row.email.startsWith(ACCRED_META_PREFIX) ? row.email : '',
+    birthday,
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
     createdAt: row.created_at || new Date().toISOString(),
   };

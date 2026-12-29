@@ -7,6 +7,8 @@ import {
   getExpiringCounselorAlerts,
   parseLocalIsoDate,
 } from '../utils/counselorAccreditation';
+import { formatBirthdayMonthDay } from '../utils/birthdayUtils';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   Plus,
   Edit2,
@@ -19,6 +21,7 @@ import {
   CheckCircle2,
   ArrowRightLeft,
   RotateCcw,
+  Cake,
 } from 'lucide-react';
 
 const DEPARTMENTS: Counselor['department'][] = [
@@ -80,6 +83,7 @@ export const MunicipalCounselors: React.FC = () => {
   const [accreditationDateGranted, setAccreditationDateGranted] = useState('');
   const [accreditationValidUntil, setAccreditationValidUntil] = useState('');
   const [contact, setContact] = useState('');
+  const [birthday, setBirthday] = useState('');
   const [status, setStatus] = useState<'Active' | 'Inactive'>('Active');
   const [saving, setSaving] = useState(false);
   const [busyRecallId, setBusyRecallId] = useState<string | null>(null);
@@ -147,6 +151,7 @@ export const MunicipalCounselors: React.FC = () => {
     setAccreditationDateGranted('');
     setAccreditationValidUntil('');
     setContact('');
+    setBirthday('');
     setStatus('Active');
     setErrorMsg(null);
     setShowForm(true);
@@ -163,6 +168,7 @@ export const MunicipalCounselors: React.FC = () => {
     setAccreditationDateGranted(c.accreditationDateGranted || '');
     setAccreditationValidUntil(c.accreditationValidUntil || '');
     setContact(c.contact);
+    setBirthday(c.birthday || '');
     setStatus(c.status);
     setErrorMsg(null);
     setShowForm(true);
@@ -194,6 +200,7 @@ export const MunicipalCounselors: React.FC = () => {
       accreditationDateGranted,
       accreditationValidUntil,
       contact,
+      birthday: birthday.trim() || undefined,
       status,
     });
     setSaving(false);
@@ -434,11 +441,10 @@ export const MunicipalCounselors: React.FC = () => {
               <label className="block font-semibold text-slate-700 mb-1">
                 Date Granted (Accreditation)
               </label>
-              <input
-                type="date"
+              <DateInputMmDdYyyy
                 value={accreditationDateGranted}
-                onChange={(e) => setAccreditationDateGranted(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+                onChange={setAccreditationDateGranted}
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
               />
             </div>
 
@@ -446,12 +452,11 @@ export const MunicipalCounselors: React.FC = () => {
               <label className="block font-semibold text-slate-700 mb-1">
                 Accreditation Validity (Valid Until)
               </label>
-              <input
-                type="date"
+              <DateInputMmDdYyyy
                 value={accreditationValidUntil}
                 min={accreditationDateGranted || undefined}
-                onChange={(e) => setAccreditationValidUntil(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+                onChange={setAccreditationValidUntil}
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
               />
               {accreditationValidUntil &&
                 (liveFormValidity.state === 'expired' ||
@@ -481,6 +486,17 @@ export const MunicipalCounselors: React.FC = () => {
                 onChange={(e) => setContact(e.target.value)}
                 placeholder="09XX XXX XXXX"
                 className="w-full p-2.5 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Birthday (Calendar &amp; Marquee)
+              </label>
+              <DateInputMmDdYyyy
+                value={birthday}
+                onChange={setBirthday}
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
               />
             </div>
 
@@ -562,9 +578,17 @@ export const MunicipalCounselors: React.FC = () => {
                     >
                       <td className="py-3.5 px-4">
                         <p className="font-bold text-slate-900">{c.name}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {c.title}
-                          {muni ? ` · ${muni.name}` : ''}
+                        <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>
+                            {c.title}
+                            {muni ? ` · ${muni.name}` : ''}
+                          </span>
+                          {c.birthday && (
+                            <span className="inline-flex items-center gap-1 text-pink-700 font-semibold">
+                              <Cake className="w-3 h-3 shrink-0" />
+                              <span>{formatBirthdayMonthDay(c.birthday)}</span>
+                            </span>
+                          )}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">

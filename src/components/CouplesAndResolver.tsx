@@ -20,6 +20,8 @@ import {
   validateTentativeMarriageDate,
 } from '../utils/pmocUtils';
 import { isCouplePart2Completed } from '../utils/certificateLayout';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import { QrCodeBox } from './QrCodeBox';
 import {
   EMPTY_STRUCTURED_NAME,
@@ -624,19 +626,19 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">
                   Tentative Marriage Date <span className="text-rose-600">*</span>
                 </label>
-                <input
-                  type="date"
+                <DateInputMmDdYyyy
                   required
                   min={minTentativeMarriageDate}
                   value={weddingDate}
-                  onChange={(e) => {
-                    setWeddingDate(e.target.value);
+                  onChange={(val) => {
+                    setWeddingDate(val);
                     if (createError) setCreateError(null);
                   }}
                   className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Future date only — more than 10 days from today (earliest: {minTentativeMarriageDate}).
+                  Future date only — more than 10 days from today (earliest:{' '}
+                  {formatDateMmDdYyyy(minTentativeMarriageDate)}).
                 </p>
               </div>
             </div>
@@ -654,13 +656,12 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                   <label className="block font-semibold text-slate-700">
                     Groom&apos;s Date of Birth <span className="text-rose-600">*</span>
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMmDdYyyy
                     required
                     max={maxBirthDateForWedding}
                     value={groomDob}
-                    onChange={(e) => {
-                      setGroomDob(e.target.value);
+                    onChange={(val) => {
+                      setGroomDob(val);
                       if (createError) setCreateError(null);
                     }}
                     className="w-full p-2 border border-slate-300 rounded-lg bg-white font-mono-tabular"
@@ -699,13 +700,12 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                   <label className="block font-semibold text-slate-700">
                     Bride&apos;s Date of Birth <span className="text-rose-600">*</span>
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMmDdYyyy
                     required
                     max={maxBirthDateForWedding}
                     value={brideDob}
-                    onChange={(e) => {
-                      setBrideDob(e.target.value);
+                    onChange={(val) => {
+                      setBrideDob(val);
                       if (createError) setCreateError(null);
                     }}
                     className="w-full p-2 border border-slate-300 rounded-lg bg-white font-mono-tabular"

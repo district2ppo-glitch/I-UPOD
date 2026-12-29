@@ -5,6 +5,7 @@ import {
   PMOCSession,
   User,
 } from '../types';
+import { formatDateMmDdYyyy } from './dateFormat';
 
 export interface PhilippineHoliday {
   date: string; // YYYY-MM-DD
@@ -467,9 +468,12 @@ export function formatCalendarNoteDateLabel(note: CalendarNoteRecord): string {
     return 'Whole Month';
   }
   if (!note.endDate || note.endDate === note.startDate) {
-    return note.startDate;
+    return formatDateMmDdYyyy(note.startDate, note.startDate);
   }
-  return `${note.startDate} to ${note.endDate}`;
+  return `${formatDateMmDdYyyy(note.startDate, note.startDate)} to ${formatDateMmDdYyyy(
+    note.endDate,
+    note.endDate
+  )}`;
 }
 
 /**

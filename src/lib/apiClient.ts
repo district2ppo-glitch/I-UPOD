@@ -4,6 +4,7 @@ import type {
   FormTemplate,
   Municipality,
   PMOCSession,
+  PublicBirthdayHighlight,
   SandboxConfig,
   User,
 } from '../types';
@@ -75,6 +76,7 @@ export interface PublicBootstrapPayload {
     staffScopeMarkers: User[];
     sandboxConfig: SandboxConfig;
     superAdminIconUrl?: string;
+    todayBirthdays?: PublicBirthdayHighlight[];
     almanac?: any;
     almanacSyncedAt?: string;
   };

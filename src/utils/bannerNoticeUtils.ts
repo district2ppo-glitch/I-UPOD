@@ -10,6 +10,7 @@ import {
   getUserAssignedMunicipalityIds,
   parseStaffScopes,
 } from './staffScopeUtils';
+import { formatDateTimeMmDdYyyy } from './dateFormat';
 
 export const NOTICE_ROLE_LABELS: Record<BannerNoticeTargetRole, string> = {
   district_supervisor: 'District Supervisors',
@@ -318,15 +319,7 @@ export function canUserManageNotice(params: {
 }
 
 export function formatNoticeExpiryDateTime(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString('en-PH', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  return formatDateTimeMmDdYyyy(iso, iso);
 }
 
 export function formatNoticeCountdown(expiresAtIso: string, nowMs: number = Date.now()): string {

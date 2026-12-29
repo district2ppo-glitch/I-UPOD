@@ -24,6 +24,134 @@ import {
   type EncoderAssistantVault,
 } from '../../src/utils/credentialVaultUtils.js';
 import { getUserVisibleMunicipalities } from '../../src/utils/staffScopeUtils.js';
+import type { CoupleRecord, FormTemplate, PMOCSession } from '../../src/types';
+
+function collectNonPiiFieldIds(forms: FormTemplate[]): Set<string> {
+  const allowed = new Set<string>();
+  for (const tmpl of forms) {
+    for (const f of tmpl.fields || []) {
+      const lower = (f.label || '').toLowerCase();
+      if (f.type === 'text' || f.type === 'textarea') {
+        if (
+          /name|contact|mobile|phone|email|remarks|notes|specify|other|signature|id number/i.test(
+            lower
+          )
+        ) {
+          continue;
+        }
+        if (!f.reportGrouping?.enabled) continue;
+      }
+      allowed.add(f.id);
+    }
+  }
+  return allowed;
+}
+
+function sanitizeAnswerBagForBenchmark(
+  bag: Record<string, any> | undefined,
+  allowedFieldIds: Set<string>
+): Record<string, any> {
+  if (!bag || typeof bag !== 'object') return {};
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(bag)) {
+    if (k === '__occupationMeta' || k === '__religionMeta') {
+      clean[k] = v;
+      continue;
+    }
+    if (k === '__addressMeta' && v && typeof v === 'object') {
+      // Strip barangay/street/purok details; keep only municipality/province/country scope
+      const strippedAddr: Record<string, any> = {};
+      for (const [fid, meta] of Object.entries(v as Record<string, any>)) {
+        if (meta && typeof meta === 'object') {
+          strippedAddr[fid] = {
+            residency: meta.residency,
+            locationKind: meta.locationKind,
+            municipality: meta.municipality,
+            province: meta.province,
+            country: meta.country,
+          };
+        }
+      }
+      clean[k] = strippedAddr;
+      continue;
+    }
+    if (k.startsWith('__')) continue;
+    if (allowedFieldIds.has(k)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function anonymizeCoupleForBenchmark(
+  c: CoupleRecord,
+  allowedFieldIds: Set<string>,
+  idx: number
+): CoupleRecord {
+  const hasCert = Boolean(
+    c.certificate || c.orientationCertificate || c.counselingCertificate
+  );
+  return {
+    id: `bench_cp_${idx}`,
+    registrationNo: '',
+    municipalityId: c.municipalityId,
+    groomLabel: '',
+    brideLabel: '',
+    groomAge: c.groomAge,
+    brideAge: c.brideAge,
+    scheduledSessionId: c.scheduledSessionId ? 'scheduled' : undefined,
+    status: c.status,
+    isSandbox: c.isSandbox,
+    certificate: hasCert
+      ? {
+          controlNumber: 'REDACTED',
+          issuedAt: c.certificate?.issuedAt || c.updatedAt,
+          issuedBy: '',
+          verificationHash: '',
+        }
+      : undefined,
+    intake: {
+      groomName: '',
+      brideName: '',
+      groomSubmittedAt: c.intake.groomSubmittedAt ? '1' : undefined,
+      brideSubmittedAt: c.intake.brideSubmittedAt ? '1' : undefined,
+      part2GroomSubmittedAt: c.intake.part2GroomSubmittedAt ? '1' : undefined,
+      part2BrideSubmittedAt: c.intake.part2BrideSubmittedAt ? '1' : undefined,
+      groomAnswers: sanitizeAnswerBagForBenchmark(c.intake.groomAnswers, allowedFieldIds),
+      brideAnswers: sanitizeAnswerBagForBenchmark(c.intake.brideAnswers, allowedFieldIds),
+      part2GroomAnswers: sanitizeAnswerBagForBenchmark(
+        c.intake.part2GroomAnswers,
+        allowedFieldIds
+      ),
+      part2BrideAnswers: sanitizeAnswerBagForBenchmark(
+        c.intake.part2BrideAnswers,
+        allowedFieldIds
+      ),
+      resolutions: {},
+    },
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+}
+
+function anonymizeSessionForBenchmark(s: PMOCSession, idx: number): PMOCSession {
+  return {
+    id: `bench_sess_${idx}`,
+    sessionCode: '',
+    municipalityId: s.municipalityId,
+    date: s.date,
+    startTime: s.startTime,
+    endTime: s.endTime,
+    venue: '',
+    track: s.track,
+    leadCounselorId: '',
+    coCounselorIds: [],
+    maxCapacity: s.maxCapacity,
+    enrolledCoupleIds: s.enrolledCoupleIds.map((_, i) => `c_${i}`),
+    status: s.status,
+    isSandbox: s.isSandbox,
+  };
+}
 
 export async function GET(request: Request): Promise<Response> {
   const startedAt = performance.now();
@@ -178,12 +306,51 @@ export async function GET(request: Request): Promise<Response> {
 
     const allCouples = (coupleRes.data || []).map(mapCoupleFromRow);
     const allSessions = (sessRes.data || []).map(mapSessionFromRow);
+    const mappedForms = configs
+      .map(mapFormFromRow)
+      .filter((f): f is NonNullable<typeof f> => f !== null);
+
     const scopedCouples = isProvincialFullScope
       ? allCouples
       : allCouples.filter((c) => allowedMuniIds.has(c.municipalityId));
     const scopedSessions = isProvincialFullScope
       ? allSessions
       : allSessions.filter((s) => allowedMuniIds.has(s.municipalityId));
+
+    // Provide PII-stripped province-wide statistical records to District Supervisors & scoped Province Managers
+    // so they can run accurate Cross-Municipality, Inter-District, and Whole-Province comparisons
+    // without exposing any individual couple PII outside their assigned scope.
+    const hasTempDistrictSupervision = delegationConfig.temporaryAssignments.some(
+      (ta) =>
+        ta.userId === activeUser.id &&
+        (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope')
+    );
+    const canBenchmarkProvinceWide =
+      isProvincialFullScope ||
+      activeUser.role === 'province_manager' ||
+      activeUser.role === 'district_supervisor' ||
+      hasTempDistrictSupervision;
+
+    const allowedBenchmarkFieldIds =
+      canBenchmarkProvinceWide && !isProvincialFullScope
+        ? collectNonPiiFieldIds(mappedForms)
+        : null;
+
+    const benchmarkCouples =
+      canBenchmarkProvinceWide && !isProvincialFullScope && allowedBenchmarkFieldIds
+        ? allCouples.map((c, idx) =>
+            allowedMuniIds.has(c.municipalityId)
+              ? c
+              : anonymizeCoupleForBenchmark(c, allowedBenchmarkFieldIds, idx)
+          )
+        : undefined;
+
+    const benchmarkSessions =
+      canBenchmarkProvinceWide && !isProvincialFullScope
+        ? allSessions.map((s, idx) =>
+            allowedMuniIds.has(s.municipalityId) ? s : anonymizeSessionForBenchmark(s, idx)
+          )
+        : undefined;
 
     // Only expose encrypted vault payloads to roles that legitimately use them (Super Admin & Municipal Encoders)
     const staffCredentialVaultForClient =
@@ -217,9 +384,9 @@ export async function GET(request: Request): Promise<Response> {
           counselors: (counsRes.data || []).map(mapCounselorFromRow),
           couples: scopedCouples,
           sessions: scopedSessions,
-          forms: configs
-            .map(mapFormFromRow)
-            .filter((f): f is NonNullable<typeof f> => f !== null),
+          benchmarkCouples,
+          benchmarkSessions,
+          forms: mappedForms,
           superAdminIconUrl,
           almanac: almanacRow?.categories || null,
           almanacSyncedAt: almanacRow?.updated_at || almanacRow?.categories?.updatedAt || undefined,

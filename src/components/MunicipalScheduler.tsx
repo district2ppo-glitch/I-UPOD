@@ -16,6 +16,8 @@ import {
   isPastDateIso,
 } from '../utils/sessionScheduleUtils';
 import { getNoWorkWarningsForDate } from '../utils/calendarOpsUtils';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   AlertCircle,
   AlertTriangle,
@@ -711,7 +713,9 @@ export const MunicipalScheduler: React.FC = () => {
                       <p className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-tabular">{sess.sessionCode}</span>
                         <span className="text-slate-400">·</span>
-                        <span className="font-mono-tabular text-amber-900">{sess.date}</span>
+                        <span className="font-mono-tabular text-amber-900">
+                          {formatDateMmDdYyyy(sess.date)}
+                        </span>
                         <span className="text-slate-400">·</span>
                         <span className="font-mono-tabular font-medium text-slate-700">
                           {sess.startTime}–{sess.endTime}
@@ -810,10 +814,12 @@ export const MunicipalScheduler: React.FC = () => {
                       <p className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-tabular">{sess.sessionCode}</span>
                         <span className="text-slate-400">·</span>
-                        <span className="font-mono-tabular text-slate-700">{sess.date}</span>
+                        <span className="font-mono-tabular text-slate-700">
+                          {formatDateMmDdYyyy(sess.date)}
+                        </span>
                         <ArrowRight className="w-3.5 h-3.5 text-amber-700" />
                         <span className="font-mono-tabular text-amber-900">
-                          {req.targetDate}
+                          {formatDateMmDdYyyy(req.targetDate)}
                         </span>
                       </p>
                       <p className="text-[11px] text-slate-500">
@@ -826,7 +832,7 @@ export const MunicipalScheduler: React.FC = () => {
                           <span className="text-amber-800 font-medium">
                             {' · '}
                             {targetDateNeighbors.length} surrounding LGU(s) also plotted on{' '}
-                            {req.targetDate}
+                            {formatDateMmDdYyyy(req.targetDate)}
                           </span>
                         )}
                       </p>
@@ -1102,13 +1108,12 @@ export const MunicipalScheduler: React.FC = () => {
               <label className="block font-semibold text-slate-700 mb-1">
                 Session Date * <span className="font-normal text-slate-500">(Today or future)</span>
               </label>
-              <input
-                type="date"
+              <DateInputMmDdYyyy
                 required
                 min={todayIso}
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+                onChange={setDate}
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
               />
             </div>
 

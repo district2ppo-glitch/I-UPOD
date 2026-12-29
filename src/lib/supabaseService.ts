@@ -31,6 +31,7 @@ import {
   Municipality,
   MunicipalityApplicantGuide,
   PMOCSession,
+  PublicBirthdayHighlight,
   LiveGoDecision,
   LiveGoRequest,
   SandboxConfig,
@@ -83,6 +84,8 @@ export interface RemoteState {
   counselors: Counselor[];
   couples: CoupleRecord[];
   sessions: PMOCSession[];
+  benchmarkCouples?: CoupleRecord[];
+  benchmarkSessions?: PMOCSession[];
   forms: FormTemplate[];
   superAdminIconUrl?: string;
   almanacSyncedAt?: string;
@@ -176,6 +179,15 @@ function mapUserFromRow(row: any): User {
       row.municipality_id || (role === 'super_admin' ? 'all' : 'unassigned'),
     designation: row.designation || 'Municipal Encoder',
     contactNumber: row.contact_number || '',
+    birthday: typeof row.birthday === 'string' ? row.birthday.trim() : '',
+    sex: typeof row.sex === 'string' ? row.sex.trim() : '',
+    officeEmployed: typeof row.office_employed === 'string' ? row.office_employed.trim() : '',
+    educationalAttainment:
+      typeof row.educational_attainment === 'string' ? row.educational_attainment.trim() : '',
+    course: typeof row.course === 'string' ? row.course.trim() : '',
+    employeeId: typeof row.employee_id === 'string' ? row.employee_id.trim() : '',
+    accreditationNumber:
+      typeof row.accreditation_number === 'string' ? row.accreditation_number.trim() : '',
     passwordHash: row.password || '',
     status: row.status === 'Suspended' ? 'Suspended' : 'Active',
     createdAt: row.created_at || new Date().toISOString(),
@@ -215,6 +227,12 @@ function mapCounselorFromRow(row: any): Counselor {
     (typeof row.accreditation_valid_until === 'string' && row.accreditation_valid_until.trim()) ||
     legacyDates.validUntil ||
     '';
+  const birthday =
+    (typeof row.birthday === 'string' && row.birthday.trim()) ||
+    (typeof row.bio === 'string' && row.bio.startsWith('bday::')
+      ? row.bio.slice(6, 16).trim()
+      : '') ||
+    '';
 
   return {
     id: row.id,
@@ -231,6 +249,7 @@ function mapCounselorFromRow(row: any): Counselor {
       typeof row.email === 'string' && !row.email.startsWith(ACCRED_META_PREFIX)
         ? row.email
         : '',
+    birthday,
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
     createdAt: row.created_at || new Date().toISOString(),
   };
@@ -480,6 +499,7 @@ export interface PublicBootstrapState {
   staffScopeMarkers: User[];
   sandboxConfig: SandboxConfig;
   superAdminIconUrl?: string;
+  todayBirthdays?: PublicBirthdayHighlight[];
   almanacSyncedAt?: string;
 }
 
@@ -503,6 +523,7 @@ export async function fetchPublicBootstrapRemote(): Promise<{
           staffScopeMarkers: res.data.staffScopeMarkers,
           sandboxConfig: res.data.sandboxConfig,
           superAdminIconUrl: res.data.superAdminIconUrl,
+          todayBirthdays: res.data.todayBirthdays || [],
           almanacSyncedAt: res.data.almanacSyncedAt,
         },
       };
@@ -553,6 +574,8 @@ export async function fetchAllStateFromSupabase(): Promise<{
           counselors: res.data.counselors,
           couples: res.data.couples,
           sessions: res.data.sessions,
+          benchmarkCouples: res.data.benchmarkCouples,
+          benchmarkSessions: res.data.benchmarkSessions,
           forms: res.data.forms,
           superAdminIconUrl: res.data.superAdminIconUrl,
           almanacSyncedAt: res.data.almanacSyncedAt,
@@ -1127,6 +1150,13 @@ export async function upsertUserRemote(u: User): Promise<{ error?: string }> {
       municipality_id: u.municipalityId,
       designation: u.designation,
       contact_number: u.contactNumber || null,
+      birthday: u.birthday || null,
+      sex: u.sex || null,
+      office_employed: u.officeEmployed || null,
+      educational_attainment: u.educationalAttainment || null,
+      course: u.course || null,
+      employee_id: u.employeeId || null,
+      accreditation_number: u.accreditationNumber || null,
       password: u.passwordHash,
       status: u.status,
       updated_at: new Date().toISOString(),
@@ -1134,6 +1164,51 @@ export async function upsertUserRemote(u: User): Promise<{ error?: string }> {
     { onConflict: 'id' }
   );
   return error ? { error: error.message } : {};
+}
+
+export async function updateOwnProfileRemote(profile: {
+  id: string;
+  name: string;
+  email: string;
+  contactNumber: string;
+  birthday: string;
+  sex: string;
+  designation: string;
+  officeEmployed: string;
+  educationalAttainment: string;
+  course?: string;
+  employeeId?: string;
+  accreditationNumber?: string;
+}): Promise<{ user?: User; error?: string }> {
+  try {
+    return await staffMutateApi<{ user?: User; error?: string }>('updateOwnProfile', profile);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Failed to update profile.' };
+    }
+  }
+
+  const { data, error } = await supabase
+    .from('users')
+    .update({
+      name: profile.name.trim(),
+      email: profile.email.trim().toLowerCase(),
+      contact_number: profile.contactNumber.trim() || null,
+      birthday: profile.birthday.trim() || null,
+      sex: profile.sex.trim() || null,
+      designation: profile.designation.trim(),
+      office_employed: profile.officeEmployed.trim() || null,
+      educational_attainment: profile.educationalAttainment.trim() || null,
+      course: profile.course?.trim() || null,
+      employee_id: profile.employeeId?.trim() || null,
+      accreditation_number: profile.accreditationNumber?.trim() || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', profile.id)
+    .select('*')
+    .single();
+  if (error || !data) return { error: error?.message || 'Failed to update profile.' };
+  return { user: mapUserFromRow(data) };
 }
 
 export async function deleteUserRemote(id: string): Promise<{ error?: string }> {
@@ -1157,7 +1232,8 @@ export async function upsertCounselorRemote(c: Counselor): Promise<{ error?: str
   const cleanEmail =
     typeof c.email === 'string' && !c.email.startsWith(ACCRED_META_PREFIX) ? c.email.trim() : '';
 
-  // Write to live accreditation_date / accreditation_expiry columns without overwriting counselor email
+  // Write to live accreditation_date / accreditation_expiry / birthday columns without overwriting counselor email
+  const cleanBirthday = typeof c.birthday === 'string' ? c.birthday.trim() : '';
   const withLiveCols = await supabase.from('counselors').upsert(
     {
       id: c.id,
@@ -1169,6 +1245,7 @@ export async function upsertCounselorRemote(c: Counselor): Promise<{ error?: str
       accreditation_level: c.accreditationLevel,
       accreditation_date: c.accreditationDateGranted || null,
       accreditation_expiry: c.accreditationValidUntil || null,
+      birthday: cleanBirthday || null,
       contact: c.contact,
       email: cleanEmail,
       status: c.status,

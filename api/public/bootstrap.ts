@@ -1,11 +1,26 @@
 import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
+  mapCounselorFromRow,
   mapMunicipalityFromRow,
   mapUserFromRow,
   normalizeSandboxConfig,
   toPublicStaffScopeMarker,
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
+import { getBirthdaysForDate } from '../../src/utils/birthdayUtils.js';
+
+function getManilaTodayDate(): Date {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .format(new Date())
+    .split('-')
+    .map(Number);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
 
 export async function GET(): Promise<Response> {
   const startedAt = performance.now();
@@ -13,9 +28,10 @@ export async function GET(): Promise<Response> {
   if (!admin) return apiNotConfiguredResponse();
 
   try {
-    const [muniRes, userRes, configRes] = await Promise.all([
+    const [muniRes, userRes, counsRes, configRes] = await Promise.all([
       admin.from('municipalities').select('*').order('name'),
-      admin.from('users').select('id, role, municipality_id, status'),
+      admin.from('users').select('id, name, role, municipality_id, designation, status, birthday'),
+      admin.from('counselors').select('*').eq('status', 'Active'),
       admin
         .from('questionnaire_configs')
         .select('id, categories, updated_at')
@@ -24,6 +40,7 @@ export async function GET(): Promise<Response> {
 
     if (muniRes.error) throw new Error(muniRes.error.message);
     if (userRes.error) throw new Error(userRes.error.message);
+    if (counsRes.error) throw new Error(counsRes.error.message);
     if (configRes.error) throw new Error(configRes.error.message);
 
     const municipalities = (muniRes.data || []).map((row) => {
@@ -31,19 +48,34 @@ export async function GET(): Promise<Response> {
       const { pmoLayout: _pmo, pmcLayout: _pmc, ...lightDesign } = (m.certificateDesign || {}) as any;
       return { ...m, certificateDesign: lightDesign };
     });
-    const staffScopeMarkers = (userRes.data || [])
-      .map((row) =>
-        toPublicStaffScopeMarker(
-          mapUserFromRow({
-            ...row,
-            name: '',
-            email: '',
-            username: '',
-            password: '',
-          })
-        )
-      );
+
+    const mappedUsers = (userRes.data || []).map((row) =>
+      mapUserFromRow({
+        ...row,
+        email: '',
+        username: '',
+        password: '',
+      })
+    );
+    const mappedCounselors = (counsRes.data || []).map(mapCounselorFromRow);
+
+    const staffScopeMarkers = mappedUsers.map(toPublicStaffScopeMarker);
     const hasSuperAdmin = staffScopeMarkers.some((u) => u.role === 'super_admin');
+
+    // Public birthday highlights for TODAY only (name, role, municipality/district — no birth year or PII)
+    const todayBirthdays = getBirthdaysForDate(
+      getManilaTodayDate(),
+      mappedUsers,
+      mappedCounselors,
+      municipalities
+    ).map(({ id, name, roleLabel, scopeLabel, mmdd, personType }) => ({
+      id,
+      name,
+      roleLabel,
+      scopeLabel,
+      mmdd,
+      personType,
+    }));
 
     const configs = configRes.data || [];
     const brandingRow = configs.find((r: any) => r.id === 'app_branding');
@@ -68,6 +100,7 @@ export async function GET(): Promise<Response> {
           staffScopeMarkers,
           sandboxConfig,
           superAdminIconUrl,
+          todayBirthdays,
           almanac: almanacRow?.categories || null,
           almanacSyncedAt: almanacRow?.updated_at || almanacRow?.categories?.updatedAt || undefined,
         },

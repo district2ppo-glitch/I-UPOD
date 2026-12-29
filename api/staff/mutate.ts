@@ -197,6 +197,13 @@ export async function POST(request: Request): Promise<Response> {
           municipality_id: u.municipalityId,
           designation: u.designation,
           contact_number: u.contactNumber || null,
+          birthday: u.birthday || null,
+          sex: u.sex || null,
+          office_employed: u.officeEmployed || null,
+          educational_attainment: u.educationalAttainment || null,
+          course: u.course || null,
+          employee_id: u.employeeId || null,
+          accreditation_number: u.accreditationNumber || null,
           password: effectivePassword,
           status: u.status,
           updated_at: new Date().toISOString(),
@@ -205,6 +212,53 @@ export async function POST(request: Request): Promise<Response> {
       );
       emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
+    }
+
+    // --- Self-service profile completion/update (allowed for any authenticated active staff member) ---
+    if (action === 'updateOwnProfile') {
+      const p = payload || {};
+      const cleanName = String(p.name || '').trim();
+      const cleanEmail = String(p.email || '').trim().toLowerCase();
+      const cleanContact = String(p.contactNumber || '').trim();
+      const cleanBirthday = String(p.birthday || '').trim();
+      const cleanSex = String(p.sex || '').trim();
+      const cleanDesignation = String(p.designation || '').trim();
+      const cleanOffice = String(p.officeEmployed || '').trim();
+      const cleanEdu = String(p.educationalAttainment || '').trim();
+      const cleanCourse = String(p.course || '').trim();
+      const cleanEmpId = String(p.employeeId || '').trim();
+      const cleanAccred = String(p.accreditationNumber || '').trim();
+
+      if (!cleanName || !cleanBirthday || !cleanEmail) {
+        return respond({ error: 'Name, birthday, and official email are required.' }, 400);
+      }
+
+      const { data: updatedRow, error } = await admin
+        .from('users')
+        .update({
+          name: cleanName,
+          email: cleanEmail,
+          contact_number: cleanContact || null,
+          birthday: cleanBirthday || null,
+          sex: cleanSex || null,
+          designation: cleanDesignation || actor.designation,
+          office_employed: cleanOffice || null,
+          educational_attainment: cleanEdu || null,
+          course: cleanCourse || null,
+          employee_id: cleanEmpId || null,
+          accreditation_number: cleanAccred || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', actor.id)
+        .select('*')
+        .single();
+
+      emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
+      if (error || !updatedRow) {
+        return respond({ error: error?.message || 'Failed to update profile.' }, 500);
+      }
+      const mapped = mapUserFromRow(updatedRow);
+      return respond({ user: { ...mapped, passwordHash: '' } });
     }
 
     if (action === 'deleteUser') {
@@ -226,33 +280,60 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
-    // --- Counselors (FIXED: writes to real accreditation_date & accreditation_expiry columns without clobbering email!) ---
+    // --- Counselors (writes accreditation_date, accreditation_expiry, and birthday; falls back to bio if Migration 004 not yet run) ---
     if (action === 'upsertCounselor') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
       if (deny) return respond({ error: deny }, 403);
       const c = payload;
       const cleanEmail =
         typeof c.email === 'string' && !c.email.startsWith('accred::') ? c.email.trim() : '';
+      const cleanBirthday = typeof c.birthday === 'string' ? c.birthday.trim() : '';
 
-      const { error } = await admin.from('counselors').upsert(
-        {
-          id: c.id,
-          municipality_id: c.municipalityId,
-          name: c.name,
-          title: c.title,
-          department: c.department,
-          accreditation_number: c.accreditationNumber,
-          accreditation_level: c.accreditationLevel,
-          accreditation_date: c.accreditationDateGranted || null,
-          accreditation_expiry: c.accreditationValidUntil || null,
-          contact: c.contact,
-          email: cleanEmail,
-          status: c.status,
-        },
-        { onConflict: 'id' }
-      );
-      emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
-      return respond(error ? { error: error.message } : {}, error ? 500 : 200);
+      const baseCounselor = {
+        id: c.id,
+        municipality_id: c.municipalityId,
+        name: c.name,
+        title: c.title,
+        department: c.department,
+        accreditation_number: c.accreditationNumber,
+        accreditation_level: c.accreditationLevel,
+        accreditation_date: c.accreditationDateGranted || null,
+        accreditation_expiry: c.accreditationValidUntil || null,
+        contact: c.contact,
+        email: cleanEmail,
+        status: c.status,
+      };
+
+      const withBirthday = await admin
+        .from('counselors')
+        .upsert({ ...baseCounselor, birthday: cleanBirthday || null }, { onConflict: 'id' });
+
+      if (!withBirthday.error) {
+        emitMetric('iupod.staff_mutate', 1, { action, outcome: 'success' });
+        return respond({});
+      }
+
+      const bMsg = withBirthday.error.message || '';
+      if (
+        bMsg.includes('birthday') ||
+        withBirthday.error.code === '42703' ||
+        withBirthday.error.code === 'PGRST204'
+      ) {
+        const fallback = await admin
+          .from('counselors')
+          .upsert(
+            {
+              ...baseCounselor,
+              bio: cleanBirthday ? `bday::${cleanBirthday}` : null,
+            },
+            { onConflict: 'id' }
+          );
+        emitMetric('iupod.staff_mutate', 1, { action, outcome: fallback.error ? 'error' : 'success' });
+        return respond(fallback.error ? { error: fallback.error.message } : {}, fallback.error ? 500 : 200);
+      }
+
+      emitMetric('iupod.staff_mutate', 1, { action, outcome: 'error' });
+      return respond({ error: bMsg }, 500);
     }
 
     if (action === 'deleteCounselor') {

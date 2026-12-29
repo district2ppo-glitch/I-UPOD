@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { userDirectlyAssignedToMunicipality } from '../utils/staffScopeUtils';
+import { formatBirthdayMonthDay, isStaffProfileComplete } from '../utils/birthdayUtils';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   KeyRound,
   UserPlus,
@@ -14,6 +16,7 @@ import {
   Check,
   Lock,
   Unlock,
+  Cake,
 } from 'lucide-react';
 
 export const MunicipalAssistantManager: React.FC = () => {
@@ -44,9 +47,10 @@ export const MunicipalAssistantManager: React.FC = () => {
   const [showUnlockPass, setShowUnlockPass] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
 
-  // Quick-add Assistant Encoder sub-account state (name + password only)
+  // Quick-add Assistant Encoder sub-account state
   const [showAddForm, setShowAddForm] = useState(false);
   const [astName, setAstName] = useState('');
+  const [astBirthday, setAstBirthday] = useState('');
   const [astPassword, setAstPassword] = useState('');
   const [showAddPass, setShowAddPass] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -155,10 +159,12 @@ export const MunicipalAssistantManager: React.FC = () => {
       role: 'municipal_assistant',
       municipalityId: activeMunicipalityId,
       designation: `Assistant Encoder (Sub of ${currentUser.name})`,
+      birthday: astBirthday.trim() || undefined,
     });
     setAdding(false);
     if (res.success && res.user) {
       setAstName('');
+      setAstBirthday('');
       setAstPassword('');
       setShowAddForm(false);
       setNotice({
@@ -223,7 +229,7 @@ export const MunicipalAssistantManager: React.FC = () => {
           <h2 className="text-sm font-bold text-slate-900">
             Add Assistant Encoder (Sub-Account for {muniName})
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
               <input
@@ -233,6 +239,16 @@ export const MunicipalAssistantManager: React.FC = () => {
                 onChange={(e) => setAstName(e.target.value)}
                 placeholder="e.g., Maria Clara Reyes"
                 className="w-full p-2.5 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Birthday (Optional)
+              </label>
+              <DateInputMmDdYyyy
+                value={astBirthday}
+                onChange={setAstBirthday}
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
               />
             </div>
             <div>
@@ -392,10 +408,23 @@ export const MunicipalAssistantManager: React.FC = () => {
                       <tr key={ast.id}>
                         <td className="py-3.5 px-4">
                           <p className="font-bold text-slate-900">{ast.name}</p>
-                          <p className="text-[11px] text-slate-500">
-                            {ast.email && !ast.email.endsWith('@iupod.local')
-                              ? `${ast.email} · ${ast.designation}`
-                              : ast.designation}
+                          <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>
+                              {ast.email && !ast.email.endsWith('@iupod.local')
+                                ? `${ast.email} · ${ast.designation}`
+                                : ast.designation}
+                            </span>
+                            {ast.birthday && (
+                              <span className="inline-flex items-center gap-1 text-pink-700 font-semibold">
+                                <Cake className="w-3 h-3 shrink-0" />
+                                <span>{formatBirthdayMonthDay(ast.birthday)}</span>
+                              </span>
+                            )}
+                            {!isStaffProfileComplete(ast) && (
+                              <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 rounded">
+                                Profile incomplete
+                              </span>
+                            )}
                           </p>
                         </td>
                         <td className="py-3.5 px-4">

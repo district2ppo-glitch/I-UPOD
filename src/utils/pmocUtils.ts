@@ -522,7 +522,12 @@ export function formatAnswerForDisplay(val: any): string {
       });
     return parts.length > 0 ? parts.join(' | ') : '—';
   }
-  return String(val);
+  const str = String(val);
+  const isoDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str.trim());
+  if (isoDateOnly) {
+    return `${isoDateOnly[2]}/${isoDateOnly[3]}/${isoDateOnly[1]}`;
+  }
+  return str;
 }
 
 export function normalizeAnswerForMatch(val: any): string {

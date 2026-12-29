@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { ILOILO_DISTRICT_LIST } from './IloiloDistrictMap';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
   AlertTriangle,
   Check,
@@ -895,7 +896,7 @@ export const DistrictSandboxControlPanel: React.FC = () => {
                               <>
                                 Day {st.sandboxDays + 1} in Sandbox
                                 {st.sandboxStartedAt
-                                  ? ` (since ${new Date(st.sandboxStartedAt).toLocaleDateString()})`
+                                  ? ` (since ${formatDateMmDdYyyy(st.sandboxStartedAt)})`
                                   : ''}
                                 {' · '}
                               </>

@@ -24,6 +24,8 @@ import {
   verifyPart2PinRemote,
 } from '../lib/supabaseService';
 import { saveRecentCouple } from '../utils/recentCoupleStorage';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   calculateAgeOnDate,
   evaluateConditionalRule,
@@ -1850,15 +1852,14 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         : undefined;
       return (
         <div className="space-y-2">
-          <input
-            type="date"
+          <DateInputMmDdYyyy
             disabled={isNaChecked}
             min={isMarriageDate ? minTentativeMarriageDate : undefined}
             max={maxDob}
             value={isNaChecked ? '' : currentVal || ''}
-            onChange={(e) => {
-              onChangeVal(e.target.value);
-              if (isDob) setPartnerBirthDate(e.target.value);
+            onChange={(val) => {
+              onChangeVal(val);
+              if (isDob) setPartnerBirthDate(val);
             }}
             className={`w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 ${
               isNaChecked ? 'bg-slate-100 text-slate-400' : 'bg-white text-slate-900'
@@ -1866,7 +1867,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           />
           {isMarriageDate && (
             <p className="text-xs text-slate-500">
-              Earliest allowed date: {minTentativeMarriageDate}
+              Earliest allowed date: {formatDateMmDdYyyy(minTentativeMarriageDate)}
             </p>
           )}
           {q.type === 'date' ? renderNaCheckbox() : null}
@@ -2540,13 +2541,12 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                       <label className="block text-xs font-bold text-slate-800">
                         Tentative Marriage Date <span className="text-rose-600">*</span>
                       </label>
-                      <input
-                        type="date"
+                      <DateInputMmDdYyyy
                         required
                         min={minTentativeMarriageDate}
                         value={walkInWeddingDate}
-                        onChange={(e) => {
-                          setWalkInWeddingDate(e.target.value);
+                        onChange={(val) => {
+                          setWalkInWeddingDate(val);
                           if (walkInError) setWalkInError(null);
                           if (walkInFieldError?.target === 'weddingDate') setWalkInFieldError(null);
                         }}
@@ -2557,14 +2557,14 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                       <p className="text-xs text-slate-600">
                         Earliest allowed date:{' '}
                         <span className="font-mono-tabular font-semibold text-slate-800">
-                          {minTentativeMarriageDate}
+                          {formatDateMmDdYyyy(minTentativeMarriageDate)}
                         </span>
                       </p>
                       {(walkInWeddingValidation || weddingDateErr) && (
                         <p className="text-xs font-semibold text-rose-700">
                           {walkInWeddingValidation ||
                             walkInError ||
-                            `Please choose a Tentative Marriage Date on or after ${minTentativeMarriageDate}.`}
+                            `Please choose a Tentative Marriage Date on or after ${formatDateMmDdYyyy(minTentativeMarriageDate)}.`}
                         </p>
                       )}
                     </div>
@@ -2600,13 +2600,12 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                         <label className="block text-xs font-semibold text-slate-700">
                           Groom&apos;s Date of Birth <span className="text-rose-600">*</span>
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMmDdYyyy
                           required
                           max={walkInMaxDob}
                           value={walkInGroomDob}
-                          onChange={(e) => {
-                            setWalkInGroomDob(e.target.value);
+                          onChange={(val) => {
+                            setWalkInGroomDob(val);
                             if (walkInError) setWalkInError(null);
                             if (walkInFieldError?.target === 'groomDob') setWalkInFieldError(null);
                           }}
@@ -2657,13 +2656,12 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                         <label className="block text-xs font-semibold text-slate-700">
                           Bride&apos;s Date of Birth <span className="text-rose-600">*</span>
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMmDdYyyy
                           required
                           max={walkInMaxDob}
                           value={walkInBrideDob}
-                          onChange={(e) => {
-                            setWalkInBrideDob(e.target.value);
+                          onChange={(val) => {
+                            setWalkInBrideDob(val);
                             if (walkInError) setWalkInError(null);
                             if (walkInFieldError?.target === 'brideDob') setWalkInFieldError(null);
                           }}
@@ -4273,12 +4271,11 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <label className="block text-sm font-bold text-slate-800">
                   Date of Birth <span className="text-rose-600">*</span>
                 </label>
-                <input
-                  type="date"
+                <DateInputMmDdYyyy
                   required
                   max={getMaxBirthDateForMarriageDate(effectivePart1MarriageDate)}
                   value={partnerBirthDate}
-                  onChange={(e) => setPartnerBirthDate(e.target.value)}
+                  onChange={setPartnerBirthDate}
                   className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
                 {(() => {

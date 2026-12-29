@@ -16,6 +16,7 @@ import {
 } from '../utils/officialReportExport';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { MunicipalityLogoBadge } from './DistrictScheduleCalendar';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   Calendar,
   Download,
@@ -318,10 +319,9 @@ export const OfficialPMOCReportModal: React.FC<OfficialPMOCReportModalProps> = (
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     From Date
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMmDdYyyy
                     value={customStart}
-                    onChange={(e) => setCustomStart(e.target.value)}
+                    onChange={setCustomStart}
                     className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
                   />
                 </div>
@@ -329,11 +329,10 @@ export const OfficialPMOCReportModal: React.FC<OfficialPMOCReportModalProps> = (
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     To Date
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMmDdYyyy
                     value={customEnd}
                     min={customStart}
-                    onChange={(e) => setCustomEnd(e.target.value)}
+                    onChange={setCustomEnd}
                     className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
                   />
                 </div>

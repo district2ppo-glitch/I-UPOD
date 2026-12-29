@@ -6,6 +6,8 @@ import { ILOILO_DISTRICT_LIST } from './IloiloDistrictMap';
 import { checkSupabaseHealth, SupabaseHealthResult } from '../lib/supabase';
 import { Municipality, User, UserRole } from '../types';
 import { isSafeImageUrl, readAndCompressLogoFile } from '../utils/pmocUtils';
+import { formatBirthdayMonthDay, isStaffProfileComplete } from '../utils/birthdayUtils';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   ALL_PROVINCE_SCOPE,
   formatStaffScopeSummary,
@@ -44,6 +46,7 @@ import {
   Check,
   Lock,
   FlaskConical,
+  Cake,
 } from 'lucide-react';
 
 export type AdminSectionTab = 'staff' | 'municipalities' | 'districts' | 'sandbox' | 'system';
@@ -191,6 +194,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
   const [staffRole, setStaffRole] = useState<UserRole>('municipal_encoder');
   const [encName, setEncName] = useState('');
   const [encDesignation, setEncDesignation] = useState('');
+  const [encBirthday, setEncBirthday] = useState('');
   const [encPassword, setEncPassword] = useState('');
   const [showEncPassword, setShowEncPassword] = useState(false);
   const [initialScopes, setInitialScopes] = useState<string[]>([]);
@@ -573,12 +577,14 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
       role: staffRole,
       assignedScopes: initialScopes,
       designation: encDesignation.trim() || undefined,
+      birthday: encBirthday.trim() || undefined,
     });
     setEncBusy(false);
 
     if (res.success && res.user) {
       setEncName('');
       setEncDesignation('');
+      setEncBirthday('');
       setEncPassword('');
       setInitialScopes([]);
       setShowAddStaffForm(false);
@@ -989,7 +995,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
               </div>
 
               {/* Credentials Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
                   <input
@@ -1019,6 +1025,17 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                     onChange={(e) => setEncDesignation(e.target.value)}
                     placeholder="e.g., Brgy. Poblacion Relief Encoder"
                     className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Birthday (Optional)
+                  </label>
+                  <DateInputMmDdYyyy
+                    value={encBirthday}
+                    onChange={setEncBirthday}
+                    className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-mono-tabular"
                   />
                 </div>
 
@@ -1376,13 +1393,26 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                                   )}
                                 </div>
                                 <p
-                                  className={`text-[11px] text-slate-500 mt-0.5 ${
+                                  className={`text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
                                     isAssistant ? 'pl-5' : ''
                                   }`}
                                 >
-                                  {enc.email && !enc.email.endsWith('@iupod.local')
-                                    ? `${enc.email} · ${enc.designation}`
-                                    : enc.designation}
+                                  <span>
+                                    {enc.email && !enc.email.endsWith('@iupod.local')
+                                      ? `${enc.email} · ${enc.designation}`
+                                      : enc.designation}
+                                  </span>
+                                  {enc.birthday && (
+                                    <span className="inline-flex items-center gap-1 text-pink-700 font-semibold">
+                                      <Cake className="w-3 h-3 shrink-0" />
+                                      <span>{formatBirthdayMonthDay(enc.birthday)}</span>
+                                    </span>
+                                  )}
+                                  {!isStaffProfileComplete(enc) && (
+                                    <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
+                                      Profile incomplete
+                                    </span>
+                                  )}
                                 </p>
                               </td>
 

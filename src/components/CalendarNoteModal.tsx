@@ -9,6 +9,7 @@ import {
   formatCalendarNoteDateLabel,
   formatCalendarNoteScopeLabel,
 } from '../utils/calendarOpsUtils';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   AlertTriangle,
   Calendar,
@@ -479,17 +480,16 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                       ? 'Start Date *'
                       : 'Date *'}
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMmDdYyyy
                     required
                     value={startDate}
-                    onChange={(e) => {
-                      setStartDate(e.target.value);
-                      if (durationMode === 'single' || endDate < e.target.value) {
-                        setEndDate(e.target.value);
+                    onChange={(val) => {
+                      setStartDate(val);
+                      if (durationMode === 'single' || endDate < val) {
+                        setEndDate(val);
                       }
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono-tabular"
                   />
                 </div>
                 {durationMode === 'range' && (
@@ -497,13 +497,12 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       End Date *
                     </label>
-                    <input
-                      type="date"
+                    <DateInputMmDdYyyy
                       required
                       min={startDate}
                       value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular"
+                      onChange={setEndDate}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono-tabular"
                     />
                   </div>
                 )}

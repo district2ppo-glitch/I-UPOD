@@ -17,6 +17,7 @@ import {
   getCertificateTypeLabel,
   normalizeValidityDays,
 } from '../utils/certificateVerification';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
   countAccreditedCounselors,
   getEffectiveCertificateLayout,
@@ -1533,7 +1534,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                               </option>
                               {compatibleSessions.map((s) => (
                                 <option key={s.id} value={s.id}>
-                                  {s.date} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
+                                  {formatDateMmDdYyyy(s.date)} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
                                   {s.maxCapacity})
                                 </option>
                               ))}
@@ -1744,7 +1745,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                             )}
                           </p>
                           <p className="text-[11px] text-slate-600 truncate">
-                            {muni?.name || 'LGU'} · {session.date}
+                            {muni?.name || 'LGU'} · {formatDateMmDdYyyy(session.date)}
                           </p>
                         </div>
                       </div>
@@ -2022,7 +2023,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                       <p className="text-[11px] text-slate-500 font-mono-tabular">
                         {couple.registrationNo}
                         {activeMunicipalityId === 'all' && muni ? ` · ${muni.name}` : ''}
-                        {session ? ` · ${session.date}` : ''}
+                        {session ? ` · ${formatDateMmDdYyyy(session.date)}` : ''}
                       </p>
                     </div>
 
@@ -2139,7 +2140,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-700">
                         <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-slate-900">
                           <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                          {flippedSession.date}
+                          {formatDateMmDdYyyy(flippedSession.date)}
                         </span>
                         <span className="inline-flex items-center gap-1.5 font-mono-tabular">
                           <Clock className="w-3.5 h-3.5 text-slate-400" />

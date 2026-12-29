@@ -70,26 +70,32 @@ export function buildCertificateVerificationUrl(params: {
 
 export function formatVerificationDate(iso?: string | null): string {
   if (!iso) return '—';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleDateString('en-PH', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  });
+  const raw = String(iso).trim();
+  const isoOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (isoOnly) {
+    return `${isoOnly[2]}/${isoOnly[3]}/${isoOnly[1]}`;
+  }
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return raw;
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  return `${mm}/${dd}/${yyyy}`;
 }
 
 export function formatVerificationDateTime(iso?: string | null): string {
   if (!iso) return '—';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString('en-PH', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  const timePart = dt.toLocaleTimeString('en-US', {
     hour: 'numeric',
     minute: '2-digit',
+    hour12: true,
   });
+  return `${mm}/${dd}/${yyyy}, ${timePart}`;
 }
 
 export function resolveCertificateSignatories(

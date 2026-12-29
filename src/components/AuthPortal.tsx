@@ -28,6 +28,7 @@ import {
   BookmarkCheck,
   ArrowRight,
   FlaskConical,
+  Cake,
 } from 'lucide-react';
 import {
   clearSavedRecentCouple,
@@ -451,6 +452,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     hasSuperAdmin,
     municipalities,
     users,
+    todayBirthdays,
     isMunicipalityInSandbox,
     superAdminIconUrl,
     almanacVersion,
@@ -823,6 +825,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   );
 
   const marqueeHasMunicipalFocus = marqueeFacts.some((f) => f.isMunicipalPriority);
+  const marqueeHasTodayBirthdays = todayBirthdays.length > 0;
 
   const applicantPhoneIntakeCard = (
     <section className="bg-white border-2 border-sky-200/90 rounded-2xl shadow-sm p-5">
@@ -1197,12 +1200,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         )}
 
-        {/* Daily & Municipal Almanac Marquee (Public Facts-Only, Enlarged for Readability) */}
+        {/* Daily & Municipal Almanac Marquee (Public Facts + Today's Team Birthday Highlights) */}
         <div
           onClick={(e) => e.stopPropagation()}
           className={`w-full rounded-xl border px-4 py-3 flex items-center gap-3.5 overflow-hidden shadow-2xs ${
             marqueeHasMunicipalFocus
               ? 'bg-amber-50/95 border-amber-300 text-amber-950'
+              : marqueeHasTodayBirthdays
+              ? 'bg-pink-50/95 border-pink-300 text-pink-950'
               : 'bg-white/95 border-slate-200/90 text-slate-800'
           }`}
         >
@@ -1210,13 +1215,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             className={`inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shrink-0 pr-3 border-r ${
               marqueeHasMunicipalFocus
                 ? 'border-amber-300 text-amber-950'
+                : marqueeHasTodayBirthdays
+                ? 'border-pink-300 text-pink-900'
                 : 'border-slate-200 text-slate-700'
             }`}
           >
-            <Sparkles className="w-4 h-4 shrink-0 text-amber-600" />
+            {marqueeHasTodayBirthdays && !marqueeHasMunicipalFocus ? (
+              <Cake className="w-4 h-4 shrink-0 text-pink-600" />
+            ) : (
+              <Sparkles className="w-4 h-4 shrink-0 text-amber-600" />
+            )}
             <span>
               {marqueeHasMunicipalFocus && selectedLgu
                 ? selectedLgu.name.replace(/^City of /, '')
+                : marqueeHasTodayBirthdays
+                ? `Birthday Highlight · ${new Date().toLocaleDateString('en-PH', {
+                    month: 'short',
+                    day: 'numeric',
+                  })}`
                 : `Facts & News · ${new Date().toLocaleDateString('en-PH', {
                     month: 'short',
                     day: 'numeric',
@@ -1228,6 +1244,18 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             <div className="iupod-marquee-track text-sm flex items-center gap-10">
               {[0, 1].map((dup) => (
                 <div key={dup} className="flex items-center gap-10 shrink-0 pr-10">
+                  {todayBirthdays.map((b) => (
+                    <span
+                      key={`${dup}-bday-${b.id}`}
+                      className="inline-flex items-center gap-2 whitespace-nowrap text-pink-900"
+                    >
+                      <Cake className="w-4 h-4 shrink-0 text-pink-600" />
+                      <strong className="font-bold">Happy Birthday, {b.name}!</strong>
+                      <span className="text-pink-800">
+                        ({b.roleLabel} · {b.scopeLabel}) — Greetings from the Iloilo PMOC team!
+                      </span>
+                    </span>
+                  ))}
                   {marqueeFacts.map((item) => (
                     <span key={`${dup}-${item.id}`} className="inline-flex items-center gap-2 whitespace-nowrap">
                       <strong className="font-bold text-slate-900">{item.title}:</strong>

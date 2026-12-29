@@ -14,9 +14,25 @@ export interface User {
   municipalityId: string; // 'all' for super_admin/province_manager, district name for district_supervisor, municipality ID for encoder/assistant
   designation: string;
   contactNumber?: string;
+  birthday?: string; // YYYY-MM-DD
+  sex?: string;
+  officeEmployed?: string;
+  educationalAttainment?: string;
+  course?: string;
+  employeeId?: string;
+  accreditationNumber?: string;
   passwordHash: string;
   status: 'Active' | 'Suspended';
   createdAt: string;
+}
+
+export interface PublicBirthdayHighlight {
+  id: string;
+  name: string;
+  roleLabel: string;
+  scopeLabel: string;
+  mmdd: string;
+  personType: 'staff' | 'counselor';
 }
 
 export type CertificateBorderStyle =
@@ -146,6 +162,7 @@ export interface Counselor {
   accreditationValidUntil?: string;
   contact: string;
   email?: string;
+  birthday?: string; // YYYY-MM-DD
   photoUrl?: string; // Ready for counselor profile/face photo attachment
   status: 'Active' | 'Inactive';
   createdAt: string;

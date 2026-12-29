@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
-import { Check, FlaskConical, LogOut, Palette, Radio } from 'lucide-react';
+import { Check, FlaskConical, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
+import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
 import type { DockNavItem } from './LeftDockNav';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 
@@ -26,6 +27,7 @@ interface TopNavProps {
   onSelectTab: (tab: AppTab) => void;
   navItems: DockNavItem[];
   hideLogoForTransition?: boolean;
+  onOpenProfileModal?: () => void;
 }
 
 const ROLE_SHORT_LABELS: Record<string, string> = {
@@ -212,6 +214,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   onSelectTab,
   navItems,
   hideLogoForTransition = false,
+  onOpenProfileModal,
 }) => {
   const {
     currentUser,
@@ -235,6 +238,8 @@ export const TopNav: React.FC<TopNavProps> = ({
     setWorkspaceMode,
     isCurrentScopeLockedToSandbox,
     isEffectiveSandboxMode,
+    isOwnProfileComplete,
+    missingOwnProfileFields,
     logout,
   } = useIUPOD();
 
@@ -508,6 +513,35 @@ export const TopNav: React.FC<TopNavProps> = ({
               </div>
             )}
           </div>
+
+          {currentUser && onOpenProfileModal && isStaffProfileRequiredRole(currentUser.role) && (
+            <button
+              type="button"
+              onClick={onOpenProfileModal}
+              title={
+                isOwnProfileComplete
+                  ? 'View or update your official staff profile & birthday'
+                  : `Profile incomplete (${missingOwnProfileFields.length} required fields missing — required after Sandbox)`
+              }
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+                isOwnProfileComplete
+                  ? 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                  : 'text-amber-950 bg-amber-50 border-amber-400 hover:bg-amber-100'
+              }`}
+            >
+              <UserCircle2
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isOwnProfileComplete ? 'text-slate-600' : 'text-amber-700'
+                }`}
+              />
+              <span className="hidden lg:inline">
+                {isOwnProfileComplete ? 'My Profile' : 'Complete Profile'}
+              </span>
+              {!isOwnProfileComplete && (
+                <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" />
+              )}
+            </button>
+          )}
 
           <div className="flex flex-col items-end leading-tight max-w-[100px] sm:max-w-[150px]">
             <span

@@ -4,6 +4,7 @@ import { IUPODProvider, useIUPOD } from './context/IUPODContext';
 import { TopNav, AppTab, useVisibleNavItems } from './components/TopNav';
 import { LeftDockNav } from './components/LeftDockNav';
 import { WorkspaceFactsNewsBanner } from './components/WorkspaceFactsNewsBanner';
+import { StaffProfileCompletionModal } from './components/StaffProfileCompletionModal';
 import { IupodOfficialLogo } from './components/IupodOfficialLogo';
 import {
   LoginCardFlipTransition,
@@ -80,6 +81,7 @@ import {
   formatAccreditationDate,
   getExpiringCounselorAlerts,
 } from './utils/counselorAccreditation';
+import { formatDateMmDdYyyy, formatDateTimeMmDdYyyy } from './utils/dateFormat';
 import { AppThemePreset, getThemeById } from './data/themes';
 import { CertificateType, CoupleRecord } from './types';
 import {
@@ -632,6 +634,7 @@ function MainShell() {
     cancelMunicipalityGoLiveRequest,
     isEffectiveSandboxMode,
     isCurrentScopeLockedToSandbox,
+    needsMandatoryProfileCompletion,
     canManageBannerNotices,
     setWorkspaceMode,
     refreshAll,
@@ -650,6 +653,7 @@ function MainShell() {
   const [dismissedAccredAlertSig, setDismissedAccredAlertSig] = useState<string>('');
   const [dismissedLiveReqSig, setDismissedLiveReqSig] = useState<string>('');
   const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [goLiveNote, setGoLiveNote] = useState('');
   const [goLiveBusy, setGoLiveBusy] = useState(false);
   const [goLiveFeedback, setGoLiveFeedback] = useState<{
@@ -1062,6 +1066,7 @@ function MainShell() {
         onSelectTab={handleSelectTab}
         navItems={navItems}
         hideLogoForTransition={Boolean(loginTransition)}
+        onOpenProfileModal={() => setProfileModalOpen(true)}
       />
 
       {isEffectiveSandboxMode && (
@@ -1092,7 +1097,7 @@ function MainShell() {
                       {' '}
                       <strong>
                         Go-Live request submitted on{' '}
-                        {new Date(encoderPendingLiveRequest.requestedAt).toLocaleDateString()} —
+                        {formatDateMmDdYyyy(encoderPendingLiveRequest.requestedAt)} —
                         awaiting Super Admin approval.
                       </strong>
                     </>
@@ -1441,7 +1446,7 @@ function MainShell() {
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   {encoderSandboxStartedAt
-                    ? `Sandbox started ${new Date(encoderSandboxStartedAt).toLocaleDateString()}. `
+                    ? `Sandbox started ${formatDateMmDdYyyy(encoderSandboxStartedAt)}. `
                     : ''}
                   Your municipality is given ample time to practice intake, PMOC Hub attendance,
                   schedules, and certificate formatting in Sandbox before opting for Live. Super
@@ -1516,7 +1521,7 @@ function MainShell() {
                   <p className="text-[11px] text-amber-900">
                     Submitted by <strong>{encoderPendingLiveRequest.requestedBy}</strong> on{' '}
                     <span className="font-mono-tabular">
-                      {new Date(encoderPendingLiveRequest.requestedAt).toLocaleString()}
+                      {formatDateTimeMmDdYyyy(encoderPendingLiveRequest.requestedAt)}
                     </span>
                     .
                   </p>
@@ -1583,6 +1588,13 @@ function MainShell() {
             </div>
           </div>
         </div>
+      )}
+
+      {currentUser && (needsMandatoryProfileCompletion || profileModalOpen) && (
+        <StaffProfileCompletionModal
+          mandatory={needsMandatoryProfileCompletion}
+          onClose={() => setProfileModalOpen(false)}
+        />
       )}
 
       {loginTransition && (
