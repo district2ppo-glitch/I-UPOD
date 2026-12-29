@@ -4,7 +4,7 @@ import { getSupabaseServiceKey } from './supabaseAdmin.js';
 
 export const SESSION_COOKIE_NAME = 'iupod_session';
 export const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // 12 hours absolute lifetime
-export const SESSION_IDLE_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes rolling inactivity logout
+export const SESSION_IDLE_TIMEOUT_MS = 25 * 60 * 1000; // 25 minutes rolling inactivity logout
 
 export interface SessionPayload {
   uid: string;
