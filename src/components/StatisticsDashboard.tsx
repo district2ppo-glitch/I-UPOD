@@ -10,8 +10,10 @@ import { ILOILO_MAP_LGUS, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { calculateAge, evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { CoupleCrosstabAnalyticsCard } from './CoupleCrosstabAnalyticsCard';
+import { MunicipalityBarangayHeatmapCard } from './MunicipalityBarangayHeatmapCard';
 import { MunicipalityComparisonCard } from './MunicipalityComparisonCard';
 import { QuestionAnswerAnalyticsCard } from './QuestionAnswerAnalyticsCard';
+import type { BarangayHeatCountMode } from '../utils/barangayHeatmapUtils';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import {
   formatStaffScopeSummary,
@@ -152,6 +154,9 @@ export const StatisticsDashboard: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [showMunicipalityComparison, setShowMunicipalityComparison] = useState<boolean>(false);
+  const [barangayHeatmapYear, setBarangayHeatmapYear] = useState<'all' | number>('all');
+  const [barangayHeatmapCountMode, setBarangayHeatmapCountMode] =
+    useState<BarangayHeatCountMode>('partners');
 
   const availableYears = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
@@ -1112,9 +1117,22 @@ export const StatisticsDashboard: React.FC = () => {
         />
       )}
 
-      {/* Main Grid: Map + Active Scope KPI Summary & Age Donut */}
+      {/* Main Grid: Map (or Dedicated Barangay Heat Map for Encoders/Assistants) + Active Scope KPI Summary & Age Donut */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {!isSingleMunicipalityLocked && (
+        {isSingleMunicipalityLocked ? (
+          <div className="xl:col-span-7 chart-print-card">
+            <MunicipalityBarangayHeatmapCard
+              municipality={lockedSingleMuni}
+              couples={couples}
+              formFields={scopedActiveForm.fields}
+              selectedYear={barangayHeatmapYear}
+              onSelectYear={setBarangayHeatmapYear}
+              countMode={barangayHeatmapCountMode}
+              onSelectCountMode={setBarangayHeatmapCountMode}
+              compact={true}
+            />
+          </div>
+        ) : (
           <div className="xl:col-span-7 chart-print-card">
             <IloiloDistrictMap
               municipalities={hasFullProvinceAccess ? municipalities : visibleMunicipalities}
@@ -1131,6 +1149,11 @@ export const StatisticsDashboard: React.FC = () => {
               statsByMuniId={statsByMuniId}
               sizeVariant="stats"
               twoStepMapMode={true}
+              enableBarangayOverlay={true}
+              barangayHeatmapCouples={couples}
+              barangayHeatmapFields={scopedActiveForm.fields}
+              barangayHeatmapYear={barangayHeatmapYear}
+              barangayHeatmapCountMode={barangayHeatmapCountMode}
             />
           </div>
         )}
@@ -1138,7 +1161,7 @@ export const StatisticsDashboard: React.FC = () => {
         {/* Right Statistics Column */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`${isSingleMunicipalityLocked ? 'xl:col-span-12' : 'xl:col-span-5'} space-y-5`}
+          className="xl:col-span-5 space-y-5"
         >
           {/* Active Scope Card */}
           <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
@@ -1326,6 +1349,23 @@ export const StatisticsDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Dedicated Barangay Boundary Heat Map Breakdown for Supervisors / Managers / Super Admin when zoomed into a Municipality */}
+      {!isSingleMunicipalityLocked && activeLgu && (
+        <div className="chart-print-card" onClick={(e) => e.stopPropagation()}>
+          <MunicipalityBarangayHeatmapCard
+            municipality={selectedMunicipalityRecord}
+            lguPsgc={activeLgu.psgc}
+            lguNameOverride={activeLgu.name}
+            couples={couples}
+            formFields={scopedActiveForm.fields}
+            selectedYear={barangayHeatmapYear}
+            onSelectYear={setBarangayHeatmapYear}
+            countMode={barangayHeatmapCountMode}
+            onSelectCountMode={setBarangayHeatmapCountMode}
+          />
+        </div>
+      )}
 
       {/* Live Iloilo Provincial / Multi-LGU Coverage Snapshot (hidden when locked to or inspecting 1 municipality) */}
       {!isSingleMunicipalityLocked && !selectedMunicipalityRecord && provincialSnapshot.activatedLgusTotal > 0 && (

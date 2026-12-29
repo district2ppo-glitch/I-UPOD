@@ -1,8 +1,16 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ILOILO_MAP_LGUS, ILOILO_MAP_VIEWBOX, IloiloMapLgu } from '../data/iloiloMapPaths';
-import { Municipality, User } from '../types';
+import { CoupleRecord, FormQuestionField, Municipality, User } from '../types';
 import { Search, ArrowLeft } from 'lucide-react';
 import { userCanSignInAtMunicipality } from '../utils/staffScopeUtils';
+import {
+  BarangayHeatCountMode,
+  computeMunicipalityBarangayHeatmap,
+  getCachedMunicipalityBarangayMap,
+  getCoolChoroplethSwatch,
+  loadMunicipalityBarangayMap,
+  MunicipalityBarangayMapData,
+} from '../utils/barangayHeatmapUtils';
 
 export function normalizeIloiloLguName(raw: string): string {
   return raw
@@ -353,6 +361,12 @@ interface IloiloDistrictMapProps {
   twoStepMapMode?: boolean;
   topLeftOverlay?: React.ReactNode;
   bottomRightOverlay?: React.ReactNode;
+  /** When true (Dashboard map), zooming into a municipality overlays its official PSA/PSGC barangay boundaries as a choropleth heat map */
+  enableBarangayOverlay?: boolean;
+  barangayHeatmapCouples?: CoupleRecord[];
+  barangayHeatmapFields?: FormQuestionField[];
+  barangayHeatmapYear?: 'all' | number;
+  barangayHeatmapCountMode?: BarangayHeatCountMode;
 }
 
 export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
@@ -370,11 +384,20 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
   twoStepMapMode = true,
   topLeftOverlay,
   bottomRightOverlay,
+  enableBarangayOverlay = false,
+  barangayHeatmapCouples,
+  barangayHeatmapFields,
+  barangayHeatmapYear = 'all',
+  barangayHeatmapCountMode = 'partners',
 }) => {
   const [internalDistrictFilter, setInternalDistrictFilter] = useState<string>(
     lockedDistrict || 'All Districts'
   );
   const [hoveredLgu, setHoveredLgu] = useState<IloiloMapLgu | null>(null);
+  const [hoveredBarangayPsgc, setHoveredBarangayPsgc] = useState<string | null>(null);
+  const [activeBarangayMap, setActiveBarangayMap] = useState<MunicipalityBarangayMapData | null>(
+    null
+  );
   const [searchText, setSearchText] = useState('');
 
   useEffect(() => {
@@ -426,6 +449,61 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
     () => provinceLgus.find((l) => l.psgc === selectedLguPsgc) || null,
     [provinceLgus, selectedLguPsgc]
   );
+
+  // Lazily load real barangay boundaries when zoomed into a municipality on Dashboard map
+  useEffect(() => {
+    setHoveredBarangayPsgc(null);
+    if (!enableBarangayOverlay || !selectedLguObj) {
+      setActiveBarangayMap(null);
+      return;
+    }
+    const cached = getCachedMunicipalityBarangayMap(selectedLguObj.psgc);
+    if (cached) {
+      setActiveBarangayMap(cached);
+      return;
+    }
+    let cancelled = false;
+    loadMunicipalityBarangayMap(selectedLguObj.psgc).then((data) => {
+      if (!cancelled) setActiveBarangayMap(data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enableBarangayOverlay, selectedLguObj]);
+
+  const selectedMuniRecord = useMemo(
+    () =>
+      selectedLguObj
+        ? activeMuniByKey.get(normalizeIloiloLguName(selectedLguObj.name)) || null
+        : null,
+    [selectedLguObj, activeMuniByKey]
+  );
+
+  const overlayHeatmap = useMemo(() => {
+    if (!enableBarangayOverlay || !selectedLguObj || !activeBarangayMap) return null;
+    if (activeBarangayMap.psgc !== selectedLguObj.psgc) return null;
+    return computeMunicipalityBarangayHeatmap({
+      couples: barangayHeatmapCouples || [],
+      formFields: barangayHeatmapFields || [],
+      municipalityId: selectedMuniRecord?.id || null,
+      municipalityName: selectedLguObj.name,
+      barangays: activeBarangayMap.barangays,
+      selectedYear: barangayHeatmapYear,
+    });
+  }, [
+    enableBarangayOverlay,
+    selectedLguObj,
+    activeBarangayMap,
+    barangayHeatmapCouples,
+    barangayHeatmapFields,
+    selectedMuniRecord?.id,
+    barangayHeatmapYear,
+  ]);
+
+  const hoveredBarangayStat =
+    hoveredBarangayPsgc && overlayHeatmap
+      ? overlayHeatmap.byPsgc[hoveredBarangayPsgc] || null
+      : null;
 
   const isProvinceOverview =
     twoStepMapMode && districtFilter === 'All Districts' && !selectedLguObj;
@@ -749,7 +827,13 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                     className="pointer-events-none"
                   />
                 )}
-                {showLabel && (
+                {showLabel &&
+                  !(
+                    isSelected &&
+                    enableBarangayOverlay &&
+                    activeBarangayMap &&
+                    activeBarangayMap.psgc === lgu.psgc
+                  ) && (
                   <text
                     x={lgu.labelX}
                     y={lgu.labelY + (isActivated && !isSelected ? (selectedLguObj ? 2 : 3.5) : 0)}
@@ -769,6 +853,86 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
               </g>
             );
           })}
+
+          {/* Real Barangay Boundary Choropleth Overlay inside Zoomed Municipality (Dashboard Stats Map) */}
+          {enableBarangayOverlay &&
+            selectedLguObj &&
+            activeBarangayMap &&
+            activeBarangayMap.psgc === selectedLguObj.psgc &&
+            overlayHeatmap && (() => {
+              const vbParts = parseViewBox(activeBarangayMap.viewBox);
+              const span = Math.max(vbParts[2], vbParts[3]);
+              const brgyCount = activeBarangayMap.barangays.length || 20;
+              const brgyFont = Math.max(
+                0.75,
+                Math.min(3.2, span * (brgyCount > 60 ? 0.015 : brgyCount > 35 ? 0.019 : 0.023))
+              );
+              const brgyStroke = Math.max(0.1, Math.min(0.45, span * 0.0038));
+              const maxMetric =
+                barangayHeatmapCountMode === 'partners'
+                  ? overlayHeatmap.maxPartners
+                  : overlayHeatmap.maxUniqueCouples;
+
+              return (
+                <g data-barangay-overlay={selectedLguObj.psgc}>
+                  {activeBarangayMap.barangays.map((b) => {
+                    const stat = overlayHeatmap.byPsgc[b.psgc];
+                    const val = stat
+                      ? barangayHeatmapCountMode === 'partners'
+                        ? stat.partners
+                        : stat.uniqueCouples
+                      : 0;
+                    const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                    const isBrgyHover = hoveredBarangayPsgc === b.psgc;
+                    const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
+
+                    return (
+                      <g
+                        key={b.psgc}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                        onMouseEnter={() => setHoveredBarangayPsgc(b.psgc)}
+                        onMouseLeave={() =>
+                          setHoveredBarangayPsgc((cur) => (cur === b.psgc ? null : cur))
+                        }
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <title>
+                          {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
+                            stat?.grooms || 0
+                          } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
+                        </title>
+                        <path
+                          d={b.path}
+                          fill={isBrgyHover ? swatch.hoverFill : swatch.fill}
+                          stroke={isBrgyHover ? '#0f172a' : swatch.stroke}
+                          strokeWidth={isBrgyHover ? brgyStroke * 2.2 : brgyStroke}
+                          strokeLinejoin="round"
+                        />
+                        {showBrgyLabel && (
+                          <text
+                            x={b.labelX}
+                            y={b.labelY}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
+                            fontWeight={val > 0 || isBrgyHover ? 700 : 500}
+                            fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
+                            stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
+                            strokeWidth={brgyFont * 0.24}
+                            paintOrder="stroke"
+                            className="pointer-events-none"
+                          >
+                            {b.name}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
               </svg>
             </div>
           </div>
@@ -797,7 +961,15 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
         {/* Bottom Map Status & Zoom Controls */}
         <div className="bg-white/95 border-t border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-600">
           <div className="flex flex-wrap items-center gap-3">
-            {inspectedLgu ? (
+            {hoveredBarangayStat && selectedLguObj ? (
+              <span className="font-semibold text-slate-900">
+                Brgy. {hoveredBarangayStat.name} · {selectedLguObj.name}
+                <span className="text-teal-800 font-mono-tabular ml-2">
+                  {hoveredBarangayStat.partners} partners ({hoveredBarangayStat.grooms} G,{' '}
+                  {hoveredBarangayStat.brides} B) · {hoveredBarangayStat.uniqueCouples} couples
+                </span>
+              </span>
+            ) : inspectedLgu ? (
               <span className="font-semibold text-slate-800">
                 {isProvinceOverview
                   ? `${inspectedLgu.district}`

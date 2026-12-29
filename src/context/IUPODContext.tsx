@@ -4680,11 +4680,18 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     municipalityId: string,
     guide: MunicipalityApplicantGuide
   ) => {
+    const existingMuni = municipalities.find((m) => m.id === municipalityId);
+    const existingResidencyRule =
+      existingMuni?.applicantGuide?.requireAtLeastOneResident !== false;
     return updateMunicipality(municipalityId, {
       applicantGuide: {
         officeAddress: guide.officeAddress.trim(),
         postPart1Instructions: guide.postPart1Instructions.trim(),
         sessionWhatToBring: guide.sessionWhatToBring.trim(),
+        requireAtLeastOneResident:
+          isSuperAdmin && typeof guide.requireAtLeastOneResident === 'boolean'
+            ? guide.requireAtLeastOneResident
+            : existingResidencyRule,
       },
     });
   };

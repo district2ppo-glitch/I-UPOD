@@ -58,7 +58,11 @@ import {
   getStructuredNameFieldError,
   hydrateStructuredName,
 } from './StructuredNameFields';
-import { StepByStepAddressInput } from './StepByStepAddressInput';
+import {
+  evaluatePart1ResidencyPolicy,
+  isPart1CurrentAddressField,
+} from '../utils/residencyPolicy';
+import { StepByStepAddressInput, type AddressResidencyNotice } from './StepByStepAddressInput';
 import { StructuredAddressMeta, validateStructuredAddress } from '../data/phAddressData';
 import { StepByStepOccupationInput } from './StepByStepOccupationInput';
 import {
@@ -1034,7 +1038,29 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               meta.foreignAddress)
         );
       if (!isRequired && !hasAddressInput) return null;
-      return validateStructuredAddress(meta, val, cleanLabel);
+      const baseErr = validateStructuredAddress(meta, val, cleanLabel);
+      if (baseErr) return baseErr;
+
+      // Enforce per-municipality "at least 1 resident" rule on primary Part 1 Current Address
+      if (form && activeParty && couple && isPart1CurrentAddressField(q, form.fields)) {
+        const otherSubmitted =
+          activeParty === 'groom'
+            ? Boolean(couple.intake.brideSubmittedAt)
+            : Boolean(couple.intake.groomSubmittedAt);
+        const otherAnswers =
+          activeParty === 'groom' ? couple.intake.brideAnswers : couple.intake.groomAnswers;
+        const residencyEval = evaluatePart1ResidencyPolicy({
+          municipality,
+          fields: form.fields,
+          incomingAnswers: part1Answers,
+          otherPartnerAnswers: otherAnswers,
+          otherPartnerSubmitted: otherSubmitted,
+        });
+        if (!residencyEval.allowed && residencyEval.error) {
+          return residencyEval.error;
+        }
+      }
+      return null;
     }
 
     if (q.type === 'occupation_sector') {
@@ -2177,12 +2203,52 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         activeBag.__addressMeta && typeof activeBag.__addressMeta === 'object'
           ? (activeBag.__addressMeta as Record<string, StructuredAddressMeta | null>)
           : {};
+
+      let requireLocalOnly = false;
+      let residencyNotice: AddressResidencyNotice | null = null;
+      if (!isPart2Field && form && activeParty && couple && municipality && isPart1CurrentAddressField(q, form.fields)) {
+        const otherSubmitted =
+          activeParty === 'groom'
+            ? Boolean(couple.intake.brideSubmittedAt)
+            : Boolean(couple.intake.groomSubmittedAt);
+        const otherAnswers =
+          activeParty === 'groom' ? couple.intake.brideAnswers : couple.intake.groomAnswers;
+        const residencyEval = evaluatePart1ResidencyPolicy({
+          municipality,
+          fields: form.fields,
+          incomingAnswers: part1Answers,
+          otherPartnerAnswers: otherAnswers,
+          otherPartnerSubmitted: otherSubmitted,
+        });
+        if (residencyEval.policyEnabled) {
+          if (residencyEval.mustBeLocalResident) {
+            requireLocalOnly = true;
+            residencyNotice = {
+              tone: 'required',
+              text: `Required (${municipality.name} Resident): Your partner's current address is outside ${municipality.name}. Because ${municipality.name} requires at least one resident applicant, select a barangay in ${municipality.name} below — or apply at the municipal office where either of you currently resides.`,
+            };
+          } else if (residencyEval.otherPartnerSubmitted && residencyEval.otherPartnerIsLocal) {
+            residencyNotice = {
+              tone: 'success',
+              text: `Residency satisfied: Your partner is a current resident of ${municipality.name}, so you may enter any current address.`,
+            };
+          } else {
+            residencyNotice = {
+              tone: 'info',
+              text: `Residency Rule (${municipality.name}): At least one partner (Groom or Bride) must be a current resident of ${municipality.name}.`,
+            };
+          }
+        }
+      }
+
       return (
         <StepByStepAddressInput
           value={typeof currentVal === 'string' ? currentVal : ''}
           meta={metaBag[q.id] || null}
           applyingMunicipalityName={municipality?.name || null}
           addressConfig={q.addressConfig}
+          requireLocalMunicipalityOnly={requireLocalOnly}
+          residencyNotice={residencyNotice}
           onChange={(canonicalValue, nextMeta) => {
             onChangeVal(canonicalValue);
             setActiveBag((prev) => ({

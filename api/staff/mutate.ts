@@ -131,8 +131,30 @@ export async function POST(request: Request): Promise<Response> {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
       const m = payload;
-      const printTemplatePayload = m.applicantGuide
-        ? { ...m.certificateDesign, _applicantGuide: m.applicantGuide }
+
+      // Only Super Admin may change `requireAtLeastOneResident`; preserve existing DB value for encoders
+      let effectiveApplicantGuide = m.applicantGuide;
+      if (actor.role !== 'super_admin' && m.id) {
+        const { data: existingMuniRow } = await admin
+          .from('municipalities')
+          .select('print_template')
+          .eq('id', String(m.id))
+          .maybeSingle();
+        const existingGuide = (existingMuniRow?.print_template as any)?._applicantGuide;
+        const preservedResidency =
+          typeof existingGuide?.requireAtLeastOneResident === 'boolean'
+            ? existingGuide.requireAtLeastOneResident
+            : true;
+        if (effectiveApplicantGuide && typeof effectiveApplicantGuide === 'object') {
+          effectiveApplicantGuide = {
+            ...effectiveApplicantGuide,
+            requireAtLeastOneResident: preservedResidency,
+          };
+        }
+      }
+
+      const printTemplatePayload = effectiveApplicantGuide
+        ? { ...m.certificateDesign, _applicantGuide: effectiveApplicantGuide }
         : m.certificateDesign;
 
       const { error } = await admin.from('municipalities').upsert(

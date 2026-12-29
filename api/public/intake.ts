@@ -11,6 +11,7 @@ import {
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
 import { doAnswersMatch, evaluatePartnerDiscrepancies } from '../../src/utils/pmocUtils.js';
+import { evaluatePart1ResidencyPolicy } from '../../src/utils/residencyPolicy.js';
 import type { CoupleRecord, FormQuestionField } from '../../src/types';
 
 function normalizePersonName(val?: string): string {
@@ -392,6 +393,36 @@ export async function POST(request: Request): Promise<Response> {
         party === 'bride'
           ? { ...latestCouple.intake.brideAnswers, ...answers }
           : latestCouple.intake.brideAnswers;
+
+      // Server-side enforcement of per-municipality "at least 1 resident" policy
+      if (latestCouple.municipalityId) {
+        const { data: muniRow } = await admin
+          .from('municipalities')
+          .select('*')
+          .eq('id', latestCouple.municipalityId)
+          .maybeSingle();
+        if (muniRow) {
+          const applyingMuni = mapMunicipalityFromRow(muniRow);
+          const otherSubmitted =
+            party === 'groom'
+              ? Boolean(latestCouple.intake.brideSubmittedAt)
+              : Boolean(latestCouple.intake.groomSubmittedAt);
+          const residencyEval = evaluatePart1ResidencyPolicy({
+            municipality: applyingMuni,
+            fields,
+            incomingAnswers: party === 'groom' ? nextGroomAnswers : nextBrideAnswers,
+            otherPartnerAnswers: party === 'groom' ? nextBrideAnswers : nextGroomAnswers,
+            otherPartnerSubmitted: otherSubmitted,
+          });
+          if (!residencyEval.allowed && residencyEval.error) {
+            emitMetric('iupod.public_intake.post', 1, { action, outcome: 'residency_blocked' });
+            return Response.json(
+              { error: residencyEval.error, code: 'RESIDENCY_REQUIRED' },
+              { status: 400 }
+            );
+          }
+        }
+      }
 
       const nextResolutions = { ...(latestCouple.intake.resolutions || {}) };
       for (const key of Object.keys(answers)) {

@@ -12,10 +12,12 @@ import {
   parseAddressFromValue,
 } from '../data/phAddressData';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   ChevronRight,
   Globe,
+  Info,
   MapPin,
   RotateCcw,
   Search,
@@ -24,11 +26,18 @@ import {
 
 import { AddressFieldConfig } from '../types';
 
+export interface AddressResidencyNotice {
+  tone: 'info' | 'success' | 'required';
+  text: string;
+}
+
 interface StepByStepAddressInputProps {
   value: string;
   meta?: StructuredAddressMeta | null;
   applyingMunicipalityName?: string | null;
   addressConfig?: AddressFieldConfig;
+  requireLocalMunicipalityOnly?: boolean;
+  residencyNotice?: AddressResidencyNotice | null;
   onChange: (canonicalValue: string, nextMeta: StructuredAddressMeta | null) => void;
 }
 
@@ -39,23 +48,30 @@ export const StepByStepAddressInput: React.FC<StepByStepAddressInputProps> = ({
   meta,
   applyingMunicipalityName,
   addressConfig,
+  requireLocalMunicipalityOnly = false,
+  residencyNotice = null,
   onChange,
 }) => {
-  const allowApplyingMuni = addressConfig?.allowApplyingMunicipality !== false;
-  const allowOtherIloiloMuni = addressConfig?.allowOtherIloiloMunicipalities !== false;
-  const allowIloiloCity = addressConfig?.allowIloiloCity !== false;
-  const allowOtherPh = addressConfig?.allowOtherPhProvinces !== false;
-  const allowForeign = addressConfig?.allowForeign !== false;
+  const canonicalApplyingLgu = useMemo(
+    () => findCanonicalIloiloMunicipality(applyingMunicipalityName),
+    [applyingMunicipalityName]
+  );
+  const enforceLocalOnly = Boolean(requireLocalMunicipalityOnly && canonicalApplyingLgu);
+  const allowApplyingMuni = enforceLocalOnly
+    ? true
+    : addressConfig?.allowApplyingMunicipality !== false;
+  const allowOtherIloiloMuni = enforceLocalOnly
+    ? false
+    : addressConfig?.allowOtherIloiloMunicipalities !== false;
+  const allowIloiloCity = enforceLocalOnly ? false : addressConfig?.allowIloiloCity !== false;
+  const allowOtherPh = enforceLocalOnly ? false : addressConfig?.allowOtherPhProvinces !== false;
+  const allowForeign = enforceLocalOnly ? false : addressConfig?.allowForeign !== false;
   const effectiveIloiloDistricts = useMemo(() => {
     const custom = (addressConfig?.iloiloCityDistricts || [])
       .map((d) => d.trim())
       .filter(Boolean);
     return custom.length > 0 ? custom : [...ILOILO_CITY_DISTRICTS];
   }, [addressConfig?.iloiloCityDistricts]);
-  const canonicalApplyingLgu = useMemo(
-    () => findCanonicalIloiloMunicipality(applyingMunicipalityName),
-    [applyingMunicipalityName]
-  );
 
   const initialParsed = useMemo(
     () => parseAddressFromValue(value, meta),
@@ -234,26 +250,76 @@ export const StepByStepAddressInput: React.FC<StepByStepAddressInputProps> = ({
   const completedText = formatStructuredAddress(draftMeta);
   const isComplete = isStructuredAddressComplete(draftMeta);
   const isForeign = draftMeta?.residency === 'foreign' || draftMeta?.locationKind === 'foreign';
+  const isLocalApplyingMuni = Boolean(
+    canonicalApplyingLgu &&
+      draftMeta?.locationKind === 'iloilo_muni' &&
+      normalizeLguKey(draftMeta.municipality) === normalizeLguKey(canonicalApplyingLgu.name)
+  );
+
+  // When enforceLocalOnly activates (partner 1 already submitted an outside-LGU address),
+  // automatically steer the 2nd partner right onto the local barangay picker.
+  useEffect(() => {
+    if (!enforceLocalOnly || !canonicalApplyingLgu) return;
+    if (!draftMeta || !isLocalApplyingMuni) {
+      setPhBranch('applying_muni');
+      setDraftMeta({
+        residency: 'philippines',
+        locationKind: 'iloilo_muni',
+        municipality: canonicalApplyingLgu.name,
+        barangay: '',
+      });
+    }
+  }, [enforceLocalOnly, canonicalApplyingLgu, isLocalApplyingMuni]);
+
+  const renderResidencyNotice = () => {
+    if (!residencyNotice) return null;
+    const isReq = residencyNotice.tone === 'required';
+    const isOk = residencyNotice.tone === 'success';
+    return (
+      <div
+        role={isReq ? 'alert' : 'note'}
+        className={`rounded-xl px-3 py-2.5 text-xs flex items-start gap-2 border ${
+          isReq
+            ? 'bg-rose-50 border-rose-300 text-rose-950'
+            : isOk
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : 'bg-sky-50 border-sky-200 text-sky-950'
+        }`}
+      >
+        {isReq ? (
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+        ) : isOk ? (
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+        ) : (
+          <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+        )}
+        <span className="leading-snug">{residencyNotice.text}</span>
+      </div>
+    );
+  };
 
   // Compact completed view for Philippine selections (Foreign stays editable directly)
-  if (isComplete && !isForeign && !isEditingCompleted) {
+  if (isComplete && !isForeign && !isEditingCompleted && (!enforceLocalOnly || isLocalApplyingMuni)) {
     return (
-      <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50/70 space-y-2.5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-emerald-800">Selected Address</p>
-              <p className="text-sm font-bold text-slate-900 break-words">{completedText}</p>
+      <div className="space-y-2.5">
+        {renderResidencyNotice()}
+        <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50/70 space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-emerald-800">Selected Address</p>
+                <p className="text-sm font-bold text-slate-900 break-words">{completedText}</p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setIsEditingCompleted(true)}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              Change
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsEditingCompleted(true)}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-semibold shrink-0 cursor-pointer"
-          >
-            Change
-          </button>
         </div>
       </div>
     );
@@ -261,6 +327,7 @@ export const StepByStepAddressInput: React.FC<StepByStepAddressInputProps> = ({
 
   return (
     <div className="space-y-3">
+      {renderResidencyNotice()}
       {/* STEP 1: Philippines vs Foreign / Living Abroad */}
       <div className="space-y-1.5">
         <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">

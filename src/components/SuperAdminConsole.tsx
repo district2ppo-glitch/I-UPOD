@@ -4,6 +4,8 @@ import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { ILOILO_MUNICIPALITY_CATALOG } from '../data/iloiloPresets';
 import { ILOILO_DISTRICT_LIST } from './IloiloDistrictMap';
 import { checkSupabaseHealth, SupabaseHealthResult } from '../lib/supabase';
+import { getDefaultApplicantGuide } from '../lib/supabaseService';
+import { isMunicipalityResidencyRequired } from '../utils/residencyPolicy';
 import { Municipality, User, UserRole } from '../types';
 import { isSafeImageUrl, readAndCompressLogoFile } from '../utils/pmocUtils';
 import { formatBirthdayMonthDay, isStaffProfileComplete } from '../utils/birthdayUtils';
@@ -141,6 +143,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
     superAdminIconUrl,
     updateSuperAdminIcon,
     createMunicipality,
+    updateMunicipalityApplicantGuide,
     removeMunicipality,
     createEncoderAccount,
     updateStaffAssignments,
@@ -167,6 +170,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
 
   // Branding & System state
   const [iconBusy, setIconBusy] = useState(false);
+  const [togglingResidencyMuniId, setTogglingResidencyMuniId] = useState<string | null>(null);
   const [health, setHealth] = useState<SupabaseHealthResult | null>(null);
   const [checkingDb, setCheckingDb] = useState(false);
 
@@ -2051,6 +2055,59 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                               </button>
                             </div>
                           </div>
+
+                          {/* Part 1 Residency Requirement Toggle (Super Admin Only) */}
+                          {(() => {
+                            const residencyOn = isMunicipalityResidencyRequired(m);
+                            const isBusyRes = togglingResidencyMuniId === m.id;
+                            return (
+                              <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-semibold text-slate-800">
+                                    Part 1 Residency Requirement
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {residencyOn
+                                      ? `Strict ON · At least 1 partner must reside in ${m.name}`
+                                      : 'OFF · Allows non-resident couples to apply here'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={residencyOn}
+                                  disabled={isBusyRes}
+                                  onClick={async () => {
+                                    setTogglingResidencyMuniId(m.id);
+                                    const baseGuide =
+                                      m.applicantGuide ||
+                                      getDefaultApplicantGuide(m.name, m.hallAddress);
+                                    await updateMunicipalityApplicantGuide(m.id, {
+                                      ...baseGuide,
+                                      requireAtLeastOneResident: !residencyOn,
+                                    });
+                                    setTogglingResidencyMuniId(null);
+                                  }}
+                                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                                    residencyOn
+                                      ? 'bg-emerald-600 border-emerald-700'
+                                      : 'bg-slate-300 border-slate-400'
+                                  }`}
+                                  title={
+                                    residencyOn
+                                      ? `Click to turn OFF residency requirement for ${m.name}`
+                                      : `Click to turn ON residency requirement for ${m.name}`
+                                  }
+                                >
+                                  <span
+                                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                                      residencyOn ? 'translate-x-5' : 'translate-x-1'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            );
+                          })()}
 
                           {/* Assigned Coverage List */}
                           <div className="pt-2 border-t border-slate-200/80 space-y-1.5">

@@ -129,6 +129,8 @@ export interface MunicipalityApplicantGuide {
   postPart1Instructions: string;
   officeAddress: string;
   sessionWhatToBring: string;
+  /** Super Admin toggle: when true (default), at least 1 partner must currently reside in this municipality */
+  requireAtLeastOneResident?: boolean;
 }
 
 export interface Municipality {

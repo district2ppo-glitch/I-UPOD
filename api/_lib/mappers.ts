@@ -66,6 +66,7 @@ export function getDefaultApplicantGuide(
       'After both partners finish Part 1, please proceed to the Municipal Population / PMOC Office with your Couple Code and valid IDs to verify your profile and complete Part 2 (In-Office Supervised Assessment). Your official PMOC session date, time, and venue will be assigned by the encoder after Part 2 is completed.',
     sessionWhatToBring:
       '• Valid government-issued ID (both Groom and Bride)\n• Couple Access Code (screenshot or written copy)\n• Ballpen & PSA Birth Certificate / CENOMAR (if requested by LCR)\n• Parental Consent (ages 18–20) or Parental Advice (ages 21–24), if applicable',
+    requireAtLeastOneResident: true,
   };
 }
 
@@ -98,6 +99,10 @@ export function mapMunicipalityFromRow(row: any): Municipality {
             _applicantGuide.sessionWhatToBring.trim()
               ? _applicantGuide.sessionWhatToBring
               : defaults.sessionWhatToBring,
+          requireAtLeastOneResident:
+            typeof _applicantGuide.requireAtLeastOneResident === 'boolean'
+              ? _applicantGuide.requireAtLeastOneResident
+              : true,
         }
       : defaults;
 

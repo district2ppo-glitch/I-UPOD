@@ -42,6 +42,7 @@ import {
   UserRole,
 } from '../types';
 import { doAnswersMatch } from '../utils/pmocUtils';
+import { evaluatePart1ResidencyPolicy } from '../utils/residencyPolicy';
 import {
   AlmanacRepositoryPayload,
   getDefaultAlmanacRepository,
@@ -142,6 +143,10 @@ function mapMunicipalityFromRow(row: any): Municipality {
             _applicantGuide.sessionWhatToBring.trim()
               ? _applicantGuide.sessionWhatToBring
               : defaults.sessionWhatToBring,
+          requireAtLeastOneResident:
+            typeof _applicantGuide.requireAtLeastOneResident === 'boolean'
+              ? _applicantGuide.requireAtLeastOneResident
+              : true,
         }
       : defaults;
 
@@ -1395,6 +1400,32 @@ export async function submitPartnerAnswersRemote(params: {
     party === 'bride'
       ? { ...latestCouple.intake.brideAnswers, ...answers }
       : latestCouple.intake.brideAnswers;
+
+  // Enforce per-municipality "at least 1 resident" policy in direct-Supabase fallback mode too
+  if (latestCouple.municipalityId) {
+    const { data: muniRow } = await supabase
+      .from('municipalities')
+      .select('*')
+      .eq('id', latestCouple.municipalityId)
+      .maybeSingle();
+    if (muniRow) {
+      const applyingMuni = mapMunicipalityFromRow(muniRow);
+      const otherSubmitted =
+        party === 'groom'
+          ? Boolean(latestCouple.intake.brideSubmittedAt)
+          : Boolean(latestCouple.intake.groomSubmittedAt);
+      const residencyEval = evaluatePart1ResidencyPolicy({
+        municipality: applyingMuni,
+        fields,
+        incomingAnswers: party === 'groom' ? nextGroomAnswers : nextBrideAnswers,
+        otherPartnerAnswers: party === 'groom' ? nextBrideAnswers : nextGroomAnswers,
+        otherPartnerSubmitted: otherSubmitted,
+      });
+      if (!residencyEval.allowed && residencyEval.error) {
+        return { error: residencyEval.error };
+      }
+    }
+  }
 
   const nextResolutions = { ...(latestCouple.intake.resolutions || {}) };
   for (const key of Object.keys(answers)) {
