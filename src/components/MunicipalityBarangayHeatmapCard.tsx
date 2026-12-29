@@ -286,67 +286,133 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                 role="img"
                 aria-label={`${resolvedLgu.name} Barangay Address Heat Map`}
               >
-                {mapData.barangays.map((b) => {
-                  const stat = heatmap.byPsgc[b.psgc];
-                  const val = stat
-                    ? countMode === 'partners'
-                      ? stat.partners
-                      : stat.uniqueCouples
-                    : 0;
-                  const swatch = getCoolChoroplethSwatch(val, maxMetric);
-                  const isHovered = hoveredPsgc === b.psgc;
-                  const isPinned = pinnedPsgc === b.psgc;
-                  const isSearchMatch =
-                    Boolean(brgySearch.trim()) &&
-                    b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
-                  const isHighlighted = isHovered || isPinned || isSearchMatch;
-                  const showLabel =
-                    mapData.barangays.length <= 28 || val > 0 || isHighlighted;
+                {mapData.municipalPath && (
+                  <defs>
+                    <clipPath id={`brgy-card-clip-${mapData.psgc}`}>
+                      <path d={mapData.municipalPath} />
+                    </clipPath>
+                    {mapData.hasForestReserve && (
+                      <pattern
+                        id={`brgy-card-forest-${mapData.psgc}`}
+                        width={strokeWidthBase * 7}
+                        height={strokeWidthBase * 7}
+                        patternUnits="userSpaceOnUse"
+                        patternTransform="rotate(45)"
+                      >
+                        <rect
+                          width={strokeWidthBase * 7}
+                          height={strokeWidthBase * 7}
+                          fill="#dcfce7"
+                        />
+                        <line
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2={strokeWidthBase * 7}
+                          stroke="#4ade80"
+                          strokeWidth={strokeWidthBase * 1.9}
+                        />
+                      </pattern>
+                    )}
+                  </defs>
+                )}
 
-                  return (
-                    <g
-                      key={b.psgc}
-                      onMouseEnter={() => setHoveredPsgc(b.psgc)}
-                      onMouseLeave={() =>
-                        setHoveredPsgc((cur) => (cur === b.psgc ? null : cur))
-                      }
-                      onClick={() =>
-                        setPinnedPsgc((cur) => (cur === b.psgc ? null : b.psgc))
-                      }
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <title>
-                        {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
-                          stat?.grooms || 0
-                        } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
-                      </title>
-                      <path
-                        d={b.path}
-                        fill={isHighlighted ? swatch.hoverFill : swatch.fill}
-                        stroke={isHighlighted ? '#0f172a' : swatch.stroke}
-                        strokeWidth={isHighlighted ? strokeWidthBase * 2.2 : strokeWidthBase}
-                        strokeLinejoin="round"
-                      />
-                      {showLabel && (
-                        <text
-                          x={b.labelX}
-                          y={b.labelY}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fontSize={isHighlighted ? labelFontSize * 1.15 : labelFontSize}
-                          fontWeight={val > 0 || isHighlighted ? 700 : 500}
-                          fill={swatch.tier >= 4 && !isHovered ? '#ffffff' : '#0f172a'}
-                          stroke={swatch.tier >= 4 && !isHovered ? '#0f3a60' : '#ffffff'}
-                          strokeWidth={labelFontSize * 0.24}
-                          paintOrder="stroke"
-                          className="pointer-events-none"
-                        >
-                          {b.name}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
+                {/* 1:1 Municipal Base Silhouette (shows hatched Forest Reserve / Watershed in uncovered upland areas) */}
+                {mapData.municipalPath && (
+                  <path
+                    d={mapData.municipalPath}
+                    fill={
+                      mapData.hasForestReserve
+                        ? `url(#brgy-card-forest-${mapData.psgc})`
+                        : '#f8fafc'
+                    }
+                    stroke="none"
+                  >
+                    {mapData.hasForestReserve && (
+                      <title>{mapData.forestReserveLabel || 'Forest Reserve / Watershed'}</title>
+                    )}
+                  </path>
+                )}
+
+                <g
+                  clipPath={
+                    mapData.municipalPath ? `url(#brgy-card-clip-${mapData.psgc})` : undefined
+                  }
+                >
+                  {mapData.barangays.map((b) => {
+                    const stat = heatmap.byPsgc[b.psgc];
+                    const val = stat
+                      ? countMode === 'partners'
+                        ? stat.partners
+                        : stat.uniqueCouples
+                      : 0;
+                    const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                    const isHovered = hoveredPsgc === b.psgc;
+                    const isPinned = pinnedPsgc === b.psgc;
+                    const isSearchMatch =
+                      Boolean(brgySearch.trim()) &&
+                      b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
+                    const isHighlighted = isHovered || isPinned || isSearchMatch;
+                    const showLabel =
+                      mapData.barangays.length <= 28 || val > 0 || isHighlighted;
+
+                    return (
+                      <g
+                        key={b.psgc}
+                        onMouseEnter={() => setHoveredPsgc(b.psgc)}
+                        onMouseLeave={() =>
+                          setHoveredPsgc((cur) => (cur === b.psgc ? null : cur))
+                        }
+                        onClick={() =>
+                          setPinnedPsgc((cur) => (cur === b.psgc ? null : b.psgc))
+                        }
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <title>
+                          {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
+                            stat?.grooms || 0
+                          } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
+                        </title>
+                        <path
+                          d={b.path}
+                          fill={isHighlighted ? swatch.hoverFill : swatch.fill}
+                          stroke={isHighlighted ? '#0f172a' : swatch.stroke}
+                          strokeWidth={isHighlighted ? strokeWidthBase * 2.2 : strokeWidthBase}
+                          strokeLinejoin="round"
+                        />
+                        {showLabel && (
+                          <text
+                            x={b.labelX}
+                            y={b.labelY}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={isHighlighted ? labelFontSize * 1.15 : labelFontSize}
+                            fontWeight={val > 0 || isHighlighted ? 700 : 500}
+                            fill={swatch.tier >= 4 && !isHovered ? '#ffffff' : '#0f172a'}
+                            stroke={swatch.tier >= 4 && !isHovered ? '#0f3a60' : '#ffffff'}
+                            strokeWidth={labelFontSize * 0.24}
+                            paintOrder="stroke"
+                            className="pointer-events-none"
+                          >
+                            {b.name}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+
+                {/* Crisp 1:1 Municipal Outer Perimeter Outline */}
+                {mapData.municipalPath && (
+                  <path
+                    d={mapData.municipalPath}
+                    fill="none"
+                    stroke="#0f172a"
+                    strokeWidth={strokeWidthBase * 1.9}
+                    strokeLinejoin="round"
+                    className="pointer-events-none"
+                  />
+                )}
               </svg>
             )}
 
@@ -413,7 +479,7 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
           <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-[11px]">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-semibold text-slate-600">Intensity:</span>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-wrap">
                 {COOL_CHOROPLETH_LEGEND.map((step) => (
                   <span key={step.label} className="inline-flex items-center gap-1">
                     <span
@@ -423,6 +489,24 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                     <span className="text-[10px] text-slate-500 mr-1">{step.label}</span>
                   </span>
                 ))}
+                {mapData?.hasForestReserve && (
+                  <span
+                    className="inline-flex items-center gap-1 ml-1 pl-2 border-l border-slate-200"
+                    title={mapData.forestReserveLabel || 'Forest Reserve / Watershed'}
+                  >
+                    <span
+                      className="w-4 h-3 rounded-xs border border-emerald-500 inline-block"
+                      style={{
+                        backgroundColor: '#dcfce7',
+                        backgroundImage:
+                          'repeating-linear-gradient(45deg, transparent, transparent 2px, #4ade80 2px, #4ade80 3.5px)',
+                      }}
+                    />
+                    <span className="text-[10px] font-semibold text-emerald-800">
+                      Forest Reserve / Watershed
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
 

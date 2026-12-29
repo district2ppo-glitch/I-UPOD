@@ -873,63 +873,123 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                   ? overlayHeatmap.maxPartners
                   : overlayHeatmap.maxUniqueCouples;
 
+              const muniPerimeterPath = activeBarangayMap.municipalPath || selectedLguObj.path;
+              const clipId = `district-map-brgy-clip-${selectedLguObj.psgc}`;
+              const forestPatId = `district-map-forest-${selectedLguObj.psgc}`;
+
               return (
                 <g data-barangay-overlay={selectedLguObj.psgc}>
-                  {activeBarangayMap.barangays.map((b) => {
-                    const stat = overlayHeatmap.byPsgc[b.psgc];
-                    const val = stat
-                      ? barangayHeatmapCountMode === 'partners'
-                        ? stat.partners
-                        : stat.uniqueCouples
-                      : 0;
-                    const swatch = getCoolChoroplethSwatch(val, maxMetric);
-                    const isBrgyHover = hoveredBarangayPsgc === b.psgc;
-                    const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
-
-                    return (
-                      <g
-                        key={b.psgc}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                        }}
-                        onMouseEnter={() => setHoveredBarangayPsgc(b.psgc)}
-                        onMouseLeave={() =>
-                          setHoveredBarangayPsgc((cur) => (cur === b.psgc ? null : cur))
-                        }
-                        style={{ cursor: 'pointer' }}
+                  <defs>
+                    <clipPath id={clipId}>
+                      <path d={muniPerimeterPath} />
+                    </clipPath>
+                    {activeBarangayMap.hasForestReserve && (
+                      <pattern
+                        id={forestPatId}
+                        width={brgyStroke * 7}
+                        height={brgyStroke * 7}
+                        patternUnits="userSpaceOnUse"
+                        patternTransform="rotate(45)"
                       >
-                        <title>
-                          {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
-                            stat?.grooms || 0
-                          } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
-                        </title>
-                        <path
-                          d={b.path}
-                          fill={isBrgyHover ? swatch.hoverFill : swatch.fill}
-                          stroke={isBrgyHover ? '#0f172a' : swatch.stroke}
-                          strokeWidth={isBrgyHover ? brgyStroke * 2.2 : brgyStroke}
-                          strokeLinejoin="round"
+                        <rect
+                          width={brgyStroke * 7}
+                          height={brgyStroke * 7}
+                          fill="#dcfce7"
                         />
-                        {showBrgyLabel && (
-                          <text
-                            x={b.labelX}
-                            y={b.labelY}
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
-                            fontWeight={val > 0 || isBrgyHover ? 700 : 500}
-                            fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
-                            stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
-                            strokeWidth={brgyFont * 0.24}
-                            paintOrder="stroke"
-                            className="pointer-events-none"
-                          >
-                            {b.name}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
+                        <line
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2={brgyStroke * 7}
+                          stroke="#4ade80"
+                          strokeWidth={brgyStroke * 1.9}
+                        />
+                      </pattern>
+                    )}
+                  </defs>
+
+                  {/* 1:1 Municipal Base (shows Forest Reserve hatch in uncovered upland zones) */}
+                  <path
+                    d={muniPerimeterPath}
+                    fill={
+                      activeBarangayMap.hasForestReserve ? `url(#${forestPatId})` : '#f8fafc'
+                    }
+                    stroke="none"
+                  >
+                    {activeBarangayMap.hasForestReserve && (
+                      <title>
+                        {activeBarangayMap.forestReserveLabel || 'Forest Reserve / Watershed'}
+                      </title>
+                    )}
+                  </path>
+
+                  <g clipPath={`url(#${clipId})`}>
+                    {activeBarangayMap.barangays.map((b) => {
+                      const stat = overlayHeatmap.byPsgc[b.psgc];
+                      const val = stat
+                        ? barangayHeatmapCountMode === 'partners'
+                          ? stat.partners
+                          : stat.uniqueCouples
+                        : 0;
+                      const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                      const isBrgyHover = hoveredBarangayPsgc === b.psgc;
+                      const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
+
+                      return (
+                        <g
+                          key={b.psgc}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onMouseEnter={() => setHoveredBarangayPsgc(b.psgc)}
+                          onMouseLeave={() =>
+                            setHoveredBarangayPsgc((cur) => (cur === b.psgc ? null : cur))
+                          }
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <title>
+                            {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
+                              stat?.grooms || 0
+                            } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
+                          </title>
+                          <path
+                            d={b.path}
+                            fill={isBrgyHover ? swatch.hoverFill : swatch.fill}
+                            stroke={isBrgyHover ? '#0f172a' : swatch.stroke}
+                            strokeWidth={isBrgyHover ? brgyStroke * 2.2 : brgyStroke}
+                            strokeLinejoin="round"
+                          />
+                          {showBrgyLabel && (
+                            <text
+                              x={b.labelX}
+                              y={b.labelY}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
+                              fontWeight={val > 0 || isBrgyHover ? 700 : 500}
+                              fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
+                              stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
+                              strokeWidth={brgyFont * 0.24}
+                              paintOrder="stroke"
+                              className="pointer-events-none"
+                            >
+                              {b.name}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+
+                  {/* Crisp 1:1 Municipal Outer Perimeter Outline */}
+                  <path
+                    d={muniPerimeterPath}
+                    fill="none"
+                    stroke="#0f172a"
+                    strokeWidth={brgyStroke * 1.9}
+                    strokeLinejoin="round"
+                    className="pointer-events-none"
+                  />
                 </g>
               );
             })()}

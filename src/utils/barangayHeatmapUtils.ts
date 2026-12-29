@@ -16,6 +16,11 @@ export interface MunicipalityBarangayMapData {
   name: string;
   district: string;
   viewBox: string;
+  /** Exact 1:1 municipal outer boundary path (barangay-union for standard LGUs; full PSA outline for Forest Reserve LGUs) */
+  municipalPath?: string;
+  hasForestReserve?: boolean;
+  forestReserveLabel?: string;
+  coverageRatio?: number;
   barangays: BarangayPolygon[];
 }
 
