@@ -101,13 +101,36 @@ export interface MapSabotageOrb {
   id: string;
   x: number;
   y: number;
+  elevationY: number; // 3D mid-air height (risky / high-arc placement)
   radius: number;
+}
+
+export interface MapMovingWall {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  depth: number;
+  travelRangeX: number;
+  speed: number;
+  phase: number;
+}
+
+export interface MapBouncePad {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  upwardImpulse: number;
+  forwardBoost: number;
 }
 
 export interface MapCoin {
   id: string;
   x: number;
   y: number;
+  elevationY: number; // mid-air floating 3D ring height
   radius: number;
   value: number;
 }
@@ -120,14 +143,16 @@ export interface DailyMapLayout {
   launchPos: Point2D;
   targetPos: Point2D;
   targetRadius: number;
-  windVector: Point2D; // px/s^2 acceleration
+  windVector: Point2D; // 3D horizontal acceleration (x = crosswind, y = head/tailwind)
   bumpers: MapBumper[];
+  movingWalls: MapMovingWall[];
+  bouncePads: MapBouncePad[];
   patches: MapSurfacePatch[];
   boosters: MapSpeedBooster[];
   portals: MapWarpPortal[];
   gravityWells: MapGravityWell[];
   sabotageOrbs: MapSabotageOrb[];
-  coins: MapCoin[];
+  coins: MapCoin[]; // Floating 3D mid-air bonus rings
 }
 
 export interface PlayerUpgradesState {

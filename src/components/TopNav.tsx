@@ -651,12 +651,12 @@ export const TopNav: React.FC<TopNavProps> = ({
             <button
               type="button"
               onClick={onOpenSeasonFling}
-              title="Play Season Fling — Daily 2D Slingshot Mini-Game & LGU Leaderboard"
+              title="Play Season Fling — Daily 3D Slingshot Mini-Game & LGU Leaderboard"
               aria-label="Open Season Fling daily mini-game"
               className="px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50/90 border border-indigo-200 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition"
             >
               <Gamepad2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-              <span className="hidden lg:inline">Season Fling</span>
+              <span className="hidden lg:inline">Season Fling 3D</span>
             </button>
           )}
 

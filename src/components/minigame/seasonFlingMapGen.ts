@@ -1,8 +1,10 @@
 import type {
   DailyMapLayout,
+  MapBouncePad,
   MapBumper,
   MapCoin,
   MapGravityWell,
+  MapMovingWall,
   MapSabotageOrb,
   MapSpeedBooster,
   MapSurfacePatch,
@@ -107,6 +109,8 @@ export function generateDailyMap(
   };
 
   const bumpers: MapBumper[] = [];
+  const movingWalls: MapMovingWall[] = [];
+  const bouncePads: MapBouncePad[] = [];
   const patches: MapSurfacePatch[] = [];
   const boosters: MapSpeedBooster[] = [];
   const portals: MapWarpPortal[] = [];
@@ -234,32 +238,94 @@ export function generateDailyMap(
     }
   }
 
-  // 4. 2–3 Glowing Sabotage Orbs (strategic risk-reward placements!)
-  const orbCount = rng() < 0.55 ? 3 : 2;
-  for (let i = 0; i < orbCount; i++) {
-    const pos = tryPlace(62, width - 62, 165, height - 195, 22);
+  // 3b. 1–2 Deterministic 3D Moving Walls (oscillating across mid-course lanes!)
+  const wallCount = rng() < 0.55 ? 2 : 1;
+  for (let i = 0; i < wallCount; i++) {
+    const wy = Math.round(rngRange(rng, 235 + i * 110, 315 + i * 100));
+    movingWalls.push({
+      id: `mwall_${i}`,
+      x: Math.round(width * 0.5 + rngRange(rng, -55, 55)),
+      y: wy,
+      width: Math.round(rngRange(rng, 68, 92)),
+      height: Math.round(rngRange(rng, 44, 62)),
+      depth: 16,
+      travelRangeX: Math.round(rngRange(rng, 72, 125)),
+      speed: rngRange(rng, 0.85, 1.45),
+      phase: rngRange(rng, 0, Math.PI * 2),
+    });
+  }
+
+  // 3c. 2–3 Deterministic 3D Spring Bounce Pads on the course floor
+  const padCount = rng() < 0.5 ? 3 : 2;
+  for (let i = 0; i < padCount; i++) {
+    const pos = tryPlace(96, width - 96, 200, height - 185, 32);
     if (pos) {
-      sabotageOrbs.push({
-        id: `orb_${i}`,
+      bouncePads.push({
+        id: `pad_${i}`,
         x: pos.x,
         y: pos.y,
-        radius: 15,
+        radius: 26,
+        upwardImpulse: Math.round(rngRange(rng, 260, 340)),
+        forwardBoost: Math.round(rngRange(rng, 70, 120)),
       });
     }
   }
 
-  // 5. 5 Collectible Bonus Coins along ricochet & flight paths
-  for (let i = 0; i < 5; i++) {
-    const pos = tryPlace(54, width - 54, 145, height - 175, 16);
-    if (pos) {
-      coins.push({
-        id: `coin_${i}`,
-        x: pos.x,
-        y: pos.y,
-        radius: 11,
-        value: 15,
-      });
+  // Mid-air objects (Sabotage Orbs & Floating 3D Rings) use their own air-space occupancy list
+  // so they can float thrillingly over floor patches, bounce pads, and pillars!
+  const airOccupied: Array<{ x: number; y: number; r: number }> = [
+    { x: launchPos.x, y: launchPos.y, r: 72 },
+    { x: targetPos.x, y: targetPos.y, r: targetRadius + 24 },
+  ];
+
+  const tryPlaceAir = (
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    r: number
+  ): { x: number; y: number } => {
+    for (let attempt = 0; attempt < 36; attempt++) {
+      const x = Math.round(rngRange(rng, minX, maxX));
+      const y = Math.round(rngRange(rng, minY, maxY));
+      const collides = airOccupied.some((o) => Math.hypot(o.x - x, o.y - y) < o.r + r + 18);
+      if (!collides) {
+        airOccupied.push({ x, y, r });
+        return { x, y };
+      }
     }
+    const fallback = {
+      x: Math.round(rngRange(rng, minX, maxX)),
+      y: Math.round(rngRange(rng, minY, maxY)),
+    };
+    airOccupied.push({ x: fallback.x, y: fallback.y, r });
+    return fallback;
+  };
+
+  // 4. 2–3 Glowing Rotating 3D Sabotage Orbs (placed on risky/high-arc flight paths!)
+  const orbCount = rng() < 0.55 ? 3 : 2;
+  for (let i = 0; i < orbCount; i++) {
+    const pos = tryPlaceAir(72, width - 72, 180, height - 205, 24);
+    sabotageOrbs.push({
+      id: `orb_${i}`,
+      x: pos.x,
+      y: pos.y,
+      elevationY: Math.round(rngRange(rng, 42, 86)),
+      radius: 17,
+    });
+  }
+
+  // 5. 5 Mid-Air Floating 3D Bonus Rings along flight paths (+25 pts each!)
+  for (let i = 0; i < 5; i++) {
+    const pos = tryPlaceAir(76, width - 76, 165, height - 175, 22);
+    coins.push({
+      id: `coin_${i}`,
+      x: pos.x,
+      y: pos.y,
+      elevationY: Math.round(rngRange(rng, 32, 78)),
+      radius: 21,
+      value: 25,
+    });
   }
 
   return {
@@ -272,6 +338,8 @@ export function generateDailyMap(
     targetRadius,
     windVector,
     bumpers,
+    movingWalls,
+    bouncePads,
     patches,
     boosters,
     portals,
@@ -282,7 +350,7 @@ export function generateDailyMap(
 }
 
 /**
- * Calculates official points from final resting distance to bullseye center + coins collected.
+ * Calculates official points from final resting 3D proximity to target platform center + mid-air rings flown through.
  */
 export function calculateShotScore(
   distancePx: number,
@@ -294,7 +362,7 @@ export function calculateShotScore(
   totalScore: number;
   landedRing: 'BULLSEYE!' | 'INNER RING' | 'OUTER RING' | 'NEAR TARGET' | 'OFF TARGET';
 } {
-  const coinBonus = coinsCollected * 15;
+  const coinBonus = coinsCollected * 25;
   let bullseyeScore = 0;
   let landedRing: 'BULLSEYE!' | 'INNER RING' | 'OUTER RING' | 'NEAR TARGET' | 'OFF TARGET' =
     'OFF TARGET';

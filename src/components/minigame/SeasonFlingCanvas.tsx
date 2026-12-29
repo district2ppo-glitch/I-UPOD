@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
 import type {
   DailyMapLayout,
   DailyShotPhase,
@@ -16,42 +17,242 @@ interface SeasonFlingCanvasProps {
   upgrades: PlayerUpgradesState;
   activeDebuff: SabotageDebuffType | null;
   locked: boolean;
-  shotNonce: number; // increments when resetting puck for next shot
+  shotNonce: number; // increments when resetting projectile for next shot
   onShotStart?: () => void;
   onShotComplete: (outcome: ShotOutcome) => void;
 }
 
-interface CanvasParticle {
-  x: number;
-  y: number;
+interface BurstParticle {
+  mesh: THREE.Mesh;
   vx: number;
   vy: number;
+  vz: number;
   age: number;
   maxAge: number;
-  size: number;
-  color: string;
-  text?: string;
 }
 
-interface AmbientMote {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  phase: number;
+interface HudTelemetry {
+  dragging: boolean;
+  forcePct: number;
+  yawDeg: number;
+  pitchDeg: number;
+  windSpeed: number;
+  windDirLabel: string;
+  ringsHit: number;
+  orbsHit: number;
+  floatingEvent: { id: number; text: string; color: string } | null;
 }
 
-const PUCK_RADIUS = 13;
-const MAX_PULL_PX = 128;
-const MAX_LAUNCH_SPEED = 930;
+// World scale: 1 Three.js unit = 10 map units
+const WORLD_SCALE = 0.1;
+const BALL_RADIUS = 1.15;
+const SLING_Y = 5.4;
+const FORK_HALF_W = 2.05;
+const MAX_PULL_PX = 160;
+const MAX_LAUNCH_SPEED = 45.5;
+const GRAVITY = 38.0;
 
-function powerColor(ratio: number): string {
-  const r = Math.max(0, Math.min(1, ratio));
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function powerColorHex(ratio: number): string {
+  const r = clamp(ratio, 0, 1);
   if (r < 0.35) return '#22c55e';
   if (r < 0.65) return '#facc15';
   if (r < 0.85) return '#f97316';
   return '#ef4444';
+}
+
+function mapToThree(map: DailyMapLayout, mx: number, my: number): { x: number; z: number } {
+  return {
+    x: (mx - map.width / 2) * WORLD_SCALE,
+    z: -(map.launchPos.y - my) * WORLD_SCALE, // negative Z is downrange toward distant target
+  };
+}
+
+function threeToMap(map: DailyMapLayout, tx: number, tz: number): { mx: number; my: number } {
+  return {
+    mx: tx / WORLD_SCALE + map.width / 2,
+    my: map.launchPos.y + tz / WORLD_SCALE,
+  };
+}
+
+function compassLabel(wx: number, wz: number): string {
+  const mag = Math.hypot(wx, wz);
+  if (mag < 0.4) return 'CALM';
+  // -Z = Tailwind (blowing downrange), +Z = Headwind, +X = Right, -X = Left
+  const deg = (Math.atan2(wx, -wz) * 180) / Math.PI;
+  const norm = (deg + 360) % 360;
+  const dirs = ['TAIL', 'TAIL-R', 'RIGHT', 'HEAD-R', 'HEAD', 'HEAD-L', 'LEFT', 'TAIL-L'];
+  return dirs[Math.round(norm / 45) % 8];
+}
+
+/**
+ * Pure deterministic 3D slingshot launch solver used by both Three.js WebGL & unit tests.
+ * - Dragging backward (+dragDy) controls power / distance.
+ * - Dragging left/right (dragDx) aims horizontal yaw (classic opposite-pull slingshot).
+ * - Vertical loft angle responds to pull depth plus fine elevation offset (arcBiasDeg).
+ */
+export function computeSlingshot3DLaunch(
+  dragDx: number,
+  dragDy: number,
+  arcBiasDeg: number,
+  heavyIronDebuff: boolean
+): {
+  forceRatio: number;
+  yawDeg: number;
+  pitchDeg: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  pouchX: number;
+  pouchY: number;
+  pouchZ: number;
+} {
+  const backPull = clamp(dragDy, 0, MAX_PULL_PX);
+  const sidePull = clamp(dragDx, -MAX_PULL_PX * 0.9, MAX_PULL_PX * 0.9);
+  const pullDist = Math.min(MAX_PULL_PX, Math.hypot(sidePull, backPull));
+  const forceRatio = clamp(pullDist / MAX_PULL_PX, 0, 1);
+
+  const maxYawRad = (34 * Math.PI) / 180;
+  const yawRad = clamp((-sidePull / (MAX_PULL_PX * 0.85)) * maxYawRad, -maxYawRad, maxYawRad);
+
+  // Base loft scales smoothly with pull depth (18° flat -> 34° high), modified by arcBiasDeg (-10..+16)
+  const basePitch = lerp(18, 34, clamp(backPull / MAX_PULL_PX, 0, 1));
+  const pitchDeg = clamp(basePitch + arcBiasDeg, 12, 48);
+  const pitchRad = (pitchDeg * Math.PI) / 180;
+
+  const heavyMult = heavyIronDebuff ? 0.82 : 1.0;
+  const speed = forceRatio * MAX_LAUNCH_SPEED * heavyMult;
+
+  const horiz = speed * Math.cos(pitchRad);
+  const vx = Math.sin(yawRad) * horiz;
+  const vz = -Math.cos(yawRad) * horiz; // negative Z shoots downrange
+  const vy = Math.sin(pitchRad) * speed;
+
+  // 3D world position of pulled leather pouch behind the fork (+Z is toward camera)
+  const pouchX = clamp(sidePull * 0.028, -3.6, 3.6);
+  const pouchZ = clamp(backPull * 0.036, 0, 5.2);
+  const pouchY = SLING_Y - clamp(backPull * 0.011, 0, 1.5);
+
+  return {
+    forceRatio,
+    yawDeg: (yawRad * 180) / Math.PI,
+    pitchDeg,
+    vx,
+    vy,
+    vz,
+    pouchX,
+    pouchY,
+    pouchZ,
+  };
+}
+
+/**
+ * Generates a vibrant procedural CanvasTexture sky dome matching the month's season theme.
+ */
+function createSkyTexture(theme: SeasonTheme): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, theme.bgGradient[0]);
+    grad.addColorStop(0.55, theme.bgGradient[1]);
+    grad.addColorStop(0.86, theme.arenaSurface);
+    grad.addColorStop(1, '#020617');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle stars on dark night/twilight seasons (Jan, Jul, Sep, Oct, Nov, Dec)
+    if ([1, 7, 9, 10, 11, 12].includes(theme.month)) {
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      for (let i = 0; i < 95; i++) {
+        const sx = (i * 73) % 512;
+        const sy = ((i * 41) % 130) + 6;
+        const r = i % 5 === 0 ? 1.5 : 0.8;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Horizon sun/moon glow directly downrange
+    const glow = ctx.createRadialGradient(256, 138, 8, 256, 138, 120);
+    glow.addColorStop(0, `${theme.accentSecondary}88`);
+    glow.addColorStop(0.45, `${theme.accentPrimary}28`);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 512, 256);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Creates a crisp procedural turf/snow/grid ground texture for the 3D valley course.
+ */
+function createGroundTexture(theme: SeasonTheme): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const baseHex =
+      theme.month === 12
+        ? '#cbd5e1'
+        : theme.month === 4
+        ? '#b45309'
+        : theme.month === 2
+        ? '#4c0519'
+        : theme.month === 10
+        ? '#1e1b4b'
+        : theme.arenaSurface;
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle distance stripes & grid lines for crystal-clear 3D depth perception
+    ctx.fillStyle = theme.month === 12 ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.035)';
+    for (let y = 0; y < 512; y += 64) {
+      ctx.fillRect(0, y, 512, 32);
+    }
+    ctx.strokeStyle = theme.month === 12 ? 'rgba(14,165,233,0.2)' : 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i <= 512; i += 64) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, 512);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(512, i);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 6);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Aligns a vertical Three.js cylinder mesh so its endpoints span exactly from point A to point B.
+ */
+function positionBandCylinder(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = Math.max(0.05, dir.length());
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.scale.set(1, len, 1);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
 }
 
 export const SeasonFlingCanvas: React.FC<SeasonFlingCanvasProps> = ({
@@ -65,7 +266,11 @@ export const SeasonFlingCanvas: React.FC<SeasonFlingCanvasProps> = ({
   onShotStart,
   onShotComplete,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [arcBiasDeg, setArcBiasDeg] = useState<number>(0);
+  const arcBiasRef = useRef<number>(0);
+  arcBiasRef.current = arcBiasDeg;
+
   const propsRef = useRef({
     map,
     theme,
@@ -87,1009 +292,1598 @@ export const SeasonFlingCanvas: React.FC<SeasonFlingCanvasProps> = ({
     onShotComplete,
   };
 
-  // Mutable simulation state held in ref for buttery 60 FPS without React re-renders
-  const simRef = useRef({
-    puckX: map.launchPos.x,
-    puckY: map.launchPos.y,
-    vx: 0,
-    vy: 0,
-    state: 'ready' as 'ready' | 'dragging' | 'flying' | 'settled',
-    dragX: map.launchPos.x,
-    dragY: map.launchPos.y,
-    portalCooldown: 0,
-    flightTime: 0,
-    collectedCoinIds: new Set<string>(),
-    hitOrbIds: new Set<string>(),
-    bumperPulse: new Map<string, number>(),
-    trail: [] as Array<{ x: number; y: number }>,
-    particles: [] as CanvasParticle[],
-    ambient: [] as AmbientMote[],
-    windLines: [] as Array<{ x: number; y: number; len: number; speed: number }>,
-    time: 0,
+  const windMultInit = activeDebuff === 'reverse_wind' ? -1.45 : 1.0;
+  const windAxInit = map.windVector.x * WORLD_SCALE * 0.42 * windMultInit;
+  const windAzInit = map.windVector.y * WORLD_SCALE * 0.42 * windMultInit;
+
+  const [hud, setHud] = useState<HudTelemetry>({
+    dragging: false,
+    forcePct: 0,
+    yawDeg: 0,
+    pitchDeg: 24,
+    windSpeed: Math.round(Math.hypot(windAxInit, windAzInit) * 5.2),
+    windDirLabel: compassLabel(windAxInit, windAzInit),
+    ringsHit: 0,
+    orbsHit: 0,
+    floatingEvent: null,
   });
 
-  // Reset puck & pickups whenever map or shotNonce changes
+  // Reset elevation bias gently on new map/day
   useEffect(() => {
-    const s = simRef.current;
-    s.puckX = map.launchPos.x;
-    s.puckY = map.launchPos.y;
-    s.vx = 0;
-    s.vy = 0;
-    s.state = phase === 'completed' || locked ? 'settled' : 'ready';
-    s.dragX = map.launchPos.x;
-    s.dragY = map.launchPos.y;
-    s.portalCooldown = 0;
-    s.flightTime = 0;
-    s.collectedCoinIds = new Set<string>();
-    s.hitOrbIds = new Set<string>();
-    s.bumperPulse = new Map<string, number>();
-    s.trail = [];
-    s.particles = [];
-
-    // Seed ambient seasonal particles + wind streamlines
-    s.ambient = Array.from({ length: 28 }, () => ({
-      x: Math.random() * map.width,
-      y: Math.random() * map.height,
-      vx: (Math.random() - 0.5) * 18,
-      vy: 14 + Math.random() * 24,
-      size: 2 + Math.random() * 3,
-      phase: Math.random() * Math.PI * 2,
-    }));
-
-    s.windLines = Array.from({ length: 18 }, () => ({
-      x: Math.random() * map.width,
-      y: Math.random() * map.height,
-      len: 28 + Math.random() * 44,
-      speed: 0.7 + Math.random() * 0.6,
-    }));
-  }, [map, shotNonce, phase, locked]);
+    setArcBiasDeg(0);
+  }, [map.seedDateMmDdYyyy, map.month]);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    let rafId = 0;
-    let lastTs = performance.now();
+    const container = mountRef.current;
+    if (!container) return;
 
-    const toCanvasCoords = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
+    const m = map;
+    const th = theme;
+    const effectiveTargetRadius =
+      (activeDebuff === 'shrunk_target' ? m.targetRadius * 0.68 : m.targetRadius) * WORLD_SCALE;
+
+    // ----------------------------------------------------------------------
+    // 1. THREE.JS RENDERER, SCENE, CAMERA & LIGHTING
+    // ----------------------------------------------------------------------
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const fogColorHex =
+      activeDebuff === 'foggy_screen'
+        ? '#cbd5e1'
+        : th.month === 12
+        ? '#1e3a5f'
+        : th.bgGradient[1];
+    scene.background = new THREE.Color(th.bgGradient[0]);
+    scene.fog = new THREE.FogExp2(
+      fogColorHex,
+      activeDebuff === 'foggy_screen' ? 0.038 : 0.0068
+    );
+
+    const camera = new THREE.PerspectiveCamera(54, 720 / 500, 0.4, 340);
+    const camPos = new THREE.Vector3(0, 9.4, 12.6);
+    const camLook = new THREE.Vector3(0, 3.6, -28);
+    camera.position.copy(camPos);
+    camera.lookAt(camLook);
+
+    // Resize observer for razor-sharp responsive WebGL canvas
+    const updateSize = () => {
+      const w = Math.max(320, container.clientWidth);
+      const h = Math.max(260, container.clientHeight);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(container);
+
+    // Seasonal Sky Dome
+    const skyTex = createSkyTexture(th);
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(210, 24, 16),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+    );
+    scene.add(skyDome);
+
+    // Lights
+    const hemi = new THREE.HemisphereLight(
+      th.month === 12 ? 0xe0f2fe : th.month === 2 ? 0xfecdd3 : 0xe2e8f0,
+      th.bgGradient[0],
+      0.85
+    );
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(
+      th.month === 10 ? 0xc084fc : th.month === 1 ? 0xfef08a : 0xffffff,
+      1.35
+    );
+    sun.position.set(22, 42, 18);
+    sun.castShadow = true;
+    sun.shadow.mapSize.width = 1024;
+    sun.shadow.mapSize.height = 1024;
+    sun.shadow.camera.near = 4;
+    sun.shadow.camera.far = 140;
+    sun.shadow.camera.left = -45;
+    sun.shadow.camera.right = 45;
+    sun.shadow.camera.top = 55;
+    sun.shadow.camera.bottom = -65;
+    scene.add(sun);
+
+    const accentLight = new THREE.PointLight(th.accentPrimary, 28, 70, 1.4);
+    accentLight.position.set(0, 11, -6);
+    scene.add(accentLight);
+
+    // ----------------------------------------------------------------------
+    // 2. 3D VALLEY TERRAIN, BARRIER RAILS & MONTHLY SCENERY
+    // ----------------------------------------------------------------------
+    const halfW = (m.width / 2 - 10) * WORLD_SCALE; // ~27
+    const farZ = -(m.launchPos.y - 10) * WORLD_SCALE; // ~ -59.4
+    const nearZ = (m.height - m.launchPos.y - 10) * WORLD_SCALE; // ~ +6.6
+    const courseLen = nearZ - farZ;
+
+    // Outer valley floor
+    const valleyFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(340, 340),
+      new THREE.MeshStandardMaterial({
+        color: th.month === 12 ? 0xdbeafe : th.bgGradient[0],
+        roughness: th.month === 12 ? 0.35 : 0.92,
+      })
+    );
+    valleyFloor.rotation.x = -Math.PI / 2;
+    valleyFloor.position.set(0, -0.35, -35);
+    valleyFloor.receiveShadow = true;
+    scene.add(valleyFloor);
+
+    // Main 3D Course Surface
+    const groundTex = createGroundTexture(th);
+    const courseMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(halfW * 2, courseLen),
+      new THREE.MeshStandardMaterial({
+        map: groundTex,
+        roughness: th.month === 12 ? 0.22 : 0.72,
+        metalness: th.month === 12 ? 0.12 : 0.08,
+      })
+    );
+    courseMesh.rotation.x = -Math.PI / 2;
+    courseMesh.position.set(0, 0, (nearZ + farZ) / 2);
+    courseMesh.receiveShadow = true;
+    scene.add(courseMesh);
+
+    // Glowing 3D side & back barrier rails
+    const railMat = new THREE.MeshStandardMaterial({
+      color: th.arenaBorder,
+      emissive: th.accentPrimary,
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.3,
+    });
+    const leftRail = new THREE.Mesh(new THREE.BoxGeometry(0.6, 2.6, courseLen), railMat);
+    leftRail.position.set(-halfW - 0.3, 1.3, (nearZ + farZ) / 2);
+    scene.add(leftRail);
+
+    const rightRail = new THREE.Mesh(new THREE.BoxGeometry(0.6, 2.6, courseLen), railMat);
+    rightRail.position.set(halfW + 0.3, 1.3, (nearZ + farZ) / 2);
+    scene.add(rightRail);
+
+    const backRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 1.2, 3.2, 0.8), railMat);
+    backRail.position.set(0, 1.6, farZ - 0.4);
+    scene.add(backRail);
+
+    // Surrounding 3D Seasonal Scenery along both flanks of the course!
+    const sceneryGroup = new THREE.Group();
+    const pineMat = new THREE.MeshStandardMaterial({
+      color: th.month === 12 ? 0x0f766e : th.month === 2 ? 0xbe185d : 0x15803d,
+      roughness: 0.85,
+    });
+    const snowCapMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.92 });
+
+    for (let i = 0; i < 24; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const sx = side * (halfW + 5.5 + ((i * 7) % 16));
+      const sz = 4 - i * 3.6;
+
+      if (th.month === 10) {
+        // October: Spooky twilight headstones & dead gnarled posts
+        const stone = new THREE.Mesh(new THREE.BoxGeometry(2.1, 3.2, 0.6), stoneMat);
+        stone.position.set(sx, 1.5, sz);
+        stone.rotation.z = side * 0.14;
+        stone.castShadow = true;
+        sceneryGroup.add(stone);
+      } else if (th.month === 1) {
+        // January: Glowing festive gold light pylons
+        const pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.25, 0.35, 6.5, 8),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.3 })
+        );
+        pole.position.set(sx, 3.25, sz);
+        const orb = new THREE.Mesh(
+          new THREE.SphereGeometry(0.85, 12, 10),
+          new THREE.MeshStandardMaterial({
+            color: 0xfbbf24,
+            emissive: 0xf59e0b,
+            emissiveIntensity: 1.4,
+          })
+        );
+        orb.position.set(sx, 6.8, sz);
+        sceneryGroup.add(pole, orb);
+      } else {
+        // Pine / seasonal valley trees (snow-capped in December!)
+        const hScale = 0.85 + ((i * 13) % 7) * 0.12;
+        const trunk = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.35 * hScale, 0.5 * hScale, 2.2 * hScale, 7),
+          trunkMat
+        );
+        trunk.position.set(sx, 1.1 * hScale, sz);
+        trunk.castShadow = true;
+        const cone1 = new THREE.Mesh(
+          new THREE.ConeGeometry(2.5 * hScale, 5.2 * hScale, 7),
+          pineMat
+        );
+        cone1.position.set(sx, 4.2 * hScale, sz);
+        cone1.castShadow = true;
+        sceneryGroup.add(trunk, cone1);
+
+        if (th.month === 12) {
+          const cap = new THREE.Mesh(
+            new THREE.ConeGeometry(1.55 * hScale, 2.6 * hScale, 7),
+            snowCapMat
+          );
+          cap.position.set(sx, 5.9 * hScale, sz);
+          sceneryGroup.add(cap);
+        }
+      }
+    }
+    scene.add(sceneryGroup);
+
+    // Distant mountain range silhouette ring
+    const mtnMat = new THREE.MeshStandardMaterial({
+      color: th.month === 12 ? 0x334155 : th.bgGradient[1],
+      roughness: 0.95,
+    });
+    for (let i = 0; i < 11; i++) {
+      const mtn = new THREE.Mesh(
+        new THREE.ConeGeometry(22 + (i % 3) * 8, 26 + (i % 4) * 9, 6),
+        mtnMat
+      );
+      mtn.position.set(-105 + i * 21, 10, farZ - 42 - (i % 2) * 18);
+      scene.add(mtn);
+    }
+
+    // ----------------------------------------------------------------------
+    // 3. DISTANT 3D BULLSEYE TARGET PLATFORM
+    // ----------------------------------------------------------------------
+    const targetPos = mapToThree(m, m.targetPos.x, m.targetPos.y);
+    const targetGroup = new THREE.Group();
+    targetGroup.position.set(targetPos.x, 0, targetPos.z);
+
+    // Raised metallic target dais
+    const dais = new THREE.Mesh(
+      new THREE.CylinderGeometry(effectiveTargetRadius * 1.06, effectiveTargetRadius * 1.15, 0.7, 36),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.45, roughness: 0.35 })
+    );
+    dais.position.y = 0.35;
+    dais.receiveShadow = true;
+    targetGroup.add(dais);
+
+    const addTargetRing = (r: number, y: number, color: number, emissiveIntensity = 0.35) => {
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r, 0.14, 36),
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity,
+          roughness: 0.25,
+        })
+      );
+      disc.position.y = y;
+      disc.receiveShadow = true;
+      targetGroup.add(disc);
+    };
+    addTargetRing(effectiveTargetRadius, 0.74, 0xef4444, 0.32);
+    addTargetRing(effectiveTargetRadius * 0.64, 0.79, 0xffffff, 0.22);
+    addTargetRing(effectiveTargetRadius * 0.3, 0.84, 0xfacc15, 0.65);
+
+    // Rising vertical bullseye beacon beam so distant target is crystal clear
+    const beacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, effectiveTargetRadius * 0.32, 16, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.18,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    beacon.position.y = 8.6;
+    targetGroup.add(beacon);
+
+    // Target Magnet glowing cyan ring when upgrade owned
+    if (upgrades.magnetRim) {
+      const magRing = new THREE.Mesh(
+        new THREE.TorusGeometry(effectiveTargetRadius * 1.48, 0.18, 10, 40),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 })
+      );
+      magRing.rotation.x = Math.PI / 2;
+      magRing.position.y = 0.45;
+      targetGroup.add(magRing);
+    }
+    scene.add(targetGroup);
+
+    // ----------------------------------------------------------------------
+    // 4. 3D COURSE OBSTACLES (PATCHES, PILLARS, MOVING WALLS, BOUNCE PADS, PORTALS, RINGS, SABOTAGE ORBS)
+    // ----------------------------------------------------------------------
+    // 4a. Surface patches (Ice / Sand / Puddles)
+    for (const patch of m.patches) {
+      const p = mapToThree(m, patch.x, patch.y);
+      const patchMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(1, 1, 0.1, 24),
+        new THREE.MeshStandardMaterial({
+          color: patch.kind === 'ice' ? 0xbae6fd : patch.kind === 'sand' ? 0xfbbf24 : 0x38bdf8,
+          emissive: patch.kind === 'ice' ? 0x38bdf8 : 0x000000,
+          emissiveIntensity: patch.kind === 'ice' ? 0.25 : 0,
+          roughness: patch.kind === 'ice' ? 0.08 : 0.85,
+          transparent: true,
+          opacity: 0.75,
+        })
+      );
+      patchMesh.scale.set(patch.rx * WORLD_SCALE, 1, patch.ry * WORLD_SCALE);
+      patchMesh.position.set(p.x, 0.06, p.z);
+      patchMesh.receiveShadow = true;
+      scene.add(patchMesh);
+    }
+
+    // 4b. Speed Boosters
+    for (const boost of m.boosters) {
+      const bp = mapToThree(m, boost.x, boost.y);
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(boost.width * WORLD_SCALE, 0.18, boost.height * WORLD_SCALE),
+        new THREE.MeshStandardMaterial({
+          color: th.accentPrimary,
+          emissive: th.accentPrimary,
+          emissiveIntensity: 0.75,
+        })
+      );
+      pad.position.set(bp.x, 0.1, bp.z);
+      pad.rotation.y = boost.angle - Math.PI / 2;
+      scene.add(pad);
+    }
+
+    // 4c. 3D Pillars / Heart Pillars
+    const bumperMeshes = new Map<string, THREE.Group>();
+    for (const bmp of m.bumpers) {
+      const bp = mapToThree(m, bmp.x, bmp.y);
+      const r = bmp.radius * WORLD_SCALE;
+      const g = new THREE.Group();
+      g.position.set(bp.x, 0, bp.z);
+
+      const bodyColor =
+        bmp.style === 'heart'
+          ? 0xbe123c
+          : bmp.style === 'hay'
+          ? 0xa16207
+          : bmp.style === 'pinwheel'
+          ? 0xbe185d
+          : 0x334155;
+      const capColor =
+        bmp.style === 'heart'
+          ? 0xfb7185
+          : bmp.style === 'hay'
+          ? 0xfacc15
+          : bmp.style === 'pinwheel'
+          ? 0xf472b6
+          : th.accentPrimary;
+
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(r * 0.92, r * 1.04, 7.2, 18),
+        new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.45, metalness: 0.2 })
+      );
+      pillar.position.y = 3.6;
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      g.add(pillar);
+
+      const cap = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.95, 0.26, 10, 22),
+        new THREE.MeshStandardMaterial({
+          color: capColor,
+          emissive: capColor,
+          emissiveIntensity: 0.65,
+        })
+      );
+      cap.rotation.x = Math.PI / 2;
+      cap.position.y = 7.2;
+      g.add(cap);
+
+      scene.add(g);
+      bumperMeshes.set(bmp.id, g);
+    }
+
+    // 4d. 3D Moving Walls (oscillating across lanes on metallic rails)
+    const movingWallEntries = m.movingWalls.map((mw) => {
+      const mp = mapToThree(m, mw.x, mw.y);
+      const w = mw.width * WORLD_SCALE;
+      const h = mw.height * WORLD_SCALE;
+      const d = mw.depth * WORLD_SCALE;
+
+      // Track line on floor
+      const track = new THREE.Mesh(
+        new THREE.BoxGeometry(mw.travelRangeX * 2 * WORLD_SCALE + w, 0.12, 0.45),
+        new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.4 })
+      );
+      track.position.set(mp.x, 0.06, mp.z);
+      scene.add(track);
+
+      const wallMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          emissive: th.accentSecondary,
+          emissiveIntensity: 0.35,
+          metalness: 0.4,
+          roughness: 0.35,
+        })
+      );
+      wallMesh.position.set(mp.x, h / 2, mp.z);
+      wallMesh.castShadow = true;
+      wallMesh.receiveShadow = true;
+      scene.add(wallMesh);
+
       return {
-        x: ((clientX - rect.left) / Math.max(1, rect.width)) * propsRef.current.map.width,
-        y: ((clientY - rect.top) / Math.max(1, rect.height)) * propsRef.current.map.height,
+        data: mw,
+        baseX: mp.x,
+        z: mp.z,
+        w,
+        h,
+        d,
+        rangeX: mw.travelRangeX * WORLD_SCALE,
+        curX: mp.x,
+        mesh: wallMesh,
       };
+    });
+
+    // 4e. 3D Spring Bounce Pads
+    const bouncePadMeshes = m.bouncePads.map((bp) => {
+      const p = mapToThree(m, bp.x, bp.y);
+      const r = bp.radius * WORLD_SCALE;
+      const g = new THREE.Group();
+      g.position.set(p.x, 0, p.z);
+
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r * 1.12, 0.45, 22),
+        new THREE.MeshStandardMaterial({
+          color: 0x10b981,
+          emissive: 0x34d399,
+          emissiveIntensity: 0.55,
+          roughness: 0.25,
+        })
+      );
+      base.position.y = 0.24;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.72, 0.16, 8, 22),
+        new THREE.MeshBasicMaterial({ color: 0xecfdf5 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.52;
+      g.add(base, ring);
+      scene.add(g);
+      return { data: bp, x: p.x, z: p.z, r, group: g, pulse: 0 };
+    });
+
+    // 4f. 3D Gravity Wells
+    const gravityWellMeshes = m.gravityWells.map((gw) => {
+      const p = mapToThree(m, gw.x, gw.y);
+      const r = gw.radius * WORLD_SCALE;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.55, 0.22, 10, 28),
+        new THREE.MeshBasicMaterial({ color: 0xa78bfa, transparent: true, opacity: 0.65 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(p.x, 0.4, p.z);
+      scene.add(ring);
+      return { data: gw, x: p.x, z: p.z, r, ring };
+    });
+
+    // 4g. 3D Warp Portals
+    const portalEntries = m.portals.map((pt) => {
+      const p = mapToThree(m, pt.x, pt.y);
+      const r = pt.radius * WORLD_SCALE * 1.1;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(r, 0.32, 12, 28),
+        new THREE.MeshStandardMaterial({
+          color: pt.color,
+          emissive: pt.color,
+          emissiveIntensity: 1.15,
+        })
+      );
+      ring.position.set(p.x, r + 1.2, p.z);
+      scene.add(ring);
+      return { data: pt, x: p.x, y: r + 1.2, z: p.z, r, mesh: ring };
+    });
+
+    // 4h. 3D Mid-Air Floating Bonus Rings (+25 pts when flown through!)
+    const ringEntries = m.coins.map((c) => {
+      const p = mapToThree(m, c.x, c.y);
+      const y = (c.elevationY || 46) * WORLD_SCALE;
+      const r = c.radius * WORLD_SCALE;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(r, 0.24, 12, 28),
+        new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.9,
+          metalness: 0.65,
+          roughness: 0.2,
+        })
+      );
+      ring.position.set(p.x, y, p.z);
+      scene.add(ring);
+      return { data: c, x: p.x, y, z: p.z, r, mesh: ring, collected: false };
+    });
+
+    // 4i. 2–3 Glowing Rotating 3D Sabotage Orbs
+    const isPracticeNow = phase === 'practice_1' || phase === 'practice_2';
+    const orbEntries = m.sabotageOrbs.map((o) => {
+      const p = mapToThree(m, o.x, o.y);
+      const y = (o.elevationY || 56) * WORLD_SCALE;
+      const r = o.radius * WORLD_SCALE;
+      const group = new THREE.Group();
+      group.position.set(p.x, y, p.z);
+
+      const core = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(r * 0.78, 1),
+        new THREE.MeshStandardMaterial({
+          color: isPracticeNow ? 0x64748b : 0xd946ef,
+          emissive: isPracticeNow ? 0x334155 : 0xe879f9,
+          emissiveIntensity: isPracticeNow ? 0.3 : 1.25,
+          roughness: 0.15,
+          metalness: 0.35,
+        })
+      );
+      const orbitRing = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 1.15, 0.14, 8, 24),
+        new THREE.MeshBasicMaterial({
+          color: isPracticeNow ? 0x94a3b8 : 0xf5d0fe,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      group.add(core, orbitRing);
+      scene.add(group);
+      return { data: o, x: p.x, y, z: p.z, r, group, orbitRing, hit: false };
+    });
+
+    // ----------------------------------------------------------------------
+    // 5. 3D WOODEN/METALLIC SLINGSHOT RIG AT LAUNCH PAD + ANIMATED 3D WINDSOCK
+    // ----------------------------------------------------------------------
+    const padMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.8, 4.4, 0.55, 8),
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.4 })
+    );
+    padMesh.position.set(0, 0.27, 0);
+    padMesh.receiveShadow = true;
+    scene.add(padMesh);
+
+    const slingGroup = new THREE.Group();
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.78 });
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      metalness: 0.8,
+      roughness: 0.24,
+    });
+    const tipMat = new THREE.MeshStandardMaterial({
+      color: th.accentPrimary,
+      emissive: th.accentPrimary,
+      emissiveIntensity: 0.5,
+      metalness: 0.5,
+    });
+
+    // Stem handle
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.62, 3.1, 12), woodMat);
+    handle.position.set(0, 1.8, 0);
+    handle.castShadow = true;
+    slingGroup.add(handle);
+
+    // Metallic collar
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.58, 0.55, 12), metalMat);
+    collar.position.set(0, 3.15, 0);
+    slingGroup.add(collar);
+
+    // Left & Right Y-Fork arms
+    const forkArmGeo = new THREE.CylinderGeometry(0.32, 0.4, 3.2, 10);
+    const leftArm = new THREE.Mesh(forkArmGeo, woodMat);
+    leftArm.position.set(-1.12, 4.35, 0);
+    leftArm.rotation.z = 0.64;
+    leftArm.castShadow = true;
+    const rightArm = new THREE.Mesh(forkArmGeo, woodMat);
+    rightArm.position.set(1.12, 4.35, 0);
+    rightArm.rotation.z = -0.64;
+    rightArm.castShadow = true;
+    slingGroup.add(leftArm, rightArm);
+
+    const leftTip = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 10), tipMat);
+    leftTip.position.set(-FORK_HALF_W, SLING_Y, 0);
+    const rightTip = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 10), tipMat);
+    rightTip.position.set(FORK_HALF_W, SLING_Y, 0);
+    slingGroup.add(leftTip, rightTip);
+    scene.add(slingGroup);
+
+    // Dynamic 3D Elastic Bands & Leather Pouch
+    const bandMat = new THREE.MeshStandardMaterial({
+      color: 0x22c55e,
+      emissive: 0x22c55e,
+      emissiveIntensity: 0.35,
+      roughness: 0.35,
+    });
+    const bandGeo = new THREE.CylinderGeometry(0.16, 0.16, 1, 8);
+    const leftBand = new THREE.Mesh(bandGeo, bandMat);
+    const rightBand = new THREE.Mesh(bandGeo, bandMat);
+    scene.add(leftBand, rightBand);
+
+    const pouchMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.7, 1.15, 0.5),
+      new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.9 })
+    );
+    scene.add(pouchMesh);
+
+    // 3D Animated Windsock / Flag next to the slingshot launch pad!
+    const windsockBase = new THREE.Group();
+    windsockBase.position.set(6.8, 0, -4.2);
+    const wsPole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 7.6, 8), metalMat);
+    wsPole.position.y = 3.8;
+    wsPole.castShadow = true;
+    windsockBase.add(wsPole);
+
+    const windsockPivot = new THREE.Group();
+    windsockPivot.position.set(0, 7.3, 0);
+    const sockSegments: THREE.Mesh[] = [];
+    for (let sIdx = 0; sIdx < 5; sIdx++) {
+      const seg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56 - sIdx * 0.08, 0.64 - sIdx * 0.08, 0.82, 10, 1, true),
+        new THREE.MeshStandardMaterial({
+          color: sIdx % 2 === 0 ? 0xf97316 : 0xf8fafc,
+          emissive: sIdx % 2 === 0 ? 0xea580c : 0x000000,
+          emissiveIntensity: 0.25,
+          side: THREE.DoubleSide,
+        })
+      );
+      seg.rotation.z = -Math.PI / 2;
+      seg.position.x = 0.5 + sIdx * 0.78;
+      windsockPivot.add(seg);
+      sockSegments.push(seg);
+    }
+    windsockBase.add(windsockPivot);
+    scene.add(windsockBase);
+
+    // ----------------------------------------------------------------------
+    // 6. 3D PROJECTILE, TRAJECTORY DOTS, LANDING RETICLE & WIND STREAKS
+    // ----------------------------------------------------------------------
+    const isHeavyIron = activeDebuff === 'heavy_puck';
+    const ballMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(BALL_RADIUS, 24, 18),
+      new THREE.MeshStandardMaterial({
+        color: isHeavyIron ? 0x334155 : upgrades.heavyCore ? 0x818cf8 : th.accentPrimary,
+        emissive: isHeavyIron ? 0x0f172a : th.accentPrimary,
+        emissiveIntensity: isHeavyIron ? 0.1 : 0.35,
+        metalness: isHeavyIron ? 0.88 : 0.35,
+        roughness: isHeavyIron ? 0.38 : 0.18,
+      })
+    );
+    ballMesh.castShadow = true;
+    ballMesh.position.set(0, SLING_Y, 0);
+    scene.add(ballMesh);
+
+    // Pooled 3D mid-air trajectory dots (up to 56 dots)
+    const MAX_TRAJ_DOTS = 56;
+    const trajDots: THREE.Mesh[] = [];
+    const trajMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.92 });
+    const trajGeo = new THREE.SphereGeometry(0.28, 10, 8);
+    for (let i = 0; i < MAX_TRAJ_DOTS; i++) {
+      const dot = new THREE.Mesh(trajGeo, trajMat);
+      dot.visible = false;
+      scene.add(dot);
+      trajDots.push(dot);
+    }
+
+    // 3D Predicted Landing Ring on ground
+    const landingReticle = new THREE.Mesh(
+      new THREE.TorusGeometry(1.8, 0.14, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.8 })
+    );
+    landingReticle.rotation.x = Math.PI / 2;
+    landingReticle.visible = false;
+    scene.add(landingReticle);
+
+    // 3D Flight Trail Ribbon Dots
+    const TRAIL_MAX = 38;
+    const trailDots: THREE.Mesh[] = [];
+    const trailGeo = new THREE.SphereGeometry(0.36, 8, 6);
+    for (let i = 0; i < TRAIL_MAX; i++) {
+      const td = new THREE.Mesh(
+        trailGeo,
+        new THREE.MeshBasicMaterial({
+          color: th.accentPrimary,
+          transparent: true,
+          opacity: ((i + 1) / TRAIL_MAX) * 0.55,
+        })
+      );
+      td.visible = false;
+      scene.add(td);
+      trailDots.push(td);
+    }
+
+    // Floating 3D Wind Streaks across the valley
+    const windStreaks: Array<{ mesh: THREE.Mesh; speed: number }> = [];
+    const windStreakMat = new THREE.MeshBasicMaterial({
+      color: activeDebuff === 'reverse_wind' ? 0xfb7185 : 0xe0f2fe,
+      transparent: true,
+      opacity: activeDebuff === 'reverse_wind' ? 0.55 : 0.3,
+    });
+    const windStreakGeo = new THREE.BoxGeometry(0.12, 0.12, 4.6);
+    for (let i = 0; i < 24; i++) {
+      const ws = new THREE.Mesh(windStreakGeo, windStreakMat);
+      ws.position.set(
+        (Math.random() - 0.5) * halfW * 1.9,
+        2.4 + Math.random() * 11,
+        nearZ - Math.random() * courseLen
+      );
+      scene.add(ws);
+      windStreaks.push({ mesh: ws, speed: 0.75 + Math.random() * 0.6 });
+    }
+
+    // Seasonal 3D Ambient Particles (Snow / Fireworks Sparks / Petals / Wisps)
+    const PARTICLE_COUNT = 160;
+    const pPositions = new Float32Array(PARTICLE_COUNT * 3);
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      pPositions[i * 3] = (Math.random() - 0.5) * 85;
+      pPositions[i * 3 + 1] = 1 + Math.random() * 34;
+      pPositions[i * 3 + 2] = 12 - Math.random() * 88;
+    }
+    const ambientGeo = new THREE.BufferGeometry();
+    ambientGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    const ambientPoints = new THREE.Points(
+      ambientGeo,
+      new THREE.PointsMaterial({
+        color: th.particleColor,
+        size: th.month === 12 ? 0.55 : 0.45,
+        transparent: true,
+        opacity: 0.78,
+      })
+    );
+    scene.add(ambientPoints);
+
+    // ----------------------------------------------------------------------
+    // 7. SIMULATION STATE & POINTER / TOUCH / WHEEL INPUTS
+    // ----------------------------------------------------------------------
+    const sim = {
+      state: (phase === 'completed' || locked ? 'settled' : 'ready') as
+        | 'ready'
+        | 'dragging'
+        | 'flying'
+        | 'settled',
+      dragStartX: 0,
+      dragStartY: 0,
+      dragDx: 0,
+      dragDy: 0,
+      puckX: 0,
+      puckY: SLING_Y,
+      puckZ: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      bandSnapAmp: 0,
+      bandSnapPhase: 0,
+      portalCooldown: 0,
+      flightTime: 0,
+      time: 0,
+      ringsCollected: 0,
+      orbsHit: 0,
+      trailHistory: [] as Array<{ x: number; y: number; z: number }>,
+      bursts: [] as BurstParticle[],
+      hudTick: 0,
+      eventCounter: 0,
+      lastEvent: null as { id: number; text: string; color: string } | null,
     };
 
-    const spawnBurst = (x: number, y: number, color: string, count = 10, text?: string) => {
-      const s = simRef.current;
+    const burstGeo = new THREE.SphereGeometry(0.28, 8, 6);
+    const spawnBurst = (x: number, y: number, z: number, colorHex: string, count = 12, label?: string) => {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
       for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(burstGeo, mat.clone());
+        mesh.position.set(x, y, z);
+        scene.add(mesh);
         const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
-        const spd = 45 + Math.random() * 140;
-        s.particles.push({
-          x,
-          y,
+        const spd = 4 + Math.random() * 11;
+        sim.bursts.push({
+          mesh,
           vx: Math.cos(ang) * spd,
-          vy: Math.sin(ang) * spd,
+          vy: 5 + Math.random() * 10,
+          vz: Math.sin(ang) * spd,
           age: 0,
-          maxAge: 0.45 + Math.random() * 0.3,
-          size: 2.5 + Math.random() * 2.5,
-          color,
+          maxAge: 0.55 + Math.random() * 0.35,
         });
       }
-      if (text) {
-        s.particles.push({
-          x,
-          y: y - 10,
-          vx: 0,
-          vy: -38,
-          age: 0,
-          maxAge: 0.95,
-          size: 12,
-          color,
-          text,
-        });
+      if (label) {
+        sim.eventCounter += 1;
+        sim.lastEvent = { id: sim.eventCounter, text: label, color: colorHex };
       }
     };
+
+    // Effective 3D Wind acceleration (Aerodynamic Core reduces drift by 75%!)
+    const windSign = activeDebuff === 'reverse_wind' ? -1.45 : 1.0;
+    const rawWindAx = m.windVector.x * WORLD_SCALE * 0.42 * windSign;
+    const rawWindAz = m.windVector.y * WORLD_SCALE * 0.42 * windSign; // +mapY = +Z headwind
+    const aeroFactor = upgrades.heavyCore ? 0.25 : 1.0;
+    const windAx = rawWindAx * aeroFactor;
+    const windAz = rawWindAz * aeroFactor;
+
+    // Aim windsock pole toward the wind vector
+    const windYaw = Math.atan2(-rawWindAz, rawWindAx);
+    windsockPivot.rotation.y = windYaw;
+
+    // Orient wind streaks along wind vector
+    const streakAngle = Math.atan2(rawWindAx, rawWindAz);
+    for (const ws of windStreaks) {
+      ws.mesh.rotation.y = streakAngle;
+    }
+
+    const domEl = renderer.domElement;
 
     const handlePointerDown = (e: PointerEvent) => {
       const { phase: curPhase, locked: isLocked } = propsRef.current;
-      const s = simRef.current;
-      if (isLocked || curPhase === 'completed' || s.state !== 'ready') return;
-      const pt = toCanvasCoords(e.clientX, e.clientY);
-      const dist = Math.hypot(pt.x - s.puckX, pt.y - s.puckY);
-      if (dist <= 95) {
-        canvas.setPointerCapture(e.pointerId);
-        s.state = 'dragging';
-        s.dragX = pt.x;
-        s.dragY = pt.y;
-      }
+      if (isLocked || curPhase === 'completed' || sim.state !== 'ready') return;
+      domEl.setPointerCapture(e.pointerId);
+      sim.state = 'dragging';
+      sim.dragStartX = e.clientX;
+      sim.dragStartY = e.clientY;
+      sim.dragDx = 0;
+      sim.dragDy = 14;
     };
 
     const handlePointerMove = (e: PointerEvent) => {
-      const s = simRef.current;
-      if (s.state !== 'dragging') return;
-      const pt = toCanvasCoords(e.clientX, e.clientY);
-      const dx = pt.x - s.puckX;
-      const dy = pt.y - s.puckY;
+      if (sim.state !== 'dragging') return;
+      const dx = e.clientX - sim.dragStartX;
+      const dy = Math.max(0, e.clientY - sim.dragStartY);
       const d = Math.hypot(dx, dy);
       if (d > MAX_PULL_PX) {
-        s.dragX = s.puckX + (dx / d) * MAX_PULL_PX;
-        s.dragY = s.puckY + (dy / d) * MAX_PULL_PX;
+        sim.dragDx = (dx / d) * MAX_PULL_PX;
+        sim.dragDy = (dy / d) * MAX_PULL_PX;
       } else {
-        s.dragX = pt.x;
-        s.dragY = pt.y;
+        sim.dragDx = dx;
+        sim.dragDy = dy;
       }
     };
 
     const handlePointerUp = (e: PointerEvent) => {
-      const s = simRef.current;
-      if (s.state !== 'dragging') return;
-      if (canvas.hasPointerCapture(e.pointerId)) {
-        canvas.releasePointerCapture(e.pointerId);
+      if (sim.state !== 'dragging') return;
+      if (domEl.hasPointerCapture(e.pointerId)) {
+        domEl.releasePointerCapture(e.pointerId);
       }
-      const pullX = s.puckX - s.dragX;
-      const pullY = s.puckY - s.dragY;
-      const pullDist = Math.hypot(pullX, pullY);
-      if (pullDist < 12) {
-        s.state = 'ready';
+      const launch = computeSlingshot3DLaunch(
+        sim.dragDx,
+        sim.dragDy,
+        arcBiasRef.current,
+        propsRef.current.activeDebuff === 'heavy_puck'
+      );
+      if (launch.forceRatio < 0.1) {
+        sim.state = 'ready';
+        sim.dragDx = 0;
+        sim.dragDy = 0;
         return;
       }
 
-      const ratio = Math.min(1, pullDist / MAX_PULL_PX);
-      const heavyDebuffFactor = propsRef.current.activeDebuff === 'heavy_puck' ? 0.8 : 1;
-      const launchSpeed = ratio * MAX_LAUNCH_SPEED * heavyDebuffFactor;
-      s.vx = (pullX / pullDist) * launchSpeed;
-      s.vy = (pullY / pullDist) * launchSpeed;
-      s.state = 'flying';
-      s.flightTime = 0;
-      s.trail = [{ x: s.puckX, y: s.puckY }];
+      sim.puckX = launch.pouchX;
+      sim.puckY = launch.pouchY;
+      sim.puckZ = launch.pouchZ;
+      sim.vx = launch.vx;
+      sim.vy = launch.vy;
+      sim.vz = launch.vz;
+      sim.state = 'flying';
+      sim.flightTime = 0;
+      sim.bandSnapAmp = 2.6 * launch.forceRatio;
+      sim.bandSnapPhase = 0;
+      sim.trailHistory = [{ x: sim.puckX, y: sim.puckY, z: sim.puckZ }];
+      for (const td of trajDots) td.visible = false;
+      landingReticle.visible = false;
+      spawnBurst(0, SLING_Y, 0, th.accentPrimary, 8);
       propsRef.current.onShotStart?.();
     };
 
-    canvas.addEventListener('pointerdown', handlePointerDown);
-    canvas.addEventListener('pointermove', handlePointerMove);
-    canvas.addEventListener('pointerup', handlePointerUp);
-    canvas.addEventListener('pointercancel', handlePointerUp);
+    const handleWheel = (e: WheelEvent) => {
+      if (sim.state !== 'ready' && sim.state !== 'dragging') return;
+      e.preventDefault();
+      setArcBiasDeg((prev) => clamp(prev + (e.deltaY < 0 ? 2 : -2), -10, 16));
+    };
 
-    const stepPhysics = (dt: number) => {
-      const s = simRef.current;
-      const { map: m, phase: curPhase, upgrades: upg, activeDebuff: debuff } = propsRef.current;
+    domEl.addEventListener('pointerdown', handlePointerDown);
+    domEl.addEventListener('pointermove', handlePointerMove);
+    domEl.addEventListener('pointerup', handlePointerUp);
+    domEl.addEventListener('pointercancel', handlePointerUp);
+    domEl.addEventListener('wheel', handleWheel, { passive: false });
+
+    // ----------------------------------------------------------------------
+    // 8. 60 FPS ANIMATION & 3D PHYSICS LOOP
+    // ----------------------------------------------------------------------
+    let rafId = 0;
+    let lastTs = performance.now();
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+
+    const stepAndRender = (now: number) => {
+      const dt = Math.min(0.035, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      sim.time += dt;
+      if (sim.portalCooldown > 0) sim.portalCooldown = Math.max(0, sim.portalCooldown - dt);
+
+      const { phase: curPhase, upgrades: upg, activeDebuff: debuff } = propsRef.current;
       const isPractice = curPhase === 'practice_1' || curPhase === 'practice_2';
-      const effectiveTargetRadius =
-        debuff === 'shrunk_target' ? Math.round(m.targetRadius * 0.68) : m.targetRadius;
 
-      s.time += dt;
-      if (s.portalCooldown > 0) s.portalCooldown = Math.max(0, s.portalCooldown - dt);
-
-      // Decay bumper pulses
-      for (const [k, v] of s.bumperPulse.entries()) {
-        const next = v - dt * 4;
-        if (next <= 0) s.bumperPulse.delete(k);
-        else s.bumperPulse.set(k, next);
+      // Animate 3D Moving Walls
+      for (const mw of movingWallEntries) {
+        mw.curX = mw.baseX + Math.sin(sim.time * mw.data.speed + mw.data.phase) * mw.rangeX;
+        mw.mesh.position.x = mw.curX;
       }
 
-      // Wind direction (flipped if Reverse Wind debuff active)
-      const windSign = debuff === 'reverse_wind' ? -1 : 1;
-      const windAx = m.windVector.x * windSign;
-      const windAy = m.windVector.y * windSign;
-
-      // Update wind streamlines
-      for (const wl of s.windLines) {
-        wl.x += windAx * 1.5 * wl.speed * dt;
-        wl.y += windAy * 1.5 * wl.speed * dt;
-        if (wl.x < -60) wl.x = m.width + 50;
-        if (wl.x > m.width + 60) wl.x = -50;
-        if (wl.y < -60) wl.y = m.height + 50;
-        if (wl.y > m.height + 60) wl.y = -50;
-      }
-
-      // Update ambient seasonal particles
-      for (const am of s.ambient) {
-        am.phase += dt * 2.2;
-        am.x += (am.vx + windAx * 0.14 + Math.sin(am.phase) * 8) * dt;
-        am.y += am.vy * dt;
-        if (am.y > m.height + 12) {
-          am.y = -10;
-          am.x = Math.random() * m.width;
+      // Animate 3D Floating Bonus Rings, Sabotage Orbs, Portals & Gravity Wells
+      for (const re of ringEntries) {
+        if (!re.collected) {
+          re.mesh.rotation.y = sim.time * 1.6 + re.x;
+          re.mesh.position.y = re.y + Math.sin(sim.time * 2.5 + re.z) * 0.45;
         }
-        if (am.x < -12) am.x = m.width + 10;
-        if (am.x > m.width + 12) am.x = -10;
       }
+      for (const oe of orbEntries) {
+        if (!oe.hit) {
+          oe.group.rotation.y = sim.time * 1.8;
+          oe.orbitRing.rotation.x = sim.time * 2.4;
+          oe.group.position.y = oe.y + Math.sin(sim.time * 2.8 + oe.x) * 0.55;
+        }
+      }
+      for (const pe of portalEntries) {
+        pe.mesh.rotation.z = sim.time * 2.2;
+      }
+      for (const gwe of gravityWellMeshes) {
+        const s = 0.75 + 0.35 * Math.sin(sim.time * 3);
+        gwe.ring.scale.set(s, s, 1);
+      }
+      for (const bp of bouncePadMeshes) {
+        if (bp.pulse > 0) {
+          bp.pulse = Math.max(0, bp.pulse - dt * 4);
+          bp.group.scale.set(1 + bp.pulse * 0.25, 1 + bp.pulse * 0.5, 1 + bp.pulse * 0.25);
+        }
+      }
+
+      // Animate 3D Windsock fluttering dynamically with wind speed
+      const windMag = Math.hypot(rawWindAx, rawWindAz);
+      const flutterFreq = 5 + windMag * 2.2;
+      const liftRatio = clamp(windMag / 4.2, 0.25, 1.0);
+      sockSegments.forEach((seg, idx) => {
+        const wave = Math.sin(sim.time * flutterFreq - idx * 0.9) * (0.12 + idx * 0.04);
+        seg.position.y = -(1 - liftRatio) * idx * 0.28 + wave;
+        seg.position.z = Math.cos(sim.time * (flutterFreq * 0.7) - idx * 0.7) * (0.08 + idx * 0.03);
+      });
+
+      // Animate floating 3D Wind Streaks
+      const wxVel = rawWindAx * 3.6;
+      const wzVel = rawWindAz * 3.6;
+      for (const ws of windStreaks) {
+        ws.mesh.position.x += wxVel * ws.speed * dt;
+        ws.mesh.position.z += wzVel * ws.speed * dt;
+        if (ws.mesh.position.x < -halfW * 1.1) ws.mesh.position.x = halfW * 1.1;
+        if (ws.mesh.position.x > halfW * 1.1) ws.mesh.position.x = -halfW * 1.1;
+        if (ws.mesh.position.z < farZ - 4) ws.mesh.position.z = nearZ + 4;
+        if (ws.mesh.position.z > nearZ + 4) ws.mesh.position.z = farZ - 4;
+      }
+
+      // Animate seasonal 3D ambient particles
+      const posAttr = ambientGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        let px = posAttr.getX(i) + rawWindAx * 0.55 * dt;
+        let py = posAttr.getY(i) - (th.month === 1 ? -1.4 : 2.2) * dt;
+        let pz = posAttr.getZ(i) + rawWindAz * 0.55 * dt;
+        if (py < 0.5) py = 32;
+        if (py > 35) py = 1.5;
+        if (px < -45) px = 45;
+        if (px > 45) px = -45;
+        posAttr.setXYZ(i, px, py, pz);
+      }
+      posAttr.needsUpdate = true;
 
       // Update burst particles
-      for (let i = s.particles.length - 1; i >= 0; i--) {
-        const p = s.particles[i];
-        p.age += dt;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        if (!p.text) {
-          p.vx *= 0.94;
-          p.vy *= 0.94;
+      for (let i = sim.bursts.length - 1; i >= 0; i--) {
+        const b = sim.bursts[i];
+        b.age += dt;
+        b.vy -= 26 * dt;
+        b.mesh.position.x += b.vx * dt;
+        b.mesh.position.y = Math.max(0.2, b.mesh.position.y + b.vy * dt);
+        b.mesh.position.z += b.vz * dt;
+        const mat = b.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = Math.max(0, 1 - b.age / b.maxAge);
+        if (b.age >= b.maxAge) {
+          scene.remove(b.mesh);
+          mat.dispose();
+          sim.bursts.splice(i, 1);
         }
-        if (p.age >= p.maxAge) s.particles.splice(i, 1);
       }
 
-      if (s.state !== 'flying') return;
+      // Slingshot band elastic snap decay
+      if (sim.bandSnapAmp > 0.04) {
+        sim.bandSnapPhase += dt * 34;
+        sim.bandSnapAmp *= Math.exp(-7 * dt);
+      } else {
+        sim.bandSnapAmp = 0;
+      }
 
-      // Sub-step physics for super accurate ricochets & obstacle collisions
-      const subSteps = 3;
-      const subDt = dt / subSteps;
-      s.flightTime += dt;
+      // Slingshot & Real-time 3D Parabolic Trajectory Arc Preview
+      const activeLaunch =
+        sim.state === 'dragging'
+          ? computeSlingshot3DLaunch(sim.dragDx, sim.dragDy, arcBiasRef.current, debuff === 'heavy_puck')
+          : null;
 
-      for (let step = 0; step < subSteps; step++) {
-        // 1. Directional Wind Force (ignored if player owns Heavy Core!)
-        if (!upg.heavyCore) {
-          s.vx += windAx * subDt;
-          s.vy += windAy * subDt;
-        }
+      if (activeLaunch) {
+        const yawTilt = -(activeLaunch.yawDeg * Math.PI) / 180 * 0.45;
+        slingGroup.rotation.y = yawTilt;
+        pouchMesh.position.set(activeLaunch.pouchX, activeLaunch.pouchY, activeLaunch.pouchZ);
+        ballMesh.position.set(activeLaunch.pouchX, activeLaunch.pouchY, activeLaunch.pouchZ - 0.55);
 
-        // 2. Gravity Wells
-        for (const gw of m.gravityWells) {
-          const dx = gw.x - s.puckX;
-          const dy = gw.y - s.puckY;
-          const dist = Math.hypot(dx, dy);
-          if (dist < gw.radius && dist > 8) {
-            const pull = gw.strength * (1 - dist / gw.radius);
-            s.vx += (dx / dist) * pull * subDt;
-            s.vy += (dy / dist) * pull * subDt;
+        const colHex = powerColorHex(activeLaunch.forceRatio);
+        bandMat.color.set(colHex);
+        bandMat.emissive.set(colHex);
+        trajMat.color.set(colHex);
+
+        // Update 3D parabolic dotted trajectory arc
+        const dotCount = upg.extendedAim ? MAX_TRAJ_DOTS : 24;
+        let sx = activeLaunch.pouchX;
+        let sy = activeLaunch.pouchY;
+        let sz = activeLaunch.pouchZ;
+        let svx = activeLaunch.vx;
+        let svy = activeLaunch.vy;
+        let svz = activeLaunch.vz;
+        const grav = debuff === 'heavy_puck' ? GRAVITY * 1.24 : GRAVITY;
+        const stepDt = 0.055;
+        let firstLanding: { x: number; z: number } | null = null;
+
+        for (let i = 0; i < MAX_TRAJ_DOTS; i++) {
+          const dot = trajDots[i];
+          if (i >= dotCount || activeLaunch.forceRatio < 0.08) {
+            dot.visible = false;
+            continue;
           }
-        }
+          const grounded = sy <= BALL_RADIUS + 0.15;
+          svx += windAx * (grounded ? 0.35 : 1.0) * stepDt;
+          svz += windAz * (grounded ? 0.35 : 1.0) * stepDt;
+          svy -= grav * stepDt;
+          const damp = Math.exp(-(grounded ? 1.55 : 0.14) * stepDt);
+          svx *= damp;
+          svz *= damp;
+          sx += svx * stepDt;
+          sy += svy * stepDt;
+          sz += svz * stepDt;
 
-        // 3. Magnet Rim Upgrade (gentle attraction toward bullseye when gliding nearby!)
-        if (upg.magnetRim) {
-          const dx = m.targetPos.x - s.puckX;
-          const dy = m.targetPos.y - s.puckY;
-          const dist = Math.hypot(dx, dy);
-          const speed = Math.hypot(s.vx, s.vy);
-          if (dist < effectiveTargetRadius * 1.48 && dist > 4 && speed < 340) {
-            const pull = 220 * (1 - dist / (effectiveTargetRadius * 1.48));
-            s.vx += (dx / dist) * pull * subDt;
-            s.vy += (dy / dist) * pull * subDt;
+          if (sy < BALL_RADIUS) {
+            sy = BALL_RADIUS;
+            if (!firstLanding) firstLanding = { x: sx, z: sz };
+            svy = Math.abs(svy) > 3.2 ? -svy * 0.48 : 0;
           }
-        }
-
-        // 4. Surface Patch Drag Multiplier (Ice, Sand, Puddles) + Heavy Puck Debuff
-        let dragMult = debuff === 'heavy_puck' ? 1.38 : 1.0;
-        for (const patch of m.patches) {
-          const nx = (s.puckX - patch.x) / patch.rx;
-          const ny = (s.puckY - patch.y) / patch.ry;
-          if (nx * nx + ny * ny <= 1) {
-            dragMult *= patch.dragMultiplier;
-            break;
+          if (upg.extendedAim) {
+            if (sx - BALL_RADIUS < -halfW) {
+              sx = -halfW + BALL_RADIUS;
+              svx = Math.abs(svx) * 0.8;
+            } else if (sx + BALL_RADIUS > halfW) {
+              sx = halfW - BALL_RADIUS;
+              svx = -Math.abs(svx) * 0.8;
+            }
+            if (sz - BALL_RADIUS < farZ) {
+              sz = farZ + BALL_RADIUS;
+              svz = Math.abs(svz) * 0.8;
+            }
           }
+
+          dot.position.set(sx, sy, sz);
+          const sc = lerp(1.1, 0.45, i / dotCount);
+          dot.scale.setScalar(sc);
+          dot.visible = true;
         }
 
-        // 5. Speed Booster Pads
-        for (const boost of m.boosters) {
-          if (
-            Math.abs(s.puckX - boost.x) <= boost.width * 0.65 &&
-            Math.abs(s.puckY - boost.y) <= boost.height * 0.85
-          ) {
-            s.vx += Math.cos(boost.angle) * boost.boostStrength * subDt * 3.4;
-            s.vy += Math.sin(boost.angle) * boost.boostStrength * subDt * 3.4;
+        if (firstLanding) {
+          landingReticle.position.set(firstLanding.x, 0.2, firstLanding.z);
+          landingReticle.visible = true;
+        } else {
+          landingReticle.visible = false;
+        }
+      } else {
+        slingGroup.rotation.y = lerp(slingGroup.rotation.y, 0, Math.min(1, dt * 8));
+        const snapZ = Math.sin(sim.bandSnapPhase) * sim.bandSnapAmp;
+        pouchMesh.position.set(0, SLING_Y - 0.15, snapZ);
+        if (sim.state === 'ready') {
+          ballMesh.position.set(0, SLING_Y + Math.sin(sim.time * 3) * 0.12, -0.3);
+        }
+        bandMat.color.set('#f59e0b');
+        bandMat.emissive.set('#d97706');
+      }
+
+      // Position dynamic 3D elastic bands between rotated fork tips and pouch
+      leftTip.getWorldPosition(tmpA);
+      tmpB.copy(pouchMesh.position);
+      positionBandCylinder(leftBand, tmpA, tmpB);
+      rightTip.getWorldPosition(tmpA);
+      positionBandCylinder(rightBand, tmpA, tmpB);
+
+      // 3D Projectile Physics Integration while flying
+      if (sim.state === 'flying') {
+        const subSteps = 3;
+        const subDt = dt / subSteps;
+        sim.flightTime += dt;
+
+        for (let step = 0; step < subSteps; step++) {
+          const grounded = sim.puckY <= BALL_RADIUS + 0.18;
+
+          // 3D Wind Drift
+          const wf = grounded ? 0.35 : 1.0;
+          sim.vx += windAx * wf * subDt;
+          sim.vz += windAz * wf * subDt;
+
+          // Gravity Wells
+          for (const gw of gravityWellMeshes) {
+            const dx = gw.x - sim.puckX;
+            const dz = gw.z - sim.puckZ;
+            const dist = Math.hypot(dx, dz);
+            if (dist < gw.r && dist > 0.6) {
+              const pull = gw.data.strength * WORLD_SCALE * (1 - dist / gw.r);
+              sim.vx += (dx / dist) * pull * subDt;
+              sim.vz += (dz / dist) * pull * subDt;
+            }
           }
-        }
 
-        // Apply friction drag
-        const baseDrag = 1.05 * dragMult;
-        const damp = Math.exp(-baseDrag * subDt);
-        s.vx *= damp;
-        s.vy *= damp;
+          // Target Magnet Upgrade
+          if (upg.magnetRim) {
+            const dx = targetPos.x - sim.puckX;
+            const dz = targetPos.z - sim.puckZ;
+            const dist = Math.hypot(dx, dz);
+            const hSpd = Math.hypot(sim.vx, sim.vz);
+            if (dist < effectiveTargetRadius * 1.55 && dist > 0.25 && hSpd < 24) {
+              const pull = 20 * (1 - dist / (effectiveTargetRadius * 1.55));
+              sim.vx += (dx / dist) * pull * subDt;
+              sim.vz += (dz / dist) * pull * subDt;
+            }
+          }
 
-        // Integrate position
-        s.puckX += s.vx * subDt;
-        s.puckY += s.vy * subDt;
-
-        // 6. Elastic Wall Ricochets
-        const wallRestitution = 0.84;
-        if (s.puckX - PUCK_RADIUS < 10) {
-          s.puckX = 10 + PUCK_RADIUS;
-          s.vx = Math.abs(s.vx) * wallRestitution;
-          spawnBurst(s.puckX - PUCK_RADIUS, s.puckY, propsRef.current.theme.accentPrimary, 6);
-        } else if (s.puckX + PUCK_RADIUS > m.width - 10) {
-          s.puckX = m.width - 10 - PUCK_RADIUS;
-          s.vx = -Math.abs(s.vx) * wallRestitution;
-          spawnBurst(s.puckX + PUCK_RADIUS, s.puckY, propsRef.current.theme.accentPrimary, 6);
-        }
-        if (s.puckY - PUCK_RADIUS < 10) {
-          s.puckY = 10 + PUCK_RADIUS;
-          s.vy = Math.abs(s.vy) * wallRestitution;
-          spawnBurst(s.puckX, s.puckY - PUCK_RADIUS, propsRef.current.theme.accentPrimary, 6);
-        } else if (s.puckY + PUCK_RADIUS > m.height - 10) {
-          s.puckY = m.height - 10 - PUCK_RADIUS;
-          s.vy = -Math.abs(s.vy) * wallRestitution;
-          spawnBurst(s.puckX, s.puckY + PUCK_RADIUS, propsRef.current.theme.accentPrimary, 6);
-        }
-
-        // 7. Radial Bumper Knockbacks
-        for (const bmp of m.bumpers) {
-          const dx = s.puckX - bmp.x;
-          const dy = s.puckY - bmp.y;
-          const dist = Math.hypot(dx, dy);
-          const minDist = PUCK_RADIUS + bmp.radius;
-          if (dist < minDist && dist > 0.001) {
-            const nx = dx / dist;
-            const ny = dy / dist;
-            s.puckX = bmp.x + nx * (minDist + 0.5);
-            s.puckY = bmp.y + ny * (minDist + 0.5);
-            const dot = s.vx * nx + s.vy * ny;
-            if (dot < 0) {
-              s.vx = (s.vx - 2 * dot * nx) * bmp.restitution;
-              s.vy = (s.vy - 2 * dot * ny) * bmp.restitution;
-              // Minimum lively bounce impulse on high-bounce bumpers
-              const spd = Math.hypot(s.vx, s.vy);
-              const minKick = bmp.style === 'heart' ? 280 : 185;
-              if (spd < minKick) {
-                s.vx = nx * minKick;
-                s.vy = ny * minKick;
+          // Floor Patches (Ice / Sand / Puddle) & Speed Boosters
+          let dragMult = debuff === 'heavy_puck' ? 1.35 : 1.0;
+          const mapPos = threeToMap(m, sim.puckX, sim.puckZ);
+          if (sim.puckY <= BALL_RADIUS + 0.6) {
+            for (const patch of m.patches) {
+              const nx = (mapPos.mx - patch.x) / patch.rx;
+              const ny = (mapPos.my - patch.y) / patch.ry;
+              if (nx * nx + ny * ny <= 1) {
+                dragMult *= patch.dragMultiplier;
+                break;
               }
-              s.bumperPulse.set(bmp.id, 1);
+            }
+            for (const boost of m.boosters) {
+              if (
+                Math.abs(mapPos.mx - boost.x) <= boost.width * 0.72 &&
+                Math.abs(mapPos.my - boost.y) <= boost.height * 0.92
+              ) {
+                sim.vx += Math.cos(boost.angle) * boost.boostStrength * WORLD_SCALE * subDt * 2.6;
+                sim.vz += Math.sin(boost.angle) * boost.boostStrength * WORLD_SCALE * subDt * 2.6;
+              }
+            }
+          }
+
+          // Gravity + Air Drag / Rolling Friction
+          const grav = debuff === 'heavy_puck' ? GRAVITY * 1.24 : GRAVITY;
+          sim.vy -= grav * subDt;
+          const hDrag = grounded ? 1.55 * dragMult : 0.14 * (debuff === 'heavy_puck' ? 1.15 : 1);
+          const damp = Math.exp(-hDrag * subDt);
+          sim.vx *= damp;
+          sim.vz *= damp;
+
+          sim.puckX += sim.vx * subDt;
+          sim.puckY += sim.vy * subDt;
+          sim.puckZ += sim.vz * subDt;
+
+          // Floor Bounce (icy December surface bounces livelier!)
+          const floorRest = th.month === 12 ? 0.56 : 0.46;
+          if (sim.puckY < BALL_RADIUS) {
+            sim.puckY = BALL_RADIUS;
+            if (Math.abs(sim.vy) > 3.2) {
+              sim.vy = -sim.vy * floorRest;
+              spawnBurst(sim.puckX, 0.3, sim.puckZ, th.accentSecondary, 6);
+            } else {
+              sim.vy = 0;
+            }
+          }
+
+          // 3D Spring Bounce Pads
+          if (sim.puckY <= BALL_RADIUS + 1.0) {
+            for (const bp of bouncePadMeshes) {
+              const d = Math.hypot(sim.puckX - bp.x, sim.puckZ - bp.z);
+              if (d < bp.r + BALL_RADIUS * 0.6 && sim.vy <= 8) {
+                sim.vy = bp.data.upwardImpulse * WORLD_SCALE;
+                sim.vz -= bp.data.forwardBoost * WORLD_SCALE * 0.65;
+                bp.pulse = 1;
+                spawnBurst(bp.x, 0.8, bp.z, '#34d399', 12, 'BOUNCE!');
+              }
+            }
+          }
+
+          // Outer 3D Barrier Rails Ricochets
+          const wallRest = 0.8;
+          if (sim.puckX - BALL_RADIUS < -halfW) {
+            sim.puckX = -halfW + BALL_RADIUS;
+            sim.vx = Math.abs(sim.vx) * wallRest;
+            spawnBurst(sim.puckX, sim.puckY, sim.puckZ, th.accentPrimary, 6);
+          } else if (sim.puckX + BALL_RADIUS > halfW) {
+            sim.puckX = halfW - BALL_RADIUS;
+            sim.vx = -Math.abs(sim.vx) * wallRest;
+            spawnBurst(sim.puckX, sim.puckY, sim.puckZ, th.accentPrimary, 6);
+          }
+          if (sim.puckZ - BALL_RADIUS < farZ) {
+            sim.puckZ = farZ + BALL_RADIUS;
+            sim.vz = Math.abs(sim.vz) * wallRest;
+            spawnBurst(sim.puckX, sim.puckY, sim.puckZ, th.accentPrimary, 6);
+          } else if (sim.puckZ + BALL_RADIUS > nearZ) {
+            sim.puckZ = nearZ - BALL_RADIUS;
+            sim.vz = -Math.abs(sim.vz) * wallRest;
+            spawnBurst(sim.puckX, sim.puckY, sim.puckZ, th.accentPrimary, 6);
+          }
+
+          // 3D Pillars / Bumpers Collision (height = 7.4; high arcs fly cleanly over!)
+          if (sim.puckY <= 7.6 + BALL_RADIUS * 0.4) {
+            for (const bmp of m.bumpers) {
+              const bp = mapToThree(m, bmp.x, bmp.y);
+              const r = bmp.radius * WORLD_SCALE;
+              const dx = sim.puckX - bp.x;
+              const dz = sim.puckZ - bp.z;
+              const dist = Math.hypot(dx, dz);
+              const minDist = BALL_RADIUS + r;
+              if (dist < minDist && dist > 0.001) {
+                const nx = dx / dist;
+                const nz = dz / dist;
+                sim.puckX = bp.x + nx * (minDist + 0.06);
+                sim.puckZ = bp.z + nz * (minDist + 0.06);
+                const dot = sim.vx * nx + sim.vz * nz;
+                if (dot < 0) {
+                  sim.vx = (sim.vx - 2 * dot * nx) * bmp.restitution;
+                  sim.vz = (sim.vz - 2 * dot * nz) * bmp.restitution;
+                  sim.vy = Math.max(sim.vy, 9);
+                  spawnBurst(sim.puckX, sim.puckY, sim.puckZ, bmp.style === 'heart' ? '#fb7185' : th.accentSecondary, 10);
+                }
+              }
+            }
+          }
+
+          // 3D Moving Walls Collision
+          for (const mw of movingWallEntries) {
+            if (sim.puckY <= mw.h + BALL_RADIUS * 0.4) {
+              const halfWallW = mw.w / 2 + BALL_RADIUS;
+              const halfWallD = mw.d / 2 + BALL_RADIUS;
+              const dx = sim.puckX - mw.curX;
+              const dz = sim.puckZ - mw.z;
+              if (Math.abs(dx) < halfWallW && Math.abs(dz) < halfWallD) {
+                if (halfWallD - Math.abs(dz) < halfWallW - Math.abs(dx)) {
+                  sim.puckZ = mw.z + (dz >= 0 ? halfWallD : -halfWallD);
+                  sim.vz = -sim.vz * 0.78;
+                } else {
+                  sim.puckX = mw.curX + (dx >= 0 ? halfWallW : -halfWallW);
+                  sim.vx = -sim.vx * 0.78;
+                }
+                spawnBurst(sim.puckX, sim.puckY, sim.puckZ, th.accentSecondary, 9, 'WALL HIT');
+              }
+            }
+          }
+
+          // 3D Warp Portals
+          if (sim.portalCooldown <= 0 && portalEntries.length >= 2) {
+            for (const pe of portalEntries) {
+              const d = Math.hypot(sim.puckX - pe.x, sim.puckY - pe.y, sim.puckZ - pe.z);
+              if (d < pe.r + BALL_RADIUS * 0.7) {
+                const exit = portalEntries.find((e) => e.data.id === pe.data.pairId);
+                if (exit) {
+                  spawnBurst(pe.x, pe.y, pe.z, pe.data.color, 14, 'WARP!');
+                  sim.puckX = exit.x;
+                  sim.puckY = Math.max(exit.y, 3.6);
+                  sim.puckZ = exit.z;
+                  sim.vy = Math.max(sim.vy, 9);
+                  sim.portalCooldown = 0.65;
+                  spawnBurst(exit.x, exit.y, exit.z, exit.data.color, 14);
+                  break;
+                }
+              }
+            }
+          }
+
+          // 3D Mid-Air Floating Bonus Rings (+25 pts!)
+          for (const re of ringEntries) {
+            if (re.collected) continue;
+            const d = Math.hypot(
+              sim.puckX - re.x,
+              sim.puckY - re.mesh.position.y,
+              sim.puckZ - re.z
+            );
+            if (d < re.r + BALL_RADIUS * 1.05) {
+              re.collected = true;
+              re.mesh.visible = false;
+              sim.ringsCollected += 1;
+              spawnBurst(re.x, re.mesh.position.y, re.z, '#facc15', 14, isPractice ? 'RING!' : '+25 RING!');
+            }
+          }
+
+          // 3D Floating Glowing Sabotage Orbs
+          for (const oe of orbEntries) {
+            if (oe.hit) continue;
+            const d = Math.hypot(
+              sim.puckX - oe.x,
+              sim.puckY - oe.group.position.y,
+              sim.puckZ - oe.z
+            );
+            if (d < oe.r + BALL_RADIUS * 1.15) {
+              oe.hit = true;
+              oe.group.visible = false;
+              sim.orbsHit += 1;
               spawnBurst(
-                bmp.x + nx * bmp.radius,
-                bmp.y + ny * bmp.radius,
-                bmp.style === 'heart' ? '#fb7185' : propsRef.current.theme.accentPrimary,
-                10,
-                bmp.style === 'heart' ? 'BOING!' : undefined
+                oe.x,
+                oe.group.position.y,
+                oe.z,
+                isPractice ? '#94a3b8' : '#e879f9',
+                18,
+                isPractice ? 'ORB (Practice)' : 'SABOTAGE ORB!'
               );
             }
           }
         }
 
-        // 8. Linked Warp Portals (Oct / Nov)
-        if (s.portalCooldown <= 0) {
-          for (const portal of m.portals) {
-            const dist = Math.hypot(s.puckX - portal.x, s.puckY - portal.y);
-            if (dist < portal.radius + PUCK_RADIUS * 0.5) {
-              spawnBurst(portal.x, portal.y, portal.color, 14, 'WARP!');
-              s.puckX = portal.exitX;
-              s.puckY = portal.exitY;
-              s.portalCooldown = 0.42;
-              spawnBurst(portal.exitX, portal.exitY, portal.color, 14);
-              break;
-            }
+        // Update 3D ball transform & trail
+        ballMesh.position.set(sim.puckX, sim.puckY, sim.puckZ);
+        ballMesh.rotation.x -= sim.vz * dt * 0.45;
+        ballMesh.rotation.z -= sim.vx * dt * 0.45;
+
+        sim.trailHistory.push({ x: sim.puckX, y: sim.puckY, z: sim.puckZ });
+        if (sim.trailHistory.length > TRAIL_MAX) sim.trailHistory.shift();
+        for (let i = 0; i < TRAIL_MAX; i++) {
+          const td = trailDots[i];
+          const pt = sim.trailHistory[i];
+          if (pt) {
+            td.position.set(pt.x, pt.y, pt.z);
+            td.scale.setScalar(0.35 + (i / TRAIL_MAX) * 0.75);
+            td.visible = true;
+          } else {
+            td.visible = false;
           }
         }
 
-        // 9. Bonus Coins Pickup
-        for (const coin of m.coins) {
-          if (s.collectedCoinIds.has(coin.id)) continue;
-          if (Math.hypot(s.puckX - coin.x, s.puckY - coin.y) <= PUCK_RADIUS + coin.radius) {
-            s.collectedCoinIds.add(coin.id);
-            spawnBurst(coin.x, coin.y, '#facc15', 10, isPractice ? 'COIN' : `+${coin.value}`);
-          }
-        }
+        // Settle detection
+        const hSpd = Math.hypot(sim.vx, sim.vz);
+        const isSettled =
+          (sim.puckY <= BALL_RADIUS + 0.16 && Math.abs(sim.vy) < 1.8 && hSpd < 1.1 && sim.flightTime > 0.45) ||
+          sim.flightTime > 9.0;
 
-        // 10. Sabotage Orbs (ONLY active on Final Official Shot!)
-        for (const orb of m.sabotageOrbs) {
-          if (s.hitOrbIds.has(orb.id)) continue;
-          if (Math.hypot(s.puckX - orb.x, s.puckY - orb.y) <= PUCK_RADIUS + orb.radius) {
-            s.hitOrbIds.add(orb.id);
-            spawnBurst(
-              orb.x,
-              orb.y,
-              isPractice ? '#94a3b8' : '#e879f9',
-              14,
-              isPractice ? 'PRACTICE ORB' : 'SABOTAGE!'
-            );
-          }
+        if (isSettled) {
+          sim.vx = 0;
+          sim.vy = 0;
+          sim.vz = 0;
+          sim.puckY = BALL_RADIUS;
+          ballMesh.position.y = BALL_RADIUS;
+          sim.state = 'settled';
+
+          const distMapPx = Math.round(
+            Math.hypot(sim.puckX - targetPos.x, sim.puckZ - targetPos.z) / WORLD_SCALE
+          );
+          const scored = calculateShotScore(
+            distMapPx,
+            effectiveTargetRadius / WORLD_SCALE,
+            sim.ringsCollected
+          );
+
+          spawnBurst(
+            sim.puckX,
+            1.6,
+            sim.puckZ,
+            scored.bullseyeScore >= 180 ? '#facc15' : th.accentPrimary,
+            20,
+            scored.landedRing
+          );
+
+          propsRef.current.onShotComplete({
+            isPractice,
+            distancePx: distMapPx,
+            bullseyeScore: isPractice ? 0 : scored.bullseyeScore,
+            coinsCollected: sim.ringsCollected,
+            coinBonus: isPractice ? 0 : scored.coinBonus,
+            totalScore: isPractice ? 0 : scored.totalScore,
+            sabotageOrbsHit: isPractice ? 0 : sim.orbsHit,
+            landedRing: scored.landedRing,
+          });
         }
       }
 
-      // Record sleek flight trail
-      s.trail.push({ x: s.puckX, y: s.puckY });
-      if (s.trail.length > 26) s.trail.shift();
+      // --------------------------------------------------------------------
+      // SMOOTH 3RD-PERSON OVER-THE-SHOULDER & CHASE CAMERA
+      // --------------------------------------------------------------------
+      const desiredCam = new THREE.Vector3(0, 9.4, 12.6);
+      const desiredLook = new THREE.Vector3(0, 3.6, -28);
 
-      // Check stopping condition
-      const speed = Math.hypot(s.vx, s.vy);
-      if ((speed < 14 && s.flightTime > 0.35) || s.flightTime > 9.5) {
-        s.vx = 0;
-        s.vy = 0;
-        s.state = 'settled';
-
-        const distToBullseye = Math.round(
-          Math.hypot(s.puckX - m.targetPos.x, s.puckY - m.targetPos.y)
+      if (activeLaunch) {
+        desiredCam.set(
+          activeLaunch.pouchX * 0.65,
+          9.0 - activeLaunch.forceRatio * 0.7,
+          12.8 + activeLaunch.forceRatio * 2.2
         );
-        const scoreInfo = calculateShotScore(
-          distToBullseye,
-          effectiveTargetRadius,
-          s.collectedCoinIds.size
+        desiredLook.set(-activeLaunch.pouchX * 5.2, 4.2 + (activeLaunch.pitchDeg - 22) * 0.25, -34);
+      } else if (sim.state === 'flying') {
+        desiredCam.set(
+          clamp(sim.puckX * 0.78, -22, 22),
+          clamp(sim.puckY + 6.4, 6.2, 24),
+          clamp(sim.puckZ + 14.5, farZ + 10, 14)
         );
-
-        spawnBurst(
-          s.puckX,
-          s.puckY,
-          scoreInfo.landedRing === 'BULLSEYE!' ? '#22c55e' : propsRef.current.theme.accentPrimary,
-          18,
-          isPractice ? `${scoreInfo.landedRing} (Practice)` : `+${scoreInfo.totalScore} PTS!`
+        desiredLook.set(sim.puckX * 0.85, Math.max(1.2, sim.puckY * 0.65), sim.puckZ - 9);
+      } else if (sim.state === 'settled' && sim.flightTime > 0.1) {
+        desiredCam.set(
+          clamp((sim.puckX + targetPos.x) * 0.5, -20, 20),
+          11.2,
+          clamp(Math.max(sim.puckZ, targetPos.z) + 15.5, farZ + 12, 12)
         );
+        desiredLook.set(
+          (sim.puckX + targetPos.x) * 0.5,
+          1.2,
+          (sim.puckZ + targetPos.z) * 0.5
+        );
+      }
 
-        propsRef.current.onShotComplete({
-          isPractice,
-          distancePx: distToBullseye,
-          bullseyeScore: isPractice ? 0 : scoreInfo.bullseyeScore,
-          coinsCollected: s.collectedCoinIds.size,
-          coinBonus: isPractice ? 0 : scoreInfo.coinBonus,
-          totalScore: isPractice ? 0 : scoreInfo.totalScore,
-          sabotageOrbsHit: isPractice ? 0 : s.hitOrbIds.size,
-          landedRing: scoreInfo.landedRing,
+      const camSmooth = 1 - Math.exp(-5.4 * dt);
+      camPos.lerp(desiredCam, camSmooth);
+      camLook.lerp(desiredLook, camSmooth);
+      camera.position.copy(camPos);
+      camera.lookAt(camLook);
+
+      renderer.render(scene, camera);
+
+      // Throttled HUD updates (~15 Hz) so React never slows down WebGL 60 FPS
+      sim.hudTick += dt;
+      if (sim.hudTick >= 0.065) {
+        sim.hudTick = 0;
+        setHud({
+          dragging: Boolean(activeLaunch),
+          forcePct: activeLaunch ? Math.round(activeLaunch.forceRatio * 100) : 0,
+          yawDeg: activeLaunch ? Math.round(activeLaunch.yawDeg) : 0,
+          pitchDeg: activeLaunch ? Math.round(activeLaunch.pitchDeg) : Math.round(24 + arcBiasRef.current),
+          windSpeed: Math.round(windMag * 5.2),
+          windDirLabel: compassLabel(rawWindAx, rawWindAz),
+          ringsHit: sim.ringsCollected,
+          orbsHit: sim.orbsHit,
+          floatingEvent: sim.lastEvent,
         });
       }
+
+      rafId = requestAnimationFrame(stepAndRender);
     };
 
-    const draw = () => {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const s = simRef.current;
-      const { map: m, theme: th, phase: curPhase, upgrades: upg, activeDebuff: debuff } =
-        propsRef.current;
-      const isPractice = curPhase === 'practice_1' || curPhase === 'practice_2';
-      const effectiveTargetRadius =
-        debuff === 'shrunk_target' ? Math.round(m.targetRadius * 0.68) : m.targetRadius;
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.floor(m.width * dpr);
-      const targetH = Math.floor(m.height * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // 1. Vibrant Seasonal Arena Backdrop
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, m.height);
-      bgGrad.addColorStop(0, th.bgGradient[0]);
-      bgGrad.addColorStop(1, th.bgGradient[1]);
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, m.width, m.height);
-
-      // Subtle grid lines
-      ctx.strokeStyle = th.gridColor;
-      ctx.lineWidth = 1;
-      for (let gx = 40; gx < m.width; gx += 40) {
-        ctx.beginPath();
-        ctx.moveTo(gx, 10);
-        ctx.lineTo(gx, m.height - 10);
-        ctx.stroke();
-      }
-      for (let gy = 40; gy < m.height; gy += 40) {
-        ctx.beginPath();
-        ctx.moveTo(10, gy);
-        ctx.lineTo(m.width - 10, gy);
-        ctx.stroke();
-      }
-
-      // Arena glowing border frame
-      ctx.strokeStyle = th.arenaBorder;
-      ctx.lineWidth = 4;
-      ctx.strokeRect(10, 10, m.width - 20, m.height - 20);
-
-      // 2. Animated Wind Current Particle Lines
-      const windSign = debuff === 'reverse_wind' ? -1 : 1;
-      const windAng = Math.atan2(m.windVector.y * windSign, m.windVector.x * windSign);
-      ctx.save();
-      ctx.strokeStyle =
-        debuff === 'reverse_wind' ? 'rgba(232, 121, 249, 0.32)' : 'rgba(224, 242, 254, 0.22)';
-      ctx.lineWidth = 1.6;
-      ctx.lineCap = 'round';
-      for (const wl of s.windLines) {
-        ctx.beginPath();
-        ctx.moveTo(wl.x, wl.y);
-        ctx.lineTo(wl.x + Math.cos(windAng) * wl.len, wl.y + Math.sin(windAng) * wl.len);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // 3. Surface Patches (Low-Friction Ice, Sand Traps, Rain Puddles)
-      for (const patch of m.patches) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.ellipse(patch.x, patch.y, patch.rx, patch.ry, 0, 0, Math.PI * 2);
-        if (patch.kind === 'ice') {
-          ctx.fillStyle = 'rgba(186, 230, 253, 0.28)';
-          ctx.strokeStyle = 'rgba(224, 242, 254, 0.65)';
-        } else if (patch.kind === 'sand') {
-          ctx.fillStyle = 'rgba(217, 119, 6, 0.32)';
-          ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-        } else {
-          ctx.fillStyle = 'rgba(34, 211, 238, 0.26)';
-          ctx.strokeStyle = 'rgba(103, 232, 249, 0.55)';
-        }
-        ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(255,255,255,0.75)';
-        ctx.font = 'bold 9px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          patch.kind === 'ice' ? 'ICE' : patch.kind === 'sand' ? 'SAND' : 'SLICK',
-          patch.x,
-          patch.y + 3
-        );
-        ctx.restore();
-      }
-
-      // 4. Gravity Wells (animated orbital rings)
-      for (const gw of m.gravityWells) {
-        ctx.save();
-        const gGrad = ctx.createRadialGradient(gw.x, gw.y, 4, gw.x, gw.y, gw.radius);
-        gGrad.addColorStop(0, 'rgba(168, 85, 247, 0.45)');
-        gGrad.addColorStop(0.6, 'rgba(99, 102, 241, 0.14)');
-        gGrad.addColorStop(1, 'rgba(99, 102, 241, 0)');
-        ctx.fillStyle = gGrad;
-        ctx.beginPath();
-        ctx.arc(gw.x, gw.y, gw.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = 'rgba(192, 132, 252, 0.5)';
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([6, 8]);
-        ctx.beginPath();
-        ctx.arc(gw.x, gw.y, 28 + ((s.time * 18) % 52), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = '#c084fc';
-        ctx.beginPath();
-        ctx.arc(gw.x, gw.y, 7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 5. Speed Booster Pads
-      for (const boost of m.boosters) {
-        ctx.save();
-        ctx.translate(boost.x, boost.y);
-        ctx.rotate(boost.angle);
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.roundRect(-boost.width / 2, -boost.height / 2, boost.width, boost.height, 6);
-        ctx.fill();
-        ctx.stroke();
-        // Animated chevrons pointing in boost direction
-        const shift = ((s.time * 28) % 12) - 6;
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 2;
-        for (let c = -10; c <= 10; c += 10) {
-          ctx.beginPath();
-          ctx.moveTo(c + shift - 4, -6);
-          ctx.lineTo(c + shift + 3, 0);
-          ctx.lineTo(c + shift - 4, 6);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // 6. Linked Warp Portals
-      if (m.portals.length === 2) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.22)';
-        ctx.setLineDash([5, 7]);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(m.portals[0].x, m.portals[0].y);
-        ctx.lineTo(m.portals[1].x, m.portals[1].y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
-      }
-      for (const portal of m.portals) {
-        ctx.save();
-        ctx.translate(portal.x, portal.y);
-        ctx.rotate(s.time * 2.4);
-        ctx.strokeStyle = portal.color;
-        ctx.lineWidth = 3;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.arc(0, 0, portal.radius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = `${portal.color}33`;
-        ctx.beginPath();
-        ctx.arc(0, 0, portal.radius - 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 7. Bullseye Target Rings (with Magnet Rim halo if upgraded, or Shrunk Target indicator!)
-      ctx.save();
-      if (upg.magnetRim) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([4, 6]);
-        ctx.beginPath();
-        ctx.arc(m.targetPos.x, m.targetPos.y, effectiveTargetRadius * 1.48, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      const rings: Array<{ r: number; fill: string }> = [
-        { r: effectiveTargetRadius, fill: 'rgba(255, 255, 255, 0.16)' },
-        { r: effectiveTargetRadius * 0.66, fill: 'rgba(56, 189, 248, 0.35)' },
-        { r: effectiveTargetRadius * 0.32, fill: '#facc15' },
-      ];
-      for (const ring of rings) {
-        ctx.beginPath();
-        ctx.arc(m.targetPos.x, m.targetPos.y, ring.r, 0, Math.PI * 2);
-        ctx.fillStyle = ring.fill;
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 9px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('250', m.targetPos.x, m.targetPos.y + 3);
-      ctx.restore();
-
-      // 8. Radial Bumpers (Heart / Pinwheel / Hay / Standard)
-      for (const bmp of m.bumpers) {
-        const pulse = s.bumperPulse.get(bmp.id) || 0;
-        const r = bmp.radius * (1 + pulse * 0.22);
-        ctx.save();
-        ctx.translate(bmp.x, bmp.y);
-        if (bmp.style === 'heart') {
-          ctx.fillStyle = '#f43f5e';
-          ctx.strokeStyle = '#fecdd3';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `bold ${Math.round(r * 0.9)}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('♥', 0, 1);
-        } else if (bmp.style === 'pinwheel') {
-          ctx.rotate(s.time * 2.5);
-          ctx.fillStyle = '#ec4899';
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2;
-          for (let a = 0; a < 4; a++) {
-            const ang = (a * Math.PI) / 2;
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(Math.cos(ang) * (r - 4), Math.sin(ang) * (r - 4));
-            ctx.stroke();
-          }
-        } else {
-          ctx.fillStyle = bmp.style === 'hay' ? '#ca8a04' : th.accentSecondary;
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      // 9. Bonus Coins
-      for (const coin of m.coins) {
-        if (s.collectedCoinIds.has(coin.id)) continue;
-        const bob = Math.sin(s.time * 4 + coin.x) * 2;
-        ctx.save();
-        ctx.fillStyle = '#facc15';
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(coin.x, coin.y + bob, coin.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#854d0e';
-        ctx.font = 'bold 9px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('+', coin.x, coin.y + bob + 3);
-        ctx.restore();
-      }
-
-      // 10. Glowing Sabotage Orbs
-      for (const orb of m.sabotageOrbs) {
-        if (s.hitOrbIds.has(orb.id)) continue;
-        const glow = 0.65 + 0.35 * Math.sin(s.time * 5 + orb.y);
-        ctx.save();
-        const oGrad = ctx.createRadialGradient(orb.x, orb.y, 2, orb.x, orb.y, orb.radius * 2.1);
-        oGrad.addColorStop(
-          0,
-          isPractice ? 'rgba(148, 163, 184, 0.6)' : `rgba(232, 121, 249, ${0.85 * glow})`
-        );
-        oGrad.addColorStop(1, 'rgba(232, 121, 249, 0)');
-        ctx.fillStyle = oGrad;
-        ctx.beginPath();
-        ctx.arc(orb.x, orb.y, orb.radius * 2.1, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = isPractice ? '#64748b' : '#c026d3';
-        ctx.strokeStyle = isPractice ? '#cbd5e1' : '#f5d0fe';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(orb.x, orb.y, orb.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('⚡', orb.x, orb.y + 0.5);
-        ctx.restore();
-      }
-
-      // 11. Launch Tee Pad
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(m.launchPos.x, m.launchPos.y, 26, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-
-      // 12. Dynamic Slingshot Aim Line & Green-to-Red Power Meter when Dragging!
-      if (s.state === 'dragging') {
-        const pullX = s.puckX - s.dragX;
-        const pullY = s.puckY - s.dragY;
-        const pullDist = Math.hypot(pullX, pullY);
-        const ratio = Math.min(1, pullDist / MAX_PULL_PX);
-        const pCol = powerColor(ratio);
-
-        // Elastic pullback band
-        ctx.save();
-        ctx.strokeStyle = pCol;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(s.puckX, s.puckY);
-        ctx.lineTo(s.dragX, s.dragY);
-        ctx.stroke();
-
-        // Dynamic dotted forward aiming trajectory (with wall bounce if Extended Aim upgraded!)
-        if (pullDist >= 10) {
-          const dirX = pullX / pullDist;
-          const dirY = pullY / pullDist;
-          const totalLen = (upg.extendedAim ? 370 : 175) * (0.35 + ratio * 0.65);
-          let curX = s.puckX;
-          let curY = s.puckY;
-          let vxDir = dirX;
-          let vyDir = dirY;
-          let traveled = 0;
-          const stepPx = 11;
-
-          while (traveled < totalLen) {
-            curX += vxDir * stepPx;
-            curY += vyDir * stepPx;
-            traveled += stepPx;
-            // Wall bounce preview for Extended Aim Line upgrade
-            if (curX < 10 + PUCK_RADIUS) {
-              curX = 10 + PUCK_RADIUS;
-              vxDir = Math.abs(vxDir);
-              if (!upg.extendedAim) break;
-            } else if (curX > m.width - 10 - PUCK_RADIUS) {
-              curX = m.width - 10 - PUCK_RADIUS;
-              vxDir = -Math.abs(vxDir);
-              if (!upg.extendedAim) break;
-            }
-            if (curY < 10 + PUCK_RADIUS) {
-              curY = 10 + PUCK_RADIUS;
-              vyDir = Math.abs(vyDir);
-              if (!upg.extendedAim) break;
-            }
-            const alpha = Math.max(0.15, 1 - traveled / totalLen);
-            ctx.fillStyle = pCol;
-            ctx.globalAlpha = alpha;
-            ctx.beginPath();
-            ctx.arc(curX, curY, upg.extendedAim ? 3.2 : 2.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.globalAlpha = 1;
-        }
-
-        // Crisp power meter pill next to puck
-        const barW = 62;
-        const barH = 7;
-        const bx = s.puckX - barW / 2;
-        const by = s.puckY + 26;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-        ctx.beginPath();
-        ctx.roundRect(bx - 2, by - 2, barW + 4, barH + 4, 4);
-        ctx.fill();
-        const meterGrad = ctx.createLinearGradient(bx, by, bx + barW, by);
-        meterGrad.addColorStop(0, '#22c55e');
-        meterGrad.addColorStop(0.5, '#facc15');
-        meterGrad.addColorStop(0.8, '#f97316');
-        meterGrad.addColorStop(1, '#ef4444');
-        ctx.fillStyle = meterGrad;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, barW * ratio, barH, 3);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 13. Puck Motion Trail
-      if (s.trail.length > 1) {
-        ctx.save();
-        for (let i = 1; i < s.trail.length; i++) {
-          const frac = i / s.trail.length;
-          ctx.strokeStyle =
-            debuff === 'heavy_puck'
-              ? `rgba(245, 158, 11, ${frac * 0.55})`
-              : `rgba(255, 255, 255, ${frac * 0.55})`;
-          ctx.lineWidth = PUCK_RADIUS * frac * 0.9;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(s.trail[i - 1].x, s.trail[i - 1].y);
-          ctx.lineTo(s.trail[i].x, s.trail[i].y);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // 14. The Puck!
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.45)';
-      ctx.shadowBlur = 10;
-      ctx.fillStyle =
-        debuff === 'heavy_puck'
-          ? '#78716c'
-          : upg.heavyCore
-          ? '#38bdf8'
-          : '#ffffff';
-      ctx.strokeStyle = th.accentPrimary;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(s.puckX, s.puckY, PUCK_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = th.bgGradient[0];
-      ctx.beginPath();
-      ctx.arc(s.puckX, s.puckY, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // 15. Burst Particles & Floating Score Popups
-      for (const p of s.particles) {
-        const life = 1 - p.age / p.maxAge;
-        if (life <= 0) continue;
-        ctx.save();
-        ctx.globalAlpha = life;
-        if (p.text) {
-          ctx.fillStyle = p.color;
-          ctx.font = 'bold 12px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(p.text, p.x, p.y);
-        } else {
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size * life, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      // 16. Ambient Seasonal Weather Particles
-      ctx.save();
-      ctx.fillStyle = th.particleColor;
-      for (const am of s.ambient) {
-        ctx.globalAlpha = 0.45;
-        if (th.particleKind === 'rain') {
-          ctx.strokeStyle = th.particleColor;
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(am.x, am.y);
-          ctx.lineTo(am.x - 2, am.y + 8);
-          ctx.stroke();
-        } else {
-          ctx.beginPath();
-          ctx.arc(am.x, am.y, am.size * 0.7, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
-
-      // 17. Foggy Screen Debuff Cloud Overlay!
-      if (debuff === 'foggy_screen') {
-        ctx.save();
-        for (let f = 0; f < 6; f++) {
-          const fx = ((f * 130 + s.time * (18 + f * 4)) % (m.width + 200)) - 100;
-          const fy = 190 + (f % 3) * 110;
-          const fg = ctx.createRadialGradient(fx, fy, 15, fx, fy, 130);
-          fg.addColorStop(0, 'rgba(226, 232, 240, 0.74)');
-          fg.addColorStop(1, 'rgba(226, 232, 240, 0)');
-          ctx.fillStyle = fg;
-          ctx.beginPath();
-          ctx.arc(fx, fy, 130, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      // 18. Wind Compass Badge (top-left inside arena)
-      ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
-      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(18, 18, 118, 34, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      const windMag = Math.round(Math.hypot(m.windVector.x, m.windVector.y));
-      ctx.translate(36, 35);
-      ctx.rotate(windAng);
-      ctx.strokeStyle = upg.heavyCore
-        ? '#64748b'
-        : debuff === 'reverse_wind'
-        ? '#e879f9'
-        : '#38bdf8';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(-8, 0);
-      ctx.lineTo(8, 0);
-      ctx.lineTo(3, -4);
-      ctx.moveTo(8, 0);
-      ctx.lineTo(3, 4);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.save();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.fillText(
-        upg.heavyCore ? 'WIND IGNORED' : debuff === 'reverse_wind' ? 'REV WIND' : `WIND ${windMag}`,
-        54,
-        33
-      );
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '9px monospace';
-      ctx.fillText(m.seedDateMmDdYyyy, 54, 45);
-      ctx.restore();
-
-      // Pull hint when ready
-      if (s.state === 'ready' && curPhase !== 'completed') {
-        const pulse = 0.6 + 0.4 * Math.sin(s.time * 4);
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('Click & pull back on puck to fling!', m.launchPos.x, m.launchPos.y + 44);
-        ctx.restore();
-      }
-    };
-
-    const loop = (ts: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
-      lastTs = ts;
-      stepPhysics(dt);
-      draw();
-      rafId = window.requestAnimationFrame(loop);
-    };
-    rafId = window.requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(stepAndRender);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      canvas.removeEventListener('pointerdown', handlePointerDown);
-      canvas.removeEventListener('pointermove', handlePointerMove);
-      canvas.removeEventListener('pointerup', handlePointerUp);
-      canvas.removeEventListener('pointercancel', handlePointerUp);
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      domEl.removeEventListener('pointerdown', handlePointerDown);
+      domEl.removeEventListener('pointermove', handlePointerMove);
+      domEl.removeEventListener('pointerup', handlePointerUp);
+      domEl.removeEventListener('pointercancel', handlePointerUp);
+      domEl.removeEventListener('wheel', handleWheel);
+      skyTex.dispose();
+      groundTex.dispose();
+      renderer.dispose();
     };
-  }, []);
+  }, [map, theme, shotNonce, phase, locked, activeDebuff, upgrades.extendedAim, upgrades.heavyCore, upgrades.magnetRim]);
+
+  const forceRatio = hud.forcePct / 100;
+  const barColor = powerColorHex(forceRatio);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="w-full max-w-[500px] aspect-[560/680] rounded-2xl shadow-2xl touch-none select-none cursor-grab active:cursor-grabbing mx-auto block"
-    />
+    <div className="relative w-full max-w-[680px] mx-auto select-none">
+      {/* Three.js WebGL 3D Viewport */}
+      <div
+        ref={mountRef}
+        className="w-full aspect-[720/500] rounded-2xl overflow-hidden shadow-2xl border border-white/15 bg-slate-950 cursor-grab active:cursor-grabbing"
+      />
+
+      {/* TOP-LEFT HUD: Tension Meter, Yaw & Launch Elevation Readout */}
+      <div className="pointer-events-none absolute top-3 left-3 flex flex-col gap-1.5">
+        <div
+          className="px-3 py-2 rounded-xl bg-slate-950/75 backdrop-blur-sm border text-white shadow-lg min-w-[195px]"
+          style={{ borderColor: hud.dragging ? `${barColor}aa` : 'rgba(255,255,255,0.14)' }}
+        >
+          <div className="flex items-center justify-between text-[10px] font-extrabold tracking-wide uppercase">
+            <span className="text-slate-300">Slingshot Tension</span>
+            <span style={{ color: hud.dragging ? barColor : '#94a3b8' }}>{hud.forcePct}%</span>
+          </div>
+          <div className="mt-1 h-2 w-full rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-75"
+              style={{
+                width: `${Math.max(hud.dragging ? 4 : 0, hud.forcePct)}%`,
+                background: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #ef4444)',
+              }}
+            />
+          </div>
+          <div className="mt-1.5 flex items-center justify-between text-[10.5px] font-mono text-slate-200">
+            <span>
+              AIM {Math.abs(hud.yawDeg)}°{hud.yawDeg > 0 ? 'R' : hud.yawDeg < 0 ? 'L' : 'C'}
+            </span>
+            <span>ARC {hud.pitchDeg}°</span>
+          </div>
+        </div>
+
+        {(hud.ringsHit > 0 || hud.orbsHit > 0) && (
+          <div className="flex items-center gap-1.5">
+            {hud.ringsHit > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                Rings ×{hud.ringsHit}
+              </span>
+            )}
+            {hud.orbsHit > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-fuchsia-500/25 border border-fuchsia-400/50 text-fuchsia-200 text-[10px] font-bold">
+                Sabotage Orb Hit!
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* TOP-RIGHT HUD: 3D Wind Speed & Direction Readout */}
+      <div className="pointer-events-none absolute top-3 right-3 px-3 py-2 rounded-xl bg-slate-950/75 backdrop-blur-sm border border-white/15 text-right shadow-lg">
+        <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+          {upgrades.heavyCore ? 'Aero Core (-75% Wind)' : '3D Valley Wind'}
+        </div>
+        <div
+          className={`text-xs font-extrabold ${
+            activeDebuff === 'reverse_wind' ? 'text-rose-300' : 'text-sky-300'
+          }`}
+        >
+          {hud.windSpeed} kt · {hud.windDirLabel}
+        </div>
+      </div>
+
+      {/* RIGHT-EDGE QUICK ARC / ELEVATION ADJUSTER (Mouse Wheel or Touch Buttons) */}
+      {phase !== 'completed' && !locked && (
+        <div className="absolute right-3 bottom-12 flex flex-col items-center gap-1 bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-xl p-1.5 shadow-lg">
+          <button
+            type="button"
+            onClick={() => setArcBiasDeg((v) => clamp(v + 3, -10, 16))}
+            title="Raise launch arc elevation (or scroll up)"
+            className="w-7 h-6 rounded-md bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+          >
+            +
+          </button>
+          <span className="text-[9px] font-extrabold text-amber-300 uppercase tracking-tight">
+            Arc
+          </span>
+          <span className="text-[10px] font-mono text-white font-bold">
+            {arcBiasDeg >= 0 ? `+${arcBiasDeg}°` : `${arcBiasDeg}°`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setArcBiasDeg((v) => clamp(v - 3, -10, 16))}
+            title="Lower launch arc elevation (or scroll down)"
+            className="w-7 h-6 rounded-md bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+          >
+            −
+          </button>
+        </div>
+      )}
+
+      {/* FLOATING IN-FLIGHT EVENT POPUP */}
+      {hud.floatingEvent && (
+        <div
+          key={hud.floatingEvent.id}
+          className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/85 border border-white/20 text-xs font-extrabold tracking-wide shadow-xl animate-bounce"
+          style={{ color: hud.floatingEvent.color }}
+        >
+          {hud.floatingEvent.text}
+        </div>
+      )}
+
+      {/* BOTTOM CONTROLS HINT */}
+      {phase !== 'completed' && !locked && !hud.dragging && (
+        <div className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-slate-950/75 border border-white/15 text-[10.5px] font-semibold text-slate-100 whitespace-nowrap shadow">
+          Drag back to draw · Drag L/R to aim yaw · Scroll or ± for Arc · Release to launch
+        </div>
+      )}
+    </div>
   );
 };

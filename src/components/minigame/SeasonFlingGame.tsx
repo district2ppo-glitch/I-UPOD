@@ -291,7 +291,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-extrabold tracking-tight text-white">
-                Season Fling
+                Season Fling 3D
               </h2>
               <span
                 className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border border-white/20"
@@ -492,17 +492,17 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
               </span>
               {snapshot.upgrades.extendedAim && (
                 <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 font-semibold">
-                  Extended Aim Active
+                  Extended 3D Trajectory
                 </span>
               )}
               {snapshot.upgrades.heavyCore && (
                 <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-semibold">
-                  Heavy Core (No Wind)
+                  Aerodynamic Core (-75% Wind)
                 </span>
               )}
               {snapshot.upgrades.magnetRim && (
                 <span className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-semibold">
-                  Magnet Rim Active
+                  Target Magnet Active
                 </span>
               )}
               {snapshot.upgrades.sabotageShieldCount > 0 && (
@@ -514,12 +514,12 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
             </div>
           )}
 
-          {/* 60 FPS HTML5 Canvas Arena */}
+          {/* 60 FPS Three.js 3D Arena */}
           <div className="relative flex flex-col items-center">
             {loading || !snapshot ? (
-              <div className="w-full max-w-[500px] aspect-[560/680] rounded-2xl bg-slate-900 border border-white/10 flex flex-col items-center justify-center gap-2 text-slate-400">
+              <div className="w-full max-w-[680px] aspect-[720/500] rounded-2xl bg-slate-900 border border-white/10 flex flex-col items-center justify-center gap-2 text-slate-400">
                 <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
-                <span className="text-xs font-medium">Loading daily arena ({todayDateStr})...</span>
+                <span className="text-xs font-medium">Loading Three.js 3D arena ({todayDateStr})...</span>
               </div>
             ) : (
               <SeasonFlingCanvas
@@ -540,20 +540,20 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
 
             {/* Post-Shot Summary Action Card */}
             {lastOutcome && !isFlying && (
-              <div className="mt-3 w-full max-w-[500px] p-3.5 rounded-xl bg-slate-900 border border-white/15 flex flex-wrap items-center justify-between gap-3">
+              <div className="mt-3 w-full max-w-[680px] p-3.5 rounded-xl bg-slate-900 border border-white/15 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>
                       {lastOutcome.isPractice
-                        ? `Practice Result: ${lastOutcome.landedRing} (${lastOutcome.distancePx}px from center)`
+                        ? `Practice Result: ${lastOutcome.landedRing} (${lastOutcome.distancePx}px from target center)`
                         : `Official Score: +${lastOutcome.totalScore} pts (${lastOutcome.landedRing})`}
                     </span>
                   </p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     {lastOutcome.isPractice
-                      ? `Coins passed: ${lastOutcome.coinsCollected} · Dial in your angle before the Final Official Shot!`
-                      : `Target: ${lastOutcome.bullseyeScore} pts + Coins: +${lastOutcome.coinBonus} pts (${lastOutcome.coinsCollected} collected)`}
+                      ? `Mid-air rings flown through: ${lastOutcome.coinsCollected} · Dial in your yaw, arc & wind before the Final Official Shot!`
+                      : `Target Platform: ${lastOutcome.bullseyeScore} pts + 3D Rings: +${lastOutcome.coinBonus} pts (${lastOutcome.coinsCollected} cleared)`}
                   </p>
                 </div>
 
@@ -571,7 +571,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
 
             {/* Already Completed Today Summary */}
             {phase === 'completed' && !lastOutcome && snapshot?.todayShotRecord && (
-              <div className="mt-3 w-full max-w-[500px] p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-500/35 flex items-center justify-between gap-3 text-xs">
+              <div className="mt-3 w-full max-w-[680px] p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-500/35 flex items-center justify-between gap-3 text-xs">
                 <div>
                   <p className="font-bold text-emerald-200 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />

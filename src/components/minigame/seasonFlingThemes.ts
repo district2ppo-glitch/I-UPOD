@@ -228,26 +228,26 @@ export interface UpgradeCatalogItem {
 export const UPGRADE_CATALOG: UpgradeCatalogItem[] = [
   {
     id: 'extended_aim',
-    name: 'Extended Aim Line',
+    name: 'Extended 3D Trajectory Line',
     cost: 180,
     kind: 'seasonal',
-    description: 'Doubles the dotted trajectory preview and shows the first wall ricochet angle all season.',
+    description: 'Doubles the 3D mid-air parabolic trajectory arc and previews ground bounces & ricochets all season.',
     badge: 'Season Perk',
   },
   {
     id: 'heavy_core',
-    name: 'Heavy Core',
+    name: 'Aerodynamic Core',
     cost: 240,
     kind: 'seasonal',
-    description: 'Tungsten-weighted puck completely ignores directional wind currents (even Reverse Wind!).',
+    description: 'Streamlined core slices cleanly through 3D wind currents, cutting crosswind & headwind drift by 75%.',
     badge: 'Season Perk',
   },
   {
     id: 'magnet_rim',
-    name: 'Magnet Rim',
+    name: 'Target Magnet',
     cost: 300,
     kind: 'seasonal',
-    description: 'Gently pulls your slowing puck toward the bullseye center when gliding near the target rim.',
+    description: 'Gently draws your landing projectile toward the center of the distant bullseye target platform.',
     badge: 'Season Perk',
   },
   {
@@ -270,26 +270,26 @@ export interface SabotageDebuffMeta {
 export const SABOTAGE_DEBUFFS: SabotageDebuffMeta[] = [
   {
     id: 'foggy_screen',
-    name: 'Foggy Screen',
-    shortDesc: 'Thick drifting mist obscures the middle of the arena during aiming and flight.',
+    name: 'Heavy Fog Weather',
+    shortDesc: 'Dense 3D volumetric fog blankets the course, obscuring distant pillars and the target platform.',
     color: '#94a3b8',
   },
   {
     id: 'heavy_puck',
-    name: 'Heavy Puck',
-    shortDesc: 'Adds +35% friction drag & weight so shots fall shorter than expected.',
+    name: 'Heavy Iron Ball',
+    shortDesc: 'Replaces your projectile with a heavy iron ball that drops faster under gravity and rolls shorter.',
     color: '#f59e0b',
   },
   {
     id: 'reverse_wind',
-    name: 'Reverse Wind',
-    shortDesc: 'Flips the daily wind current direction (unless blocked by Heavy Core).',
+    name: 'Gale Crosswind',
+    shortDesc: 'Flips and amplifies 3D crosswinds across the valley, whipping the windsock and pushing shots off-line.',
     color: '#38bdf8',
   },
   {
     id: 'shrunk_target',
-    name: 'Shrunk Target',
-    shortDesc: 'Shrinks tomorrow’s bullseye ring diameter by 32%, demanding laser precision.',
+    name: 'Shrunk Target Platform',
+    shortDesc: 'Shrinks tomorrow’s 3D target platform and bullseye rings by 32%, demanding pinpoint elevation & aim.',
     color: '#f43f5e',
   },
 ];
