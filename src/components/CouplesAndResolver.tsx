@@ -14,9 +14,12 @@ import {
   getMinTentativeMarriageDate,
   getSingleMatrixQuestionInfo,
   getVisibleOptionsForParty,
+  hasValue,
   isFieldAvailableForParty,
+  lookupMatrixStatementEntry,
   parseMatrixAnswerValue,
   validateBirthDateAgainstMarriageDate,
+  validateMatrixAnswer,
   validateTentativeMarriageDate,
 } from '../utils/pmocUtils';
 import { isCouplePart2Completed } from '../utils/certificateLayout';
@@ -150,6 +153,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   // Staff Paper Entry state for Part 2 zero-device fallback
   const [paperParty, setPaperParty] = useState<'groom' | 'bride' | null>(null);
   const [paperAnswers, setPaperAnswers] = useState<Record<string, any>>({});
+  const [paperError, setPaperError] = useState<string | null>(null);
   const [counselorNoteDraft, setCounselorNoteDraft] = useState('');
   const [savingPaper, setSavingPaper] = useState(false);
 
@@ -412,16 +416,42 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
       const statements = mCfg.statements.map((s) => s.trim()).filter(Boolean);
       const parsed = parseMatrixAnswerValue(val);
       const isSingle = statements.length === 1;
+      const ratedCount = statements.filter((s) =>
+        Boolean(lookupMatrixStatementEntry(parsed, s)?.rating)
+      ).length;
       return (
         <div className={isSingle ? 'space-y-1.5 pt-1' : 'space-y-2.5 pt-1 divide-y divide-slate-100'}>
+          {!isSingle && (
+            <div className="flex items-center justify-between text-[10px] font-semibold pb-0.5">
+              <span className="text-slate-500">Rate every statement</span>
+              <span
+                className={
+                  ratedCount === statements.length
+                    ? 'text-emerald-700'
+                    : q.required
+                    ? 'text-amber-700'
+                    : 'text-slate-500'
+                }
+              >
+                {ratedCount} / {statements.length} rated
+              </span>
+            </div>
+          )}
           {statements.map((stmt, idx) => {
-            const rowAns = parsed[stmt] || { rating: '', reason: '' };
+            const rowAns = lookupMatrixStatementEntry(parsed, stmt) || { rating: '', reason: '' };
+            const isMissingRequired = Boolean(paperError && q.required && !rowAns.rating);
             return (
-              <div key={`${idx}_${stmt}`} className={idx > 0 ? 'pt-2.5 space-y-1.5' : 'space-y-1.5'}>
+              <div
+                key={`${idx}_${stmt}`}
+                className={`${idx > 0 ? 'pt-2.5 ' : ''}space-y-1.5 ${
+                  isMissingRequired ? 'rounded-md bg-rose-50/70 p-2 -mx-1 border border-rose-200' : ''
+                }`}
+              >
                 {!isSingle && (
                   <p className="text-[11px] font-medium text-slate-800">
                     <span className="font-mono-tabular text-slate-400 mr-1">{idx + 1}.</span>
                     {stmt}
+                    {q.required && <span className="text-rose-500 ml-0.5">*</span>}
                   </p>
                 )}
                 <div className="flex flex-wrap gap-1.5">
@@ -429,12 +459,13 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                     <button
                       key={opt}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setPaperError(null);
                         setVal({
                           ...parsed,
                           [stmt]: { ...rowAns, rating: opt },
-                        })
-                      }
+                        });
+                      }}
                       className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
                         rowAns.rating === opt
                           ? 'bg-slate-900 text-white border-slate-900'
@@ -449,12 +480,13 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                   <input
                     type="text"
                     value={rowAns.reason || ''}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setPaperError(null);
                       setVal({
                         ...parsed,
                         [stmt]: { ...rowAns, rating: rowAns.rating || '', reason: e.target.value },
-                      })
-                    }
+                      });
+                    }}
                     placeholder={mCfg.reasonPlaceholder || 'Reason (optional)...'}
                     className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-900"
                   />
@@ -1794,6 +1826,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setPaperError(null);
                               setPaperParty(paperParty === 'groom' ? null : 'groom');
                               setPaperAnswers(selectedCouple.intake.part2GroomAnswers || {});
                             }}
@@ -1808,6 +1841,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setPaperError(null);
                               setPaperParty(paperParty === 'bride' ? null : 'bride');
                               setPaperAnswers(selectedCouple.intake.part2BrideAnswers || {});
                             }}
@@ -1835,15 +1869,25 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                 <div key={q.id} className="space-y-1 bg-white p-3 rounded-lg border border-slate-200">
                                   <label className="block text-xs font-semibold text-slate-800">
                                     {getSingleMatrixQuestionInfo(q).combinedLabel}
+                                    {q.required && <span className="text-rose-500 ml-0.5">*</span>}
                                   </label>
                                   {renderPaperFieldControl(q, paperParty)}
                                 </div>
                               ))}
                           </div>
+                          {paperError && (
+                            <div className="p-2.5 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-800 flex items-start gap-2">
+                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                              <span>{paperError}</span>
+                            </div>
+                          )}
                           <div className="flex justify-end gap-2">
                             <button
                               type="button"
-                              onClick={() => setPaperParty(null)}
+                              onClick={() => {
+                                setPaperError(null);
+                                setPaperParty(null);
+                              }}
                               className="px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
                             >
                               Cancel
@@ -1852,11 +1896,36 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                               type="button"
                               disabled={savingPaper}
                               onClick={async () => {
+                                const visibleFields = part2Fields.filter((f) =>
+                                  isFieldAvailableForParty(f, paperParty)
+                                );
+                                const normalizedAnswers: Record<string, any> = { ...paperAnswers };
+                                for (const q of visibleFields) {
+                                  const rawVal = normalizedAnswers[q.id];
+                                  if (q.type === 'likert_matrix') {
+                                    const matrixErr = validateMatrixAnswer(
+                                      q,
+                                      rawVal,
+                                      getSingleMatrixQuestionInfo(q).combinedLabel
+                                    );
+                                    if (matrixErr) {
+                                      setPaperError(matrixErr);
+                                      return;
+                                    }
+                                    normalizedAnswers[q.id] = parseMatrixAnswerValue(rawVal);
+                                  } else if (q.required && !hasValue(rawVal)) {
+                                    setPaperError(
+                                      `Please complete required question "${q.label}" before saving.`
+                                    );
+                                    return;
+                                  }
+                                }
+                                setPaperError(null);
                                 setSavingPaper(true);
                                 await submitStaffPaperPart2({
                                   coupleId: selectedCouple.id,
                                   party: paperParty,
-                                  answers: paperAnswers,
+                                  answers: normalizedAnswers,
                                   counselorNotes: counselorNoteDraft,
                                 });
                                 setSavingPaper(false);

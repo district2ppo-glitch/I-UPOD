@@ -179,7 +179,6 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
     const groups: Array<CrosstabDimensionOption['group']> = [
       'Core Couple Profile',
       'Part 1 Intake Questions',
-      'Part 2 Exam Questions',
     ];
     return groups
       .map((g) => ({

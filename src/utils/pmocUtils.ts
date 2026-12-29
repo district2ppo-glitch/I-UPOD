@@ -454,6 +454,44 @@ export function isMatrixAnswerObject(val: unknown): val is MatrixAnswerValue {
   );
 }
 
+/**
+ * Maps historical matrix statement strings (from prior typo-fix migrations) to their
+ * canonical current wording so previously submitted couple records never appear blank
+ * after statement wording fixes in `form_global`.
+ */
+const LEGACY_MATRIX_STATEMENT_ALIASES: Record<string, string> = {
+  'an assurance that someone will takes care of us when we get old':
+    'An assurance that someone will take care of us when we get old',
+  'a bond who will strengthens our relationship as spouses':
+    'A bond that will strengthen our relationship as spouses',
+  'we will live independently form our parents / relative':
+    'we will live independently from our parents / relatives',
+};
+
+export function canonicalizeMatrixStatementKey(statement: string): string {
+  const collapsed = String(statement || '').trim().replace(/\s+/g, ' ');
+  if (!collapsed) return '';
+  const alias = LEGACY_MATRIX_STATEMENT_ALIASES[collapsed.toLowerCase()];
+  return alias || collapsed;
+}
+
+export function lookupMatrixStatementEntry(
+  parsed: MatrixAnswerValue,
+  statement: string
+): MatrixAnswerValue[string] | undefined {
+  if (parsed[statement]) return parsed[statement];
+  const canonical = canonicalizeMatrixStatementKey(statement);
+  if (canonical && parsed[canonical]) return parsed[canonical];
+  const targetLower = canonical.toLowerCase();
+  if (!targetLower) return undefined;
+  for (const [k, v] of Object.entries(parsed)) {
+    if (canonicalizeMatrixStatementKey(k).toLowerCase() === targetLower) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 export function parseMatrixAnswerValue(val: unknown): MatrixAnswerValue {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return {};
   const result: MatrixAnswerValue = {};
@@ -463,10 +501,19 @@ export function parseMatrixAnswerValue(val: unknown): MatrixAnswerValue {
     const rating = typeof rec.rating === 'string' ? rec.rating.trim() : '';
     const reason = typeof rec.reason === 'string' ? rec.reason : undefined;
     if (rating || (reason && reason.trim())) {
-      result[statement] = {
-        rating,
-        ...(reason !== undefined ? { reason } : {}),
-      };
+      const canonicalKey = canonicalizeMatrixStatementKey(statement) || statement;
+      const existing = result[canonicalKey];
+      if (existing && existing.rating) {
+        // Preserve already-present canonical rating; merge missing reason if available
+        if (!existing.reason?.trim() && reason?.trim()) {
+          result[canonicalKey] = { ...existing, reason };
+        }
+      } else {
+        result[canonicalKey] = {
+          rating,
+          ...(reason !== undefined ? { reason } : {}),
+        };
+      }
     }
   }
   return result;
@@ -486,7 +533,7 @@ export function validateMatrixAnswer(
   const singleInfo = getSingleMatrixQuestionInfo(field, cleanLabel);
 
   for (const stmt of activeStatements) {
-    const row = parsed[stmt];
+    const row = lookupMatrixStatementEntry(parsed, stmt);
     const hasRating = Boolean(row?.rating && row.rating.trim());
     if (field.required && !hasRating) {
       if (singleInfo.isSingleStatement) {

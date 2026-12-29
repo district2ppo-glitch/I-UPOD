@@ -52,7 +52,7 @@ export interface CrosstabDimensionOption {
   id: CrosstabDimensionId;
   label: string;
   shortLabel: string;
-  group: 'Core Couple Profile' | 'Part 1 Intake Questions' | 'Part 2 Exam Questions';
+  group: 'Core Couple Profile' | 'Part 1 Intake Questions';
   field?: FormQuestionField;
   answeredCount: number;
   supportsCouplePair: boolean;
@@ -414,23 +414,18 @@ export function collectCrosstabDimensions(
     });
   }
 
-  // Dynamic encoded form questions
+  // Dynamic encoded Part 1 Intake form questions only (Part 2 Exam questions are excluded from dashboard)
   for (const field of allFields) {
+    const stage = field.stage || 'part1_pre_intake';
+    if (stage === 'part2_office_exam') continue;
     if (!isFieldSuitableForCrosstab(field)) continue;
     // Avoid duplicating birthday as both built-in Legal Age Bracket and raw birthdate question
     if (field.type === 'date_birthdate_auto_age') continue;
 
     let answeredCount = 0;
-    const stage = field.stage || 'part1_pre_intake';
     for (const cp of couples) {
-      const gBag =
-        stage === 'part2_office_exam'
-          ? cp.intake.part2GroomAnswers || {}
-          : cp.intake.groomAnswers || {};
-      const bBag =
-        stage === 'part2_office_exam'
-          ? cp.intake.part2BrideAnswers || {}
-          : cp.intake.brideAnswers || {};
+      const gBag = cp.intake.groomAnswers || {};
+      const bBag = cp.intake.brideAnswers || {};
 
       const hasVal = (v: unknown) => {
         if (v === undefined || v === null) return false;
@@ -449,10 +444,7 @@ export function collectCrosstabDimensions(
         id: `q:${field.id}`,
         label: field.label,
         shortLabel: shortenLabel(field.label, 30),
-        group:
-          stage === 'part2_office_exam'
-            ? 'Part 2 Exam Questions'
-            : 'Part 1 Intake Questions',
+        group: 'Part 1 Intake Questions',
         field,
         answeredCount,
         supportsCouplePair: field.audience === 'both',

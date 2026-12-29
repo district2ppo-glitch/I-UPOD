@@ -9,7 +9,6 @@ import {
 import { ILOILO_MAP_LGUS, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { calculateAge, evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
-import { PMOCCalendarCard } from './PMOCCalendarCard';
 import { CoupleCrosstabAnalyticsCard } from './CoupleCrosstabAnalyticsCard';
 import { MunicipalityComparisonCard } from './MunicipalityComparisonCard';
 import { QuestionAnswerAnalyticsCard } from './QuestionAnswerAnalyticsCard';
@@ -365,17 +364,6 @@ export const StatisticsDashboard: React.FC = () => {
     }
     return periodSessions.filter((s) => scopedMuniIds.has(s.municipalityId));
   }, [periodSessions, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
-
-  const allScopedCalendarSessions = useMemo(() => {
-    if (
-      hasFullProvinceAccess &&
-      !activeLgu &&
-      effectiveDistrict === 'All Districts'
-    ) {
-      return sessions;
-    }
-    return sessions.filter((s) => scopedMuniIds.has(s.municipalityId));
-  }, [sessions, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
   const scopedCounselors = useMemo(() => {
     if (
@@ -1751,15 +1739,6 @@ export const StatisticsDashboard: React.FC = () => {
         scopeLabel={scopeTitle}
         activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
       />
-
-      {/* PMOC Schedule Calendar */}
-      <div className="no-print">
-        <PMOCCalendarCard
-          sessions={allScopedCalendarSessions}
-          municipalities={municipalities}
-          activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
-        />
-      </div>
 
       {/* Official Monthly / Quarterly / Annual Report & Excel/CSV/PDF Export Modal */}
       <OfficialPMOCReportModal

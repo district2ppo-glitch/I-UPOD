@@ -300,16 +300,18 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
     return ids;
   }, [couples]);
 
-  // Prioritize the exact up-to-date activeForm questions; only carry over questions from other
-  // historical/municipal templates if scoped couples actually have recorded answers for them.
+  // Prioritize the exact up-to-date activeForm Part 1 Intake questions only
+  // (Part 2 Supervised Exam questions stay confidential outside the dashboard analytics list).
   const allQuestions = useMemo(() => {
     const map = new Map<string, FormQuestionField>();
     for (const f of activeForm.fields) {
+      if ((f.stage || 'part1_pre_intake') === 'part2_office_exam') continue;
       map.set(f.id, f);
     }
     for (const tmpl of forms) {
       if (tmpl.id === activeForm.id) continue;
       for (const f of tmpl.fields) {
+        if ((f.stage || 'part1_pre_intake') === 'part2_office_exam') continue;
         if (!map.has(f.id) && answeredFieldIds.has(f.id)) {
           map.set(f.id, f);
         }
@@ -1276,24 +1278,7 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
             <span>Filter:</span>
           </div>
 
-          {stageCounts.part1 > 0 && stageCounts.part2 > 0 && (
-            <select
-              value={selectedStage}
-              onChange={(e) => setSelectedStage(e.target.value as typeof selectedStage)}
-              aria-label="Filter by form part"
-              className="text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800"
-            >
-              <option value="all">
-                All Stages ({stageCounts.part1 + stageCounts.part2})
-              </option>
-              <option value="part1_pre_intake">
-                Part 1 · Couple Intake ({stageCounts.part1})
-              </option>
-              <option value="part2_office_exam">
-                Part 2 · Supervised Exam ({stageCounts.part2})
-              </option>
-            </select>
-          )}
+          {/* Part 2 Supervised Exam questions are excluded from dashboard analytics */}
 
           {availableCategories.length > 2 && (
             <select

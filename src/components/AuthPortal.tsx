@@ -112,19 +112,19 @@ const PasswordBoxGlowAura: React.FC<{ active: boolean }> = ({ active }) => {
   return (
     <motion.div
       aria-hidden="true"
-      className="pointer-events-none absolute -inset-4 rounded-2xl z-0"
+      className="pointer-events-none absolute -inset-6 rounded-3xl z-0"
       style={{
         background:
-          'radial-gradient(ellipse at center, rgba(251,191,36,0.48) 0%, rgba(16,185,129,0.28) 46%, rgba(251,191,36,0) 76%)',
-        filter: 'blur(10px)',
+          'radial-gradient(ellipse at center, rgba(251,191,36,0.52) 0%, rgba(16,185,129,0.28) 42%, rgba(251,191,36,0) 72%)',
+        willChange: 'transform, opacity',
       }}
-      initial={{ opacity: 0, scale: 0.88 }}
+      initial={{ opacity: 0, scale: 0.86 }}
       animate={{
         opacity: [0, 0.95, 0.72, 0],
-        scale: [0.88, 1.14, 1.22, 1.28],
+        scale: [0.86, 1.14, 1.24, 1.3],
       }}
       transition={{
-        duration: 1.45,
+        duration: 1.05,
         times: [0, 0.34, 0.62, 1],
         ease: [0.22, 1, 0.36, 1],
       }}
@@ -582,38 +582,32 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     lastOutcomeIdxRef.current = chosenIdx;
     setRingOutcome(RING_COLLISION_OUTCOMES[chosenIdx]);
 
-    // Phase 1: Two wedding rings roll from opposite ends, bump at center, and play celebration (~2.55s)
+    // Phase 1: Two wedding rings roll from opposite ends, bump at center, and play celebration (~2.2s)
     setWhirlpoolPhase('blooming');
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 2550));
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 2200));
 
-    // Phase 2: Warm luminous glow followed by a slow, silky fade-out (~1.45s)
+    // Phase 2: Warm luminous glow followed by a silky GPU-only fade-out (~1.05s)
     setWhirlpoolPhase('glowFade');
     await new Promise<void>((resolve) =>
       window.requestAnimationFrame(() => resolve())
     );
 
-    const glowFadeDuration = 1450;
+    const glowFadeDuration = 1050;
     const animations: Animation[] = [];
 
     if (backdropEl) {
+      backdropEl.style.willChange = 'opacity';
       animations.push(
-        backdropEl.animate(
-          [
-            { backgroundColor: 'rgba(15, 23, 42, 0.45)', backdropFilter: 'blur(4px)' },
-            { backgroundColor: 'rgba(15, 23, 42, 0.28)', backdropFilter: 'blur(2px)', offset: 0.42 },
-            { backgroundColor: 'rgba(15, 23, 42, 0)', backdropFilter: 'blur(0px)' },
-          ],
-          {
-            duration: 1250,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-            fill: 'forwards',
-          }
-        )
+        backdropEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: 850,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'forwards',
+        })
       );
     }
 
     passEl.style.transformOrigin = 'center center';
-    passEl.style.willChange = 'transform, opacity, box-shadow, filter';
+    passEl.style.willChange = 'transform, opacity';
     passEl.style.zIndex = '60';
 
     animations.push(
@@ -622,34 +616,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           {
             offset: 0,
             opacity: 1,
-            transform: 'scale(1)',
-            boxShadow:
-              '0 10px 25px rgba(15, 23, 42, 0.14), 0 0 0px rgba(251, 191, 36, 0)',
-            filter: 'brightness(1)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1)',
           },
           {
             offset: 0.34,
             opacity: 1,
-            transform: 'scale(1.035)',
-            boxShadow:
-              '0 0 30px rgba(251, 191, 36, 0.68), 0 0 58px rgba(16, 185, 129, 0.42), 0 0 12px rgba(254, 240, 138, 0.85)',
-            filter: 'brightness(1.13)',
+            transform: 'translate3d(0px, -2px, 0px) scale(1.036)',
           },
           {
-            offset: 0.58,
+            offset: 0.6,
             opacity: 0.82,
-            transform: 'scale(1.022)',
-            boxShadow:
-              '0 0 40px rgba(251, 191, 36, 0.46), 0 0 70px rgba(16, 185, 129, 0.26)',
-            filter: 'brightness(1.08)',
+            transform: 'translate3d(0px, -1px, 0px) scale(1.02)',
           },
           {
             offset: 1,
             opacity: 0,
-            transform: 'scale(1.008)',
-            boxShadow:
-              '0 0 54px rgba(251, 191, 36, 0), 0 0 82px rgba(16, 185, 129, 0)',
-            filter: 'brightness(1.03)',
+            transform: 'translate3d(0px, 0px, 0px) scale(0.99)',
           },
         ],
         {
@@ -662,7 +644,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
     await Promise.race([
       Promise.allSettled(animations.map((a) => a.finished)),
-      new Promise<void>((resolve) => window.setTimeout(resolve, glowFadeDuration + 70)),
+      new Promise<void>((resolve) => window.setTimeout(resolve, glowFadeDuration + 50)),
     ]);
 
     // Phase 3: Handoff upper-left logo to center-grow + 2s hold + return & sector card-flip transition

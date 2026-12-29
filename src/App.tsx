@@ -40,6 +40,9 @@ const PMOCHub = lazy(() =>
 const CertificatesReleased = lazy(() =>
   import('./components/CertificatesReleased').then((m) => ({ default: m.CertificatesReleased }))
 );
+const CoupleQARecords = lazy(() =>
+  import('./components/CoupleQARecords').then((m) => ({ default: m.CoupleQARecords }))
+);
 const MunicipalScheduler = lazy(() =>
   import('./components/MunicipalScheduler').then((m) => ({ default: m.MunicipalScheduler }))
 );
@@ -143,6 +146,7 @@ const TAB_ORDER: AppTab[] = [
   'couples',
   'pmoc_hub',
   'certificates_released',
+  'couple_qa',
   'schedules',
   'counselors',
   'certificates',
@@ -252,31 +256,28 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
     const flowY = direction >= 0 ? 22 : -22;
 
     cards.forEach((card, idx) => {
-      card.style.willChange = 'transform, opacity, filter';
-      const delay = Math.min(idx * 24, 190);
-      const driftX = idx % 2 === 0 ? 12 : 8;
+      card.style.willChange = 'transform, opacity';
+      const delay = Math.min(idx * 20, 140);
+      const driftX = idx % 2 === 0 ? 10 : 6;
 
       const anim = card.animate(
         [
           {
             opacity: 0,
-            filter: 'blur(4px)',
-            transform: `translate3d(${driftX}px, ${flowY}px, 0px) scale(0.96, 1.04)`,
+            transform: `translate3d(${driftX}px, ${flowY}px, 0px) scale(0.975)`,
           },
           {
             opacity: 1,
-            filter: 'blur(0px)',
-            transform: 'translate3d(0px, 0px, 0px) scale(1.008, 0.994)',
-            offset: 0.72,
+            transform: 'translate3d(0px, 0px, 0px) scale(1.004)',
+            offset: 0.74,
           },
           {
             opacity: 1,
-            filter: 'blur(0px)',
-            transform: 'translate3d(0px, 0px, 0px) scale(1, 1)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1)',
           },
         ],
         {
-          duration: 390,
+          duration: 320,
           delay,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'both',
@@ -349,24 +350,23 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
       }
     };
 
-    const exitY = direction >= 0 ? -16 : 16;
+    const exitY = direction >= 0 ? -14 : 14;
     const anims: Animation[] = cards.map((card, idx) => {
-      const delay = Math.min(idx * 14, 84);
+      const delay = Math.min(idx * 12, 72);
+      card.style.willChange = 'transform, opacity';
       return card.animate(
         [
           {
             opacity: 1,
-            filter: 'blur(0px)',
-            transform: 'translate3d(0px, 0px, 0px) scale(1, 1)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1)',
           },
           {
             opacity: 0,
-            filter: 'blur(3px)',
-            transform: `translate3d(-10px, ${exitY}px, 0px) scale(0.968, 1.032)`,
+            transform: `translate3d(-8px, ${exitY}px, 0px) scale(0.978)`,
           },
         ],
         {
-          duration: 165,
+          duration: 150,
           delay,
           easing: 'cubic-bezier(0.4, 0, 1, 1)',
           fill: 'forwards',
@@ -405,6 +405,7 @@ const WelcomeMergeOverlay: React.FC<WelcomeMergeOverlayProps> = ({
   onDone,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const chromeRef = useRef<HTMLDivElement | null>(null);
   const prefixRef = useRef<HTMLSpanElement | null>(null);
   const nameRef = useRef<HTMLSpanElement | null>(null);
 
@@ -490,27 +491,18 @@ const WelcomeMergeOverlay: React.FC<WelcomeMergeOverlayProps> = ({
         );
       }
 
-      const computedCardBg = getComputedStyle(card).backgroundColor || 'rgba(255, 255, 255, 0.96)';
-      const computedCardBorder = getComputedStyle(card).borderColor || 'rgba(203, 213, 225, 1)';
+      const chrome = chromeRef.current;
 
-      // Dissolve card backdrop & border smoothly so only the name glides to the corner
-      anims.push(
-        card.animate(
-          [
-            {
-              backgroundColor: computedCardBg,
-              borderColor: computedCardBorder,
-              boxShadow: '0 20px 25px -5px rgba(15, 23, 42, 0.14)',
-            },
-            {
-              backgroundColor: 'rgba(0, 0, 0, 0)',
-              borderColor: 'rgba(0, 0, 0, 0)',
-              boxShadow: '0 0 0 0 rgba(0, 0, 0, 0)',
-            },
-          ],
-          { duration: 320, fill: 'forwards' }
-        )
-      );
+      // Dissolve card backdrop layer via pure GPU opacity so only the name glides to the corner
+      if (chrome) {
+        anims.push(
+          chrome.animate([{ opacity: 1 }, { opacity: 0 }], {
+            duration: 280,
+            easing: 'ease-out',
+            fill: 'forwards',
+          })
+        );
+      }
 
       if (targetRect && targetRect.width > 0) {
         const dx =
@@ -580,18 +572,27 @@ const WelcomeMergeOverlay: React.FC<WelcomeMergeOverlayProps> = ({
     >
       <div
         ref={cardRef}
-        className="inline-flex items-baseline gap-2.5 px-6 py-3.5 rounded-2xl border border-slate-300 bg-white/95 shadow-xl backdrop-blur-md"
+        className="relative inline-flex items-baseline gap-2.5 px-6 py-3.5"
+        style={{ willChange: 'transform, opacity' }}
       >
+        <div
+          ref={chromeRef}
+          aria-hidden="true"
+          className="absolute inset-0 rounded-2xl border border-slate-300 bg-white/95 shadow-xl"
+          style={{ willChange: 'opacity' }}
+        />
         <span
           ref={prefixRef}
-          className="font-friendly-display text-lg sm:text-2xl font-medium text-slate-600 whitespace-nowrap"
+          className="relative z-10 font-friendly-display text-lg sm:text-2xl font-medium text-slate-600 whitespace-nowrap"
+          style={{ willChange: 'transform, opacity' }}
         >
           Welcome back,
         </span>
         <span
           ref={nameRef}
-          className="font-friendly-display text-xl sm:text-2xl font-bold tracking-tight whitespace-nowrap inline-block"
+          className="relative z-10 font-friendly-display text-xl sm:text-2xl font-bold tracking-tight whitespace-nowrap inline-block"
           style={{
+            willChange: 'transform, opacity',
             backgroundImage: `linear-gradient(135deg, ${accentFrom}, ${accentTo})`,
             WebkitBackgroundClip: 'text',
             color: accentFrom,
@@ -1335,6 +1336,14 @@ function MainShell() {
 
                 {currentTab === 'certificates_released' && (
                   <CertificatesReleased
+                    onOpenVerifyCertificate={(controlNo, hash) =>
+                      openVerificationView(controlNo, hash)
+                    }
+                  />
+                )}
+
+                {currentTab === 'couple_qa' && (
+                  <CoupleQARecords
                     onOpenVerifyCertificate={(controlNo, hash) =>
                       openVerificationView(controlNo, hash)
                     }

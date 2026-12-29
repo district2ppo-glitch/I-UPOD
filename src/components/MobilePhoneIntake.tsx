@@ -42,6 +42,7 @@ import {
   isFieldAvailableForParty,
   isSafeImageUrl,
   isTentativeMarriageDateField,
+  lookupMatrixStatementEntry,
   parseMatrixAnswerValue,
   validateBirthDateAgainstMarriageDate,
   validateMatrixAnswer,
@@ -1979,7 +1980,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       const statements = mCfg.statements.map((s) => s.trim()).filter(Boolean);
       const scaleOptions = mCfg.scaleOptions;
       const matrixVal = parseMatrixAnswerValue(currentVal);
-      const ratedCount = statements.filter((s) => Boolean(matrixVal[s]?.rating)).length;
+      const ratedCount = statements.filter((s) =>
+        Boolean(lookupMatrixStatementEntry(matrixVal, s)?.rating)
+      ).length;
 
       const getRatingActiveClass = (opt: string) => {
         const lower = opt.trim().toLowerCase();
@@ -2008,7 +2011,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       // render it directly as 1 unified question (no matrix counter header or "1." sub-row).
       if (statements.length === 1) {
         const stmt = statements[0];
-        const rowAns = matrixVal[stmt] || { rating: '', reason: '' };
+        const rowAns = lookupMatrixStatementEntry(matrixVal, stmt) || { rating: '', reason: '' };
         const showReasonBox =
           mCfg.allowReason &&
           (Boolean(rowAns.rating) ||
@@ -2087,7 +2090,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           </div>
 
           {statements.map((stmt, sIdx) => {
-            const rowAns = matrixVal[stmt] || { rating: '', reason: '' };
+            const rowAns = lookupMatrixStatementEntry(matrixVal, stmt) || { rating: '', reason: '' };
             const showReasonBox =
               mCfg.allowReason &&
               (Boolean(rowAns.rating) ||
