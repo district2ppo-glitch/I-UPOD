@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  COLLAPSE_START_SEC,
   createMalthusianWorld,
-  CRISIS_ONSET_SEC,
   ERA_JUMP_POINTS,
   fastForwardWorldTo,
   getMalthusianStats,
+  RECLAIM_START_SEC,
   resizeMalthusianWorld,
   stepMalthusianWorld,
   TOTAL_SCREENSAVER_SEC,
@@ -21,7 +22,6 @@ import {
   type SimWildlife,
 } from '../utils/malthusianSimulation';
 import {
-  AlertTriangle,
   Droplets,
   FastForward,
   RotateCcw,
@@ -69,7 +69,6 @@ function drawSeaAndCoast(ctx: CanvasRenderingContext2D, world: MalthusianWorldSt
       : 0;
   const waterRatio = world.waterLevel / 100;
 
-  // Sea shifts from vibrant tropical azure -> murky grey-teal as factory runoff & crisis escalate
   const seaDeep = lerpRgb([12, 74, 110], [54, 65, 62], avgPoll * 0.75 + (1 - waterRatio) * 0.25, 0.72);
   const seaShallow = lerpRgb([14, 165, 233], [92, 108, 92], avgPoll * 0.75 + (1 - waterRatio) * 0.25, 0.56);
   const sandColor = lerpRgb([253, 230, 138], [168, 142, 112], 1 - waterRatio, 0.52);
@@ -124,12 +123,10 @@ function drawSeaAndCoast(ctx: CanvasRenderingContext2D, world: MalthusianWorldSt
     }
   };
 
-  // Sandy beach strip along coastline
   traceCoastPath(11);
   ctx.fillStyle = sandColor;
   ctx.fill();
 
-  // Open sea gradient fill
   traceCoastPath(0);
   const grad =
     coastSide === 'bottom'
@@ -142,7 +139,6 @@ function drawSeaAndCoast(ctx: CanvasRenderingContext2D, world: MalthusianWorldSt
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // Gentle white sea foam & animated wave ripples
   ctx.strokeStyle = `rgba(224, 242, 254, ${lerp(0.18, 0.45, 1 - avgPoll)})`;
   ctx.lineWidth = 1.5;
   ctx.setLineDash([14, 22]);
@@ -184,7 +180,6 @@ function drawRiver(
     ctx.lineTo(last.xFrac * w, last.yFrac * h);
   };
 
-  // Riverbank / dry bed outline (reveals cracked mud when water becomes scarce)
   traceCurve();
   ctx.strokeStyle = lerpRgb([186, 230, 253], [120, 92, 64], Math.max(1 - waterRatio, poll), 0.34);
   ctx.lineWidth = river.baseWidth + 12;
@@ -199,10 +194,6 @@ function drawRiver(
     ctx.setLineDash([]);
   }
 
-  // Color shifts dramatically with riverside factory pollution:
-  // poll 0.0 -> crystal sky blue (#0ea5e9)
-  // poll 0.45 -> murky greenish-olive (#65a30d / #717c32)
-  // poll 0.9+ -> toxic industrial brown/grey (#713f12 / #5c4632)
   const riverColor =
     poll < 0.45
       ? lerpRgb([14, 165, 233], [108, 128, 52], poll / 0.45, 0.78)
@@ -214,7 +205,6 @@ function drawRiver(
   ctx.lineWidth = channelWidth;
   ctx.stroke();
 
-  // Shimmer highlight (clean white-cyan when pure; dull scum froth when polluted)
   if (waterRatio > 0.16) {
     traceCurve();
     ctx.setLineDash([10, 18]);
@@ -232,8 +222,9 @@ function drawFarmPlot(
   ctx: CanvasRenderingContext2D,
   farm: SimFarmPlot,
   waterRatio: number,
-  inCrisis: boolean
+  inCollapse: boolean
 ): void {
+  if (farm.replacedByCity) return;
   const sc = farm.growthProgress;
   const fw = farm.width * sc;
   const fh = farm.height * sc;
@@ -241,24 +232,23 @@ function drawFarmPlot(
   const top = farm.y - fh / 2;
 
   ctx.save();
-  // Base tilled earth
   const healthyCrop: [number, number, number] =
     farm.cropTone > 0.5 ? [217, 178, 64] : [101, 163, 13];
   const parchedCrop: [number, number, number] = [138, 114, 84];
-  const dryness = farm.abandoned ? 0.88 : inCrisis ? Math.max(0.55, 1 - waterRatio) : (1 - waterRatio) * 0.4;
+  const dryness = inCollapse ? Math.max(0.55, 1 - waterRatio) : (1 - waterRatio) * 0.35;
 
-  ctx.fillStyle = lerpRgb(healthyCrop, parchedCrop, dryness, 0.62);
-  ctx.strokeStyle = 'rgba(120, 82, 42, 0.5)';
-  ctx.lineWidth = 1;
+  ctx.fillStyle = lerpRgb(healthyCrop, parchedCrop, dryness, 0.68);
+  ctx.strokeStyle = 'rgba(120, 82, 42, 0.58)';
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
   ctx.roundRect(left, top, fw, fh, 3);
   ctx.fill();
   ctx.stroke();
 
-  // Neat plowed crop furrow lines
-  ctx.strokeStyle = lerpRgb([163, 230, 53], [92, 72, 48], dryness, 0.55);
-  ctx.lineWidth = 1.2;
-  const rowStep = 5.2;
+  // Neat plowed crop furrow rows
+  ctx.strokeStyle = lerpRgb([163, 230, 53], [92, 72, 48], dryness, 0.6);
+  ctx.lineWidth = 1.25;
+  const rowStep = 5.0;
   for (let y = top + 4; y < top + fh - 3; y += rowStep) {
     ctx.beginPath();
     ctx.moveTo(left + 3, y);
@@ -294,42 +284,44 @@ function drawWindRibbons(ctx: CanvasRenderingContext2D, world: MalthusianWorldSt
 function drawVegetation(
   ctx: CanvasRenderingContext2D,
   veg: SimVegetation,
-  vegLevelRatio: number
+  vegLevelRatio: number,
+  inReclaim: boolean
 ): void {
   if (veg.vitality <= 0.04) return;
   const s = veg.size * veg.vitality;
-  const foliage = lerpRgb([132, 114, 72], [22, 163, 74], vegLevelRatio * veg.vitality, 0.88);
-  const foliageHi = lerpRgb([161, 140, 88], [52, 211, 153], vegLevelRatio * veg.vitality, 0.8);
+  const lushness = inReclaim ? Math.max(0.75, veg.vitality) : vegLevelRatio * veg.vitality;
+  const foliage = lerpRgb([132, 114, 72], [22, 163, 74], lushness, 0.9);
+  const foliageHi = lerpRgb([161, 140, 88], [52, 211, 153], lushness, 0.82);
 
   ctx.save();
   ctx.translate(veg.x, veg.y);
   if (veg.kind === 'bush') {
     ctx.fillStyle = foliage;
     ctx.beginPath();
-    ctx.arc(-s * 0.3, -s * 0.25, s * 0.45, 0, Math.PI * 2);
-    ctx.arc(s * 0.25, -s * 0.22, s * 0.4, 0, Math.PI * 2);
-    ctx.arc(0, -s * 0.45, s * 0.46, 0, Math.PI * 2);
+    ctx.arc(-s * 0.32, -s * 0.25, s * 0.46, 0, Math.PI * 2);
+    ctx.arc(s * 0.26, -s * 0.22, s * 0.42, 0, Math.PI * 2);
+    ctx.arc(0, -s * 0.46, s * 0.48, 0, Math.PI * 2);
     ctx.fill();
   } else if (veg.kind === 'pine') {
     ctx.fillStyle = '#78350f';
     ctx.fillRect(-s * 0.12, -s * 0.4, s * 0.24, s * 0.42);
     ctx.fillStyle = foliage;
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.45);
-    ctx.lineTo(-s * 0.65, -s * 0.35);
-    ctx.lineTo(s * 0.65, -s * 0.35);
+    ctx.moveTo(0, -s * 1.48);
+    ctx.lineTo(-s * 0.68, -s * 0.34);
+    ctx.lineTo(s * 0.68, -s * 0.34);
     ctx.closePath();
     ctx.fill();
   } else {
     ctx.fillStyle = '#78350f';
-    ctx.fillRect(-s * 0.13, -s * 0.55, s * 0.26, s * 0.55);
+    ctx.fillRect(-s * 0.13, -s * 0.56, s * 0.26, s * 0.56);
     ctx.fillStyle = foliage;
     ctx.beginPath();
-    ctx.arc(0, -s * 0.88, s * 0.58, 0, Math.PI * 2);
+    ctx.arc(0, -s * 0.9, s * 0.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = foliageHi;
     ctx.beginPath();
-    ctx.arc(-s * 0.18, -s * 1.0, s * 0.28, 0, Math.PI * 2);
+    ctx.arc(-s * 0.18, -s * 1.02, s * 0.3, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -344,7 +336,6 @@ function drawWildlife(ctx: CanvasRenderingContext2D, w: SimWildlife): void {
   ctx.scale(dir, 1);
 
   if (w.kind === 'deer') {
-    // Legs
     ctx.strokeStyle = '#78350f';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -353,7 +344,6 @@ function drawWildlife(ctx: CanvasRenderingContext2D, w: SimWildlife): void {
     ctx.moveTo(2.5, -2.5);
     ctx.lineTo(2.5 - step, 0.5);
     ctx.stroke();
-    // Body + neck + head
     ctx.fillStyle = '#b45309';
     ctx.beginPath();
     ctx.ellipse(0, -3.5, 4.2, 2.2, 0, 0, Math.PI * 2);
@@ -361,7 +351,6 @@ function drawWildlife(ctx: CanvasRenderingContext2D, w: SimWildlife): void {
     ctx.beginPath();
     ctx.arc(4.2, -6.2, 1.8, 0, Math.PI * 2);
     ctx.fill();
-    // Tiny antlers
     ctx.strokeStyle = '#fde68a';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
@@ -371,7 +360,6 @@ function drawWildlife(ctx: CanvasRenderingContext2D, w: SimWildlife): void {
     ctx.lineTo(3.5, -10);
     ctx.stroke();
   } else {
-    // Wild boar
     ctx.fillStyle = '#57534e';
     ctx.beginPath();
     ctx.ellipse(0, -2.6, 3.8, 2.3, 0, 0, Math.PI * 2);
@@ -389,7 +377,6 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
   ctx.translate(sh.x, sh.y + bob);
   ctx.scale(dir * sh.scale, sh.scale);
 
-  // Water wake
   ctx.strokeStyle = 'rgba(224, 242, 254, 0.5)';
   ctx.lineWidth = 1.1;
   ctx.beginPath();
@@ -398,7 +385,6 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
   ctx.stroke();
 
   if (sh.kind === 'sailboat') {
-    // Hull
     ctx.fillStyle = '#f8fafc';
     ctx.beginPath();
     ctx.moveTo(-7, 0);
@@ -407,7 +393,6 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
     ctx.lineTo(-5, 3.5);
     ctx.closePath();
     ctx.fill();
-    // Mast & Sail
     ctx.fillStyle = '#fef08a';
     ctx.beginPath();
     ctx.moveTo(0, -10);
@@ -423,7 +408,6 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
     ctx.closePath();
     ctx.fill();
   } else {
-    // Cargo ship with stacked shipping containers
     ctx.fillStyle = '#991b1b';
     ctx.beginPath();
     ctx.moveTo(-14, 0);
@@ -432,10 +416,8 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
     ctx.lineTo(-12, 4.5);
     ctx.closePath();
     ctx.fill();
-    // Bridge
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(-11, -7, 5, 7);
-    // Colorful containers
     ctx.fillStyle = '#0284c7';
     ctx.fillRect(-4, -4, 5, 4);
     ctx.fillStyle = '#f59e0b';
@@ -446,19 +428,78 @@ function drawShip(ctx: CanvasRenderingContext2D, sh: SimShip): void {
   ctx.restore();
 }
 
+function drawDecayOverlay(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  bw: number,
+  bh: number,
+  decay: number,
+  variant: number
+): void {
+  if (decay <= 0.04) return;
+  ctx.save();
+
+  // Weathered dark rust/ash wash over rotting concrete & steel
+  ctx.fillStyle = `rgba(41, 37, 36, ${decay * 0.56})`;
+  ctx.fillRect(left, top, bw, bh);
+
+  // Structural cracks across rotting walls
+  if (decay > 0.15) {
+    ctx.strokeStyle = `rgba(15, 23, 42, ${Math.min(0.85, decay)})`;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(left + bw * 0.25, top + bh * 0.12);
+    ctx.lineTo(left + bw * 0.42, top + bh * 0.44);
+    ctx.lineTo(left + bw * 0.3, top + bh * 0.78);
+    ctx.moveTo(left + bw * 0.72, top + bh * 0.2);
+    ctx.lineTo(left + bw * 0.58, top + bh * 0.56);
+    ctx.stroke();
+  }
+
+  // Creeping green moss & vines reclaiming the rotting structure!
+  if (decay > 0.28) {
+    const vineAmt = (decay - 0.28) / 0.72;
+    ctx.fillStyle = `rgba(22, 163, 74, ${0.35 + vineAmt * 0.55})`;
+    // Mossy roof cap
+    ctx.beginPath();
+    ctx.arc(left + bw * 0.28, top + 2, 3 + vineAmt * 4.5, 0, Math.PI * 2);
+    ctx.arc(left + bw * 0.68, top + 3, 2.5 + vineAmt * 4, 0, Math.PI * 2);
+    ctx.fill();
+    // Climbing vines down the walls
+    ctx.strokeStyle = `rgba(34, 197, 94, ${0.45 + vineAmt * 0.5})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    const vx1 = left + bw * (variant % 2 === 0 ? 0.22 : 0.75);
+    ctx.moveTo(vx1, top + bh);
+    ctx.lineTo(vx1 + 2.5, top + bh * (1 - vineAmt * 0.78));
+    ctx.moveTo(left + bw * 0.5, top + bh);
+    ctx.lineTo(left + bw * 0.46, top + bh * (1 - vineAmt * 0.62));
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function drawBuilding(
   ctx: CanvasRenderingContext2D,
   b: SimBuilding,
-  inCrisis: boolean,
+  inCollapse: boolean,
   elapsedSec: number
 ): void {
   const sc = b.scaleProgress;
+  const decay = b.decay;
+  // Rotting buildings slump & sink slightly as they crumble into overgrown ruins
+  const crumbleHeightFactor = 1 - decay * 0.34;
   const bw = b.width * sc;
-  const bh = b.height * sc;
+  const bh = Math.max(5, b.height * sc * crumbleHeightFactor);
   const left = b.x - bw / 2;
   const top = b.y - bh;
+  const lightsDead = decay > 0.14;
 
   ctx.save();
+  ctx.globalAlpha = Math.max(0.32, 1 - decay * 0.55);
+
   if (b.kind !== 'airport') {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
     ctx.beginPath();
@@ -490,13 +531,12 @@ function drawBuilding(
     ctx.lineTo(left + bw + 2, top + bh * 0.42);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#fde047';
+    ctx.fillStyle = lightsDead ? '#1e293b' : '#fde047';
     ctx.fillRect(left + 4, top + bh * 0.55, 3.5, 3.5);
     ctx.fillRect(left + bw - 7.5, top + bh * 0.55, 3.5, 3.5);
     ctx.fillStyle = '#475569';
     ctx.fillRect(b.x - 2, b.y - 5.5, 4, 5.5);
   } else if (b.kind === 'resort') {
-    // Coastal Beach Resort: Cabana villa + wooden pier + colorful beach umbrellas!
     ctx.fillStyle = '#fed7aa';
     ctx.fillRect(left + 4, top + bh * 0.35, bw * 0.46, bh * 0.65);
     ctx.fillStyle = '#0ea5e9';
@@ -506,58 +546,48 @@ function drawBuilding(
     ctx.lineTo(left + 6 + bw * 0.46, top + bh * 0.42);
     ctx.closePath();
     ctx.fill();
-    // Turquoise infinity pool
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = lightsDead ? '#57534e' : '#38bdf8';
     ctx.fillRect(left + bw * 0.54, top + bh * 0.55, bw * 0.38, bh * 0.36);
-    // Two beach umbrellas
-    const umbColors = ['#f43f5e', '#facc15', '#14b8a6'];
-    for (let u = 0; u < 2; u++) {
-      const ux = left + bw * (0.62 + u * 0.22);
-      const uy = top + bh * 0.42;
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(ux, uy);
-      ctx.lineTo(ux, uy + 6);
-      ctx.stroke();
-      ctx.fillStyle = umbColors[(b.variant + u) % umbColors.length];
-      ctx.beginPath();
-      ctx.arc(ux, uy, 4.5, Math.PI, 0);
-      ctx.closePath();
-      ctx.fill();
+    if (!lightsDead) {
+      const umbColors = ['#f43f5e', '#facc15', '#14b8a6'];
+      for (let u = 0; u < 2; u++) {
+        const ux = left + bw * (0.62 + u * 0.22);
+        const uy = top + bh * 0.42;
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(ux, uy);
+        ctx.lineTo(ux, uy + 6);
+        ctx.stroke();
+        ctx.fillStyle = umbColors[(b.variant + u) % umbColors.length];
+        ctx.beginPath();
+        ctx.arc(ux, uy, 4.5, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
   } else if (b.kind === 'port') {
-    // Seaport: Concrete pier + Gantry crane + Colorful stacked shipping containers!
     ctx.fillStyle = '#94a3b8';
     ctx.fillRect(left, top + bh * 0.58, bw, bh * 0.42);
-    // Containers
     ctx.fillStyle = '#dc2626';
     ctx.fillRect(left + 4, top + bh * 0.34, 9, 6);
     ctx.fillStyle = '#2563eb';
     ctx.fillRect(left + 14, top + bh * 0.34, 9, 6);
     ctx.fillStyle = '#eab308';
     ctx.fillRect(left + 8, top + bh * 0.14, 9, 5.5);
-    // Harbor Crane
-    ctx.strokeStyle = '#f97316';
+    ctx.strokeStyle = lightsDead ? '#78716c' : '#f97316';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(left + bw - 10, top + bh * 0.58);
     ctx.lineTo(left + bw - 10, top - 4);
     ctx.lineTo(left + bw + 4, top - 2);
     ctx.stroke();
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(left + bw + 2, top - 2);
-    ctx.lineTo(left + bw + 2, top + 8);
-    ctx.stroke();
   } else if (b.kind === 'airport') {
-    // Airport: Asphalt Runway + white centerline dashes + blinking lights + control tower!
     ctx.fillStyle = '#1e293b';
     ctx.beginPath();
     ctx.roundRect(left, top + bh * 0.36, bw, bh * 0.64, 3);
     ctx.fill();
-    ctx.strokeStyle = '#f8fafc';
+    ctx.strokeStyle = lightsDead ? '#64748b' : '#f8fafc';
     ctx.lineWidth = 1.4;
     ctx.setLineDash([6, 6]);
     ctx.beginPath();
@@ -565,19 +595,19 @@ function drawBuilding(
     ctx.lineTo(left + bw - 6, top + bh * 0.68);
     ctx.stroke();
     ctx.setLineDash([]);
-    // Terminal + ATC Tower
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(left + 8, top + 2, 22, bh * 0.36);
     ctx.fillStyle = '#475569';
     ctx.fillRect(left + bw - 18, top - 6, 5, bh * 0.44 + 6);
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = lightsDead ? '#334155' : '#38bdf8';
     ctx.fillRect(left + bw - 21, top - 10, 11, 5);
-    // Blinking approach beacon
-    const blink = Math.sin(elapsedSec * 5) > 0;
-    ctx.fillStyle = blink ? '#f43f5e' : '#38bdf8';
-    ctx.beginPath();
-    ctx.arc(left + bw - 15.5, top - 12, 1.8, 0, Math.PI * 2);
-    ctx.fill();
+    if (!lightsDead) {
+      const blink = Math.sin(elapsedSec * 5) > 0;
+      ctx.fillStyle = blink ? '#f43f5e' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(left + bw - 15.5, top - 12, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (b.kind === 'apartment') {
     ctx.fillStyle = b.variant % 2 === 0 ? '#cbd5e1' : '#e2e8f0';
     ctx.fillRect(left, top, bw, bh);
@@ -589,15 +619,15 @@ function drawBuilding(
     const padY = (bh - 6) / rows;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const lit = (r + c + b.variant) % 3 !== 0;
-        ctx.fillStyle = lit ? (inCrisis ? '#fb923c' : '#fef08a') : '#334155';
+        const lit = !lightsDead && (r + c + b.variant) % 3 !== 0;
+        ctx.fillStyle = lit ? (inCollapse ? '#fb923c' : '#fef08a') : '#1e293b';
         ctx.fillRect(left + padX * (c + 0.55), top + 5 + r * padY, 3.5, 3.2);
       }
     }
   } else if (b.kind === 'factory') {
     ctx.fillStyle = '#475569';
     ctx.fillRect(left + bw * 0.7, top - bh * 0.35, 5, bh * 0.75);
-    ctx.fillStyle = '#dc2626';
+    ctx.fillStyle = lightsDead ? '#78716c' : '#dc2626';
     ctx.fillRect(left + bw * 0.7, top - bh * 0.25, 5, 2.5);
     ctx.fillStyle = '#64748b';
     ctx.fillRect(left, top + bh * 0.28, bw * 0.85, bh * 0.72);
@@ -611,7 +641,7 @@ function drawBuilding(
     ctx.lineTo(left + bw * 0.85, top + bh * 0.3);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = inCrisis ? '#f97316' : '#fcd34d';
+    ctx.fillStyle = lightsDead ? '#1e293b' : inCollapse ? '#f97316' : '#fcd34d';
     ctx.fillRect(left + 4, top + bh * 0.52, 6, 4);
     ctx.fillRect(left + 13, top + bh * 0.52, 6, 4);
   } else {
@@ -620,19 +650,24 @@ function drawBuilding(
     ctx.fillStyle = towerPalette[b.variant % towerPalette.length];
     ctx.fillRect(left, top, bw, bh);
     ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(b.x - 0.8, top - 8, 1.6, 8);
+    ctx.fillRect(b.x - 0.8, top - (lightsDead ? 3 : 8), 1.6, lightsDead ? 3 : 8);
     const rows = Math.max(5, b.floors);
     const stepY = (bh - 6) / rows;
     for (let r = 0; r < rows; r++) {
-      ctx.fillStyle =
-        (r + b.variant) % 2 === 0
-          ? inCrisis
-            ? 'rgba(251, 146, 60, 0.72)'
-            : 'rgba(125, 211, 252, 0.78)'
-          : 'rgba(254, 240, 138, 0.65)';
+      ctx.fillStyle = lightsDead
+        ? 'rgba(30, 41, 59, 0.75)'
+        : (r + b.variant) % 2 === 0
+        ? inCollapse
+          ? 'rgba(251, 146, 60, 0.72)'
+          : 'rgba(125, 211, 252, 0.78)'
+        : 'rgba(254, 240, 138, 0.65)';
       ctx.fillRect(left + 3, top + 4 + r * stepY, bw - 6, 2.4);
     }
   }
+
+  // Cracks, rust & creeping moss vines when rotting!
+  drawDecayOverlay(ctx, left, top, bw, bh, decay, b.variant);
+
   ctx.restore();
 }
 
@@ -644,7 +679,6 @@ function drawPerson(ctx: CanvasRenderingContext2D, p: SimPerson): void {
   const stride = Math.sin(p.walkPhase) * (isChild ? 2.2 : isElder ? 1.4 : 2.6);
   const scale = isChild ? 0.7 : isElder ? 0.94 : 1.0;
 
-  // Distinct Male vs Female colors
   const bodyColor =
     p.sex === 'male'
       ? isChild
@@ -707,13 +741,31 @@ function drawPerson(ctx: CanvasRenderingContext2D, p: SimPerson): void {
   ctx.lineWidth = 0.6;
   ctx.stroke();
 
-  // Tiny hunting spear in Era I for adult hunters
+  // Era I Hunter spear
   if (p.roleTag === 'hunter' && p.stage === 'adult') {
     ctx.strokeStyle = '#d97706';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(dir * 2.5, -5.5);
     ctx.lineTo(dir * 7.5, -10.5);
+    ctx.stroke();
+  }
+
+  // Era II–III Working Farmer straw hat (salakot) & farming tool!
+  if (p.roleTag === 'farmer' && p.stage === 'adult' && p.assignedFarmId !== null) {
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(leanX, -15.0 * scale);
+    ctx.lineTo(leanX - 4.0 * scale, -12.3 * scale);
+    ctx.lineTo(leanX + 4.0 * scale, -12.3 * scale);
+    ctx.closePath();
+    ctx.fill();
+    // Tiny hoe swinging while working!
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(dir * 2.2, -6.2);
+    ctx.lineTo(dir * (5.5 + stride * 0.4), -1.5);
     ctx.stroke();
   }
 
@@ -874,18 +926,30 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
 
           const airRatio = world.airQuality / 100;
           const waterRatio = world.waterLevel / 100;
-          const inCrisis = world.elapsedSec >= world.crisisStartSec;
-          const crisisProgress = inCrisis
+          const inCollapse =
+            world.elapsedSec >= world.collapseStartSec && world.elapsedSec < world.reclaimStartSec;
+          const inReclaim = world.elapsedSec >= world.reclaimStartSec;
+          const collapseProgress =
+            world.elapsedSec >= world.collapseStartSec
+              ? Math.min(
+                  1,
+                  (world.elapsedSec - world.collapseStartSec) /
+                    (world.reclaimStartSec - world.collapseStartSec)
+                )
+              : 0;
+          const reclaimProgress = inReclaim
             ? Math.min(
                 1,
-                (world.elapsedSec - world.crisisStartSec) /
-                  (world.durationSec - world.crisisStartSec)
+                (world.elapsedSec - world.reclaimStartSec) /
+                  (world.durationSec - world.reclaimStartSec)
               )
             : 0;
 
-          // Subtle translucent atmospheric veil over live app
-          const veil = inCrisis
-            ? lerpRgb([15, 23, 42], [58, 36, 22], crisisProgress, 0.34 + crisisProgress * 0.28)
+          // Subtle translucent atmospheric veil: clear -> smoggy collapse -> peaceful green forest recovery!
+          const veil = inReclaim
+            ? lerpRgb([54, 36, 22], [10, 34, 24], reclaimProgress, lerp(0.5, 0.3, reclaimProgress))
+            : inCollapse
+            ? lerpRgb([15, 23, 42], [54, 36, 22], collapseProgress, 0.34 + collapseProgress * 0.22)
             : lerpRgb([30, 41, 59], [15, 23, 42], airRatio, 0.31);
           ctx.fillStyle = veil;
           ctx.fillRect(0, 0, world.width, world.height);
@@ -893,34 +957,43 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
           // 1. Open Sea & Coastline
           drawSeaAndCoast(ctx, world);
 
-          // 2. Winding Rivers flowing into the Sea (color shifts with factory pollution!)
+          // 2. Winding Rivers flowing into the Sea (polluted by factories, then cleared in nature reclaim)
           for (const river of world.rivers) {
             drawRiver(ctx, river, world);
           }
 
-          // 3. Cleared Golden / Green Farm Plots on land
+          // 3. Expanding Farmlands (vanish once replaced by city buildings)
           for (const farm of world.farms) {
-            drawFarmPlot(ctx, farm, waterRatio, inCrisis);
+            drawFarmPlot(ctx, farm, waterRatio, inCollapse);
           }
 
-          // 4. Wind ribbons (clean -> dirty smog)
+          // 4. Wind ribbons
           drawWindRibbons(ctx, world);
 
-          // 5. Ships sailing on the Sea
+          // 5. Ships on the Sea
           for (const sh of world.ships) {
             drawShip(ctx, sh);
           }
 
-          // 6. Depth-sorted land entities (trees, wildlife, buildings, people)
+          // 6. Depth-sorted world drawables:
+          // During Era VII (Reclaim), newly regrowing trees render slightly ABOVE rotting ruins so nature visibly consumes buildings!
           const vegRatio = world.vegetationLevel / 100;
-          type DrawItem = { y: number; draw: () => void };
+          type DrawItem = { y: number; layer: number; draw: () => void };
           const drawQueue: DrawItem[] = [];
 
+          for (const b of world.buildings) {
+            drawQueue.push({
+              y: b.y,
+              layer: 0,
+              draw: () => drawBuilding(ctx, b, inCollapse, world.elapsedSec),
+            });
+          }
           for (const v of world.vegetation) {
             if (v.vitality > 0.04) {
               drawQueue.push({
                 y: v.y,
-                draw: () => drawVegetation(ctx, v, vegRatio),
+                layer: inReclaim ? 1 : 0,
+                draw: () => drawVegetation(ctx, v, vegRatio, inReclaim),
               });
             }
           }
@@ -928,25 +1001,21 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
             if (w.alive) {
               drawQueue.push({
                 y: w.y,
+                layer: 1,
                 draw: () => drawWildlife(ctx, w),
               });
             }
-          }
-          for (const b of world.buildings) {
-            drawQueue.push({
-              y: b.y,
-              draw: () => drawBuilding(ctx, b, inCrisis, world.elapsedSec),
-            });
           }
           for (const p of world.people) {
             if (p.alive) {
               drawQueue.push({
                 y: p.y,
+                layer: 1,
                 draw: () => drawPerson(ctx, p),
               });
             }
           }
-          drawQueue.sort((a, b) => a.y - b.y);
+          drawQueue.sort((a, b) => (a.layer !== b.layer ? a.layer - b.layer : a.y - b.y));
           for (const item of drawQueue) item.draw();
 
           // 7. Particles
@@ -955,7 +1024,7 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
             if (life <= 0) continue;
             ctx.save();
             if (pt.kind === 'smoke') {
-              ctx.fillStyle = inCrisis
+              ctx.fillStyle = inCollapse
                 ? `rgba(55, 48, 42, ${life * 0.56})`
                 : `rgba(148, 163, 184, ${life * 0.44})`;
               ctx.beginPath();
@@ -966,14 +1035,19 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
               ctx.beginPath();
               ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
               ctx.fill();
+            } else if (pt.kind === 'leaf') {
+              ctx.fillStyle = `rgba(74, 222, 128, ${life * 0.85})`;
+              ctx.beginPath();
+              ctx.ellipse(pt.x, pt.y, pt.size, pt.size * 0.55, pt.age * 3, 0, Math.PI * 2);
+              ctx.fill();
             } else if (pt.kind === 'heart') {
               ctx.fillStyle = `rgba(251, 113, 133, ${life})`;
               ctx.font = 'bold 11px sans-serif';
               ctx.fillText('♥', pt.x - 4, pt.y);
-            } else if (pt.kind === 'hunt') {
+            } else if (pt.kind === 'hunt' || pt.kind === 'farm_work') {
               ctx.fillStyle = `rgba(251, 191, 36, ${life})`;
               ctx.font = '10px sans-serif';
-              ctx.fillText(pt.text || '🏹', pt.x - 4, pt.y);
+              ctx.fillText(pt.text || '•', pt.x - 4, pt.y);
             } else if (pt.kind === 'memorial') {
               ctx.fillStyle = `rgba(226, 232, 240, ${life * 0.85})`;
               ctx.font = 'bold 10px monospace';
@@ -986,29 +1060,9 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
             ctx.restore();
           }
 
-          // 8. Planes & Helicopters cruising overhead
+          // 8. Planes & Helicopters
           for (const a of world.aircraft) {
             drawAircraft(ctx, a);
-          }
-
-          // 9. Crimson vignette pulse during final Malthusian catastrophe
-          if (crisisProgress > 0.55) {
-            const pulse = 0.5 + 0.5 * Math.sin(world.elapsedSec * 4.5);
-            const grad = ctx.createRadialGradient(
-              world.width / 2,
-              world.height / 2,
-              world.width * 0.25,
-              world.width / 2,
-              world.height / 2,
-              world.width * 0.72
-            );
-            grad.addColorStop(0, 'rgba(0,0,0,0)');
-            grad.addColorStop(
-              1,
-              `rgba(153, 27, 27, ${(crisisProgress - 0.5) * 0.52 * (0.7 + pulse * 0.3)})`
-            );
-            ctx.fillStyle = grad;
-            ctx.fillRect(0, 0, world.width, world.height);
           }
         }
 
@@ -1032,8 +1086,9 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
   if (typeof document === 'undefined') return null;
 
   const s = stats;
-  const isCrisis = (s?.elapsedSec || 0) >= CRISIS_ONSET_SEC;
-  const isCatastropheClimax = (s?.elapsedSec || 0) >= 572;
+  const isCollapse =
+    (s?.elapsedSec || 0) >= COLLAPSE_START_SEC && (s?.elapsedSec || 0) < RECLAIM_START_SEC;
+  const isReclaim = (s?.elapsedSec || 0) >= RECLAIM_START_SEC;
   const previewRemaining = Math.max(0, TOTAL_SCREENSAVER_SEC - (s?.elapsedSec || 0));
   const displayCountdown = mode === 'idle' ? secondsRemaining : previewRemaining;
 
@@ -1044,27 +1099,26 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
     <div
       className="no-print fixed inset-0 z-[9999] overflow-hidden select-none"
       role="dialog"
-      aria-label="Malthusian Civilization Screensaver"
+      aria-label="Civilization Idle Screensaver"
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />
 
-      {/* Sleek Glassmorphic Top HUD */}
-      <div className="fixed top-2.5 left-3 right-3 z-20 flex flex-col gap-1.5 px-3.5 py-2 rounded-2xl bg-slate-950/75 backdrop-blur-md border border-white/15 text-white shadow-2xl text-xs">
+      {/* Sleek Glassmorphic Top HUD (No blocking center prompt — lets the full story play out cleanly!) */}
+      <div className="fixed top-2.5 left-3 right-3 z-20 flex flex-col gap-1.5 px-3.5 py-2 rounded-2xl bg-slate-950/72 backdrop-blur-md border border-white/15 text-white shadow-2xl text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Era & Demographics */}
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-2">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
-                  isCatastropheClimax
-                    ? 'bg-rose-500 animate-ping'
-                    : isCrisis
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-emerald-400'
+                  isCollapse
+                    ? 'bg-rose-500 animate-pulse'
+                    : isReclaim
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-sky-400'
                 }`}
               />
               <span className="font-bold tracking-tight text-white">
-                {s?.eraLabel || 'Era I · Hunter-Gatherers'}
+                {s?.eraLabel || 'Era I · Dense Forest & Hunters'}
               </span>
             </div>
 
@@ -1104,7 +1158,7 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5" title={`Trees remaining: ${s?.treesRemaining ?? 0}`}>
+            <div className="flex items-center gap-1.5" title={`Trees standing: ${s?.treesRemaining ?? 0}`}>
               <Trees className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span className="text-slate-300">Forest</span>
               <div className="w-12 h-2 rounded-full bg-white/15 overflow-hidden">
@@ -1161,7 +1215,7 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
                   type="button"
                   onClick={() => resetWorld(0)}
                   className="p-1.5 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                  title="Restart with fresh randomized coastline & world"
+                  title="Restart with fresh randomized coastline & dense forest"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -1178,7 +1232,7 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
               <>
                 <span
                   className={`px-2.5 py-1 rounded-lg font-mono-tabular font-bold border ${
-                    isCrisis
+                    isCollapse
                       ? 'bg-rose-500/25 border-rose-400/50 text-rose-200'
                       : 'bg-white/10 border-white/20 text-white'
                   }`}
@@ -1197,7 +1251,7 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
           </div>
         </div>
 
-        {/* Super Admin Preview Era Jump Bar (strictly preview-only!) */}
+        {/* Super Admin Preview Era Jump Bar */}
         {mode === 'preview' && (
           <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1218,20 +1272,18 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
               ))}
             </div>
             <span className="text-slate-400 font-mono-tabular">
-              Coast: <strong className="text-sky-300 uppercase">{s?.coastSide || 'bottom'}</strong> ·
               Trees: <strong className="text-emerald-300">{s?.treesRemaining ?? 0}</strong> ·
-              Farms: <strong className="text-amber-300">{s?.farmsCount ?? 0}</strong> ·
-              Resorts: <strong>{s?.resortsCount ?? 0}</strong> ·
-              Ports: <strong>{s?.portsCount ?? 0}</strong> ·
-              Factories: <strong>{s?.factoriesCount ?? 0}</strong> ·
-              Airports: <strong>{s?.airportsCount ?? 0}</strong>
+              Farms: <strong className="text-amber-300">{s?.farmsCount ?? 0}</strong> (Built over:{' '}
+              {s?.farmsConvertedCount ?? 0}) ·
+              City: <strong className="text-sky-300">{s?.buildingsCount ?? 0}</strong> ·
+              Ruins: <strong className="text-amber-200">{s?.rottingBuildingsCount ?? 0}</strong>
             </span>
           </div>
         )}
       </div>
 
-      {/* Bottom Civilization Telemetry Strip */}
-      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-slate-950/68 backdrop-blur-md border border-white/15 text-[11px] text-slate-200 flex flex-wrap items-center justify-center gap-3 shadow-lg">
+      {/* Bottom Telemetry Strip */}
+      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-[11px] text-slate-200 flex flex-wrap items-center justify-center gap-3 shadow-lg">
         <span>
           Marriages: <strong className="font-mono-tabular text-rose-300">{s?.marriagesTotal ?? 0}</strong>
         </span>
@@ -1252,28 +1304,6 @@ export const MalthusianScreensaverOverlay: React.FC<MalthusianScreensaverOverlay
           <span className="text-sky-300 font-medium">· Move mouse or press any key to wake app</span>
         )}
       </div>
-
-      {/* Final Minute Malthusian Catastrophe Climax Banner */}
-      {isCatastropheClimax && (
-        <div className="fixed inset-x-4 top-1/2 -translate-y-1/2 z-30 max-w-lg mx-auto rounded-2xl bg-slate-950/85 backdrop-blur-md border-2 border-rose-500/70 p-5 text-center text-white shadow-2xl space-y-2 pointer-events-none">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-200 text-xs font-bold uppercase tracking-wider">
-            <AlertTriangle className="w-4 h-4" />
-            <span>Malthusian Catastrophe · Carrying Capacity Exceeded</span>
-          </div>
-          <p className="text-sm font-semibold text-slate-100 leading-relaxed">
-            From hunters &amp; lush forests to megacities (peak{' '}
-            <span className="font-mono-tabular text-amber-300">{s?.peakPopulation ?? 0}</span>),
-            unbounded growth depleted water ({s?.waterLevel ?? 0}%), cleared forests (
-            {s?.treesRemaining ?? 0} trees left), and polluted rivers &amp; air ({s?.airQuality ?? 0}
-            %).
-          </p>
-          <p className="text-xs text-slate-300">
-            {mode === 'idle'
-              ? `Signing out automatically in ${formatMmSs(displayCountdown)} — move mouse or press any key to resume your i-UPOD session.`
-              : 'Preview climax reached — jump to any Era above, Restart, or Close Preview.'}
-          </p>
-        </div>
-      )}
     </div>,
     document.body
   );
