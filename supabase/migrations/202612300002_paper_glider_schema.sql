@@ -1,6 +1,7 @@
 -- ============================================================================
 -- PAPER GLIDER 3D — DAILY 3D GLIDER MINI-GAME SCHEMA & RLS POLICIES
--- Tables:
+-- Safely replaces any earlier minigame prototype tables with the clean
+-- Paper Glider 3D schema:
 --   1. daily_scores
 --   2. player_upgrades
 --   3. plane_status_repairs
@@ -8,8 +9,20 @@
 --   5. monthly_hall_of_fame
 -- ============================================================================
 
+BEGIN;
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Drop any leftover tables from the previous slingshot prototype so column
+-- names, constraints, and indexes match Paper Glider 3D 100%.
+DROP TABLE IF EXISTS public.active_sabotages CASCADE;
+DROP TABLE IF EXISTS public.plane_status_repairs CASCADE;
+DROP TABLE IF EXISTS public.player_upgrades CASCADE;
+DROP TABLE IF EXISTS public.daily_scores CASCADE;
+DROP TABLE IF EXISTS public.monthly_hall_of_fame CASCADE;
+
 -- 1. Daily Official Flight Scores (1 Final Official Throw per user per MM/DD/YYYY)
-CREATE TABLE IF NOT EXISTS public.daily_scores (
+CREATE TABLE public.daily_scores (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,
   player_name TEXT NOT NULL,
@@ -145,3 +158,5 @@ CREATE POLICY "pg_sabotages_insert_attacker"
 DROP POLICY IF EXISTS "pg_hof_read_all" ON public.monthly_hall_of_fame;
 CREATE POLICY "pg_hof_read_all"
   ON public.monthly_hall_of_fame FOR SELECT TO authenticated USING (true);
+
+COMMIT;
