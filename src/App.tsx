@@ -88,9 +88,9 @@ const MalthusianScreensaverOverlay = lazy(() =>
     default: m.MalthusianScreensaverOverlay,
   }))
 );
-const SeasonFlingGame = lazy(() =>
-  import('./components/minigame/SeasonFlingGame').then((m) => ({
-    default: m.SeasonFlingGame,
+const PaperGlider3D = lazy(() =>
+  import('./components/minigame/PaperGlider3D').then((m) => ({
+    default: m.PaperGlider3D,
   }))
 );
 
@@ -683,7 +683,7 @@ function MainShell() {
   const [dismissedLiveReqSig, setDismissedLiveReqSig] = useState<string>('');
   const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [seasonFlingOpen, setSeasonFlingOpen] = useState(false);
+  const [paperGliderOpen, setPaperGliderOpen] = useState(false);
   const [goLiveNote, setGoLiveNote] = useState('');
   const [goLiveBusy, setGoLiveBusy] = useState(false);
   const [goLiveFeedback, setGoLiveFeedback] = useState<{
@@ -1097,7 +1097,7 @@ function MainShell() {
         navItems={navItems}
         hideLogoForTransition={Boolean(loginTransition)}
         onOpenProfileModal={() => setProfileModalOpen(true)}
-        onOpenSeasonFling={() => setSeasonFlingOpen(true)}
+        onOpenPaperGlider={() => setPaperGliderOpen(true)}
       />
 
       {isEffectiveSandboxMode && (
@@ -1642,9 +1642,9 @@ function MainShell() {
         />
       )}
 
-      {currentUser && seasonFlingOpen && (
+      {currentUser && paperGliderOpen && (
         <Suspense fallback={null}>
-          <SeasonFlingGame
+          <PaperGlider3D
             userId={currentUser.id}
             playerName={currentUser.name}
             groupTag={
@@ -1658,7 +1658,7 @@ function MainShell() {
             isSuperAdmin={isSuperAdmin}
             isSandboxMode={isEffectiveSandboxMode}
             asModal
-            onClose={() => setSeasonFlingOpen(false)}
+            onClose={() => setPaperGliderOpen(false)}
           />
         </Suspense>
       )}

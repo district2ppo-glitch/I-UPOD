@@ -12,6 +12,7 @@ import {
   Globe2,
   LogOut,
   Palette,
+  Plane,
   Radio,
   UserCircle2,
 } from 'lucide-react';
@@ -43,7 +44,7 @@ interface TopNavProps {
   navItems: DockNavItem[];
   hideLogoForTransition?: boolean;
   onOpenProfileModal?: () => void;
-  onOpenSeasonFling?: () => void;
+  onOpenPaperGlider?: () => void;
 }
 
 const ROLE_SHORT_LABELS: Record<string, string> = {
@@ -357,7 +358,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   navItems,
   hideLogoForTransition = false,
   onOpenProfileModal,
-  onOpenSeasonFling,
+  onOpenPaperGlider,
 }) => {
   const {
     currentUser,
@@ -580,7 +581,7 @@ export const TopNav: React.FC<TopNavProps> = ({
               }}
               aria-expanded={userMenuOpen}
               aria-haspopup="menu"
-              aria-label="Open user menu (profile, slingshot, theme, and sign out)"
+              aria-label="Open user menu (profile, Paper Glider 3D, theme, and sign out)"
               className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-xl border border-slate-300/90 bg-white/95 hover:bg-slate-50 shadow-2xs transition cursor-pointer shrink-0"
             >
               {/* Staff Photo / Initials Avatar Slot (future encoder/assistant/supervisor/manager photo) */}
@@ -683,20 +684,20 @@ export const TopNav: React.FC<TopNavProps> = ({
 
                 {/* Menu Actions */}
                 <div className="p-2 space-y-1">
-                  {/* Season Fling 3D Slingshot */}
-                  {currentUser && onOpenSeasonFling && (
+                  {/* Paper Glider 3D Mini-Game */}
+                  {currentUser && onOpenPaperGlider && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setUserMenuOpen(false);
                         setThemePanelExpanded(false);
-                        onOpenSeasonFling();
+                        onOpenPaperGlider();
                       }}
                       className={`w-full px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
                         isEffectiveSandboxMode
                           ? 'bg-amber-50/90 hover:bg-amber-100 border-amber-200 text-amber-950'
-                          : 'bg-indigo-50/80 hover:bg-indigo-100 border-indigo-200/80 text-indigo-950'
+                          : 'bg-sky-50/85 hover:bg-sky-100 border-sky-200/80 text-sky-950'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
@@ -704,34 +705,19 @@ export const TopNav: React.FC<TopNavProps> = ({
                           className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
                             isEffectiveSandboxMode
                               ? 'bg-amber-500 text-white'
-                              : 'bg-indigo-600 text-white'
+                              : 'bg-sky-600 text-white'
                           }`}
                         >
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.1"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="w-4 h-4"
-                            aria-hidden="true"
-                          >
-                            <path d="M12 21v-7" />
-                            <path d="M12 14L6.5 6.5" />
-                            <path d="M12 14l5.5-7.5" />
-                            <path d="M6.5 6.5L12 10.5l5.5-4" strokeWidth="1.5" strokeDasharray="2 1" />
-                            <circle cx="12" cy="10.5" r="1.6" fill="currentColor" stroke="none" />
-                          </svg>
+                          <Plane className="w-4 h-4" />
                         </span>
                         <span className="min-w-0">
                           <span className="block text-xs font-bold leading-tight">
-                            Season Fling 3D Slingshot
+                            Paper Glider 3D
                           </span>
                           <span className="block text-[10px] opacity-75 truncate">
                             {isEffectiveSandboxMode
-                              ? 'Sandbox Practice Lab · Unlimited Shots'
-                              : 'Daily 3D Slingshot & LGU Leaderboard'}
+                              ? 'Sandbox Flight Lab · Unlimited Throws'
+                              : 'Daily 3D Glider & LGU Leaderboard'}
                           </span>
                         </span>
                       </span>
