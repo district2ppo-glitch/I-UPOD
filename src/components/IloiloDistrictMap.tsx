@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ILOILO_MAP_LGUS, ILOILO_MAP_VIEWBOX, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { Municipality, User } from '../types';
 import { Search, ArrowLeft } from 'lucide-react';
@@ -191,7 +191,9 @@ function computeMunicipalityViewBox(lgu: IloiloMapLgu): string {
   return `${(bounds.minX - padX).toFixed(1)} ${(bounds.minY - padY).toFixed(1)} ${(width + padX * 2).toFixed(1)} ${(height + padY * 2).toFixed(1)}`;
 }
 
-function parseViewBox(vb: string): [number, number, number, number] {
+type ViewBoxTuple = [number, number, number, number];
+
+function parseViewBox(vb: string): ViewBoxTuple {
   const parts = vb.trim().split(/\s+/).map(Number);
   if (parts.length === 4 && parts.every(Number.isFinite)) {
     return [parts[0], parts[1], parts[2], parts[3]];
@@ -199,61 +201,141 @@ function parseViewBox(vb: string): [number, number, number, number] {
   return [0, 0, 800, 720];
 }
 
-function useAnimatedViewBox(targetViewBox: string, durationMs = 420): string {
-  const [rendered, setRendered] = useState(targetViewBox);
-  const currentRef = useRef<[number, number, number, number]>(parseViewBox(targetViewBox));
+function getViewBoxPixelProjection(
+  vb: ViewBoxTuple,
+  width: number,
+  height: number
+): { scale: number; ox: number; oy: number } {
+  const [vx, vy, vw, vh] = vb;
+  const safeW = Math.max(1, vw);
+  const safeH = Math.max(1, vh);
+  const scale = Math.min(width / safeW, height / safeH);
+  const ox = (width - safeW * scale) / 2 - vx * scale;
+  const oy = (height - safeH * scale) / 2 - vy * scale;
+  return { scale, ox, oy };
+}
 
-  useEffect(() => {
+/**
+ * Pure GPU-composited FLIP zoom/pan hook for SVG maps.
+ * - Commits the crisp destination `viewBox` ONCE (zero per-frame React re-renders,
+ *   zero per-frame SVG path re-tessellation).
+ * - Runs the entire zoom/pan transition on the GPU compositor thread using
+ *   `transform: translate3d(tx, ty, 0) scale(k)` -> `translate3d(0, 0, 0) scale(1)`
+ *   for locked 60/120 FPS motion, including seamless mid-flight interruption.
+ */
+function useGpuFlipMapZoom(
+  stageRef: React.RefObject<HTMLDivElement | null>,
+  targetViewBox: string,
+  durationMs = 440
+): void {
+  const committedVbRef = useRef<ViewBoxTuple>(parseViewBox(targetViewBox));
+  const initializedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    const nextVb = parseViewBox(targetViewBox);
+
+    if (!el) {
+      committedVbRef.current = nextVb;
+      return;
+    }
+
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      committedVbRef.current = nextVb;
+      el.style.transition = 'none';
+      el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
+      return;
+    }
+
+    const prevVb = committedVbRef.current;
+    committedVbRef.current = nextVb;
+
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const to = parseViewBox(targetViewBox);
-    if (prefersReduced) {
-      currentRef.current = to;
-      setRendered(targetViewBox);
-      return;
-    }
 
-    const from = currentRef.current;
     if (
-      Math.abs(from[0] - to[0]) < 0.15 &&
-      Math.abs(from[1] - to[1]) < 0.15 &&
-      Math.abs(from[2] - to[2]) < 0.15 &&
-      Math.abs(from[3] - to[3]) < 0.15
+      prefersReduced ||
+      (Math.abs(prevVb[0] - nextVb[0]) < 0.15 &&
+        Math.abs(prevVb[1] - nextVb[1]) < 0.15 &&
+        Math.abs(prevVb[2] - nextVb[2]) < 0.15 &&
+        Math.abs(prevVb[3] - nextVb[3]) < 0.15)
     ) {
-      currentRef.current = to;
-      setRendered(targetViewBox);
+      el.style.transition = 'none';
+      el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
+      el.style.willChange = 'auto';
       return;
     }
 
-    let rafId = 0;
-    const start = performance.now();
+    // Measure untransformed stage box dimensions
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if (width <= 1 || height <= 1) {
+      el.style.transition = 'none';
+      el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
+      return;
+    }
 
-    const step = (now: number) => {
-      const elapsed = now - start;
-      const t = Math.min(1, elapsed / durationMs);
-      // Smooth quintic ease-in-out / ease-out settle
-      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      const next: [number, number, number, number] = [
-        from[0] + (to[0] - from[0]) * ease,
-        from[1] + (to[1] - from[1]) * ease,
-        from[2] + (to[2] - from[2]) * ease,
-        from[3] + (to[3] - from[3]) * ease,
-      ];
-      currentRef.current = next;
-      setRendered(
-        `${next[0].toFixed(1)} ${next[1].toFixed(1)} ${next[2].toFixed(1)} ${next[3].toFixed(1)}`
-      );
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
+    // Capture live on-screen transform in case the user interrupted a zoom mid-flight
+    let liveScale = 1;
+    let liveTx = 0;
+    let liveTy = 0;
+    try {
+      const computed = window.getComputedStyle(el).transform;
+      if (computed && computed !== 'none') {
+        const m = new DOMMatrixReadOnly(computed);
+        if (Number.isFinite(m.a) && m.a > 0.01) {
+          liveScale = m.a;
+          liveTx = m.e;
+          liveTy = m.f;
+        }
       }
+    } catch {
+      // Fallback to resting previous viewBox
+    }
+
+    const prevProj = getViewBoxPixelProjection(prevVb, width, height);
+    const nextProj = getViewBoxPixelProjection(nextVb, width, height);
+
+    // Exact on-screen projection before this viewBox change
+    const effScale = liveScale * prevProj.scale;
+    const effOx = liveTx + liveScale * prevProj.ox;
+    const effOy = liveTy + liveScale * prevProj.oy;
+
+    // Exact inverse FLIP transform mapping new viewBox pixels back to previous screen position
+    const k = effScale / nextProj.scale;
+    const tx = effOx - k * nextProj.ox;
+    const ty = effOy - k * nextProj.oy;
+
+    // 1. Invert immediately before browser paint (0px visual jump)
+    el.style.willChange = 'transform';
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0px) scale(${k.toFixed(5)})`;
+
+    // Flush style so the browser locks the starting keyframe before transitioning
+    void el.offsetWidth;
+
+    let cleanedUp = false;
+    const onEnd = (ev?: TransitionEvent) => {
+      if (ev && ev.propertyName !== 'transform') return;
+      if (cleanedUp) return;
+      cleanedUp = true;
+      el.style.willChange = 'auto';
+      el.removeEventListener('transitionend', onEnd);
     };
 
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [targetViewBox, durationMs]);
+    // 2. Play purely on the GPU compositor thread at 60/120 FPS
+    el.addEventListener('transitionend', onEnd);
+    el.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
 
-  return rendered;
+    const fallbackTimer = window.setTimeout(() => onEnd(), durationMs + 80);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      el.removeEventListener('transitionend', onEnd);
+    };
+  }, [stageRef, targetViewBox, durationMs]);
 }
 
 interface IloiloDistrictMapProps {
@@ -355,7 +437,8 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
     return computeDistrictViewBox(districtFilter);
   }, [selectedLguObj, districtFilter]);
 
-  const animatedViewBox = useAnimatedViewBox(targetViewBox, 420);
+  const mapStageRef = useRef<HTMLDivElement | null>(null);
+  useGpuFlipMapZoom(mapStageRef, targetViewBox, 440);
 
   const filteredListForQuickJump = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -449,14 +532,26 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
         } rounded-t-2xl`}
       >
         <div className="relative">
-          <div className="rounded-t-2xl overflow-hidden">
-            <svg
-              viewBox={animatedViewBox}
-              preserveAspectRatio="xMidYMid meet"
-              className={`w-full ${mapHeightClass} select-none block`}
-              role="img"
-              aria-label="Interactive Province of Iloilo District and Municipality Map"
+          <div
+            className="rounded-t-2xl overflow-hidden"
+            style={{ contain: 'layout paint style' }}
+          >
+            <div
+              ref={mapStageRef}
+              className="w-full"
+              style={{
+                transformOrigin: '0 0',
+                backfaceVisibility: 'hidden',
+              }}
             >
+              <svg
+                viewBox={targetViewBox}
+                preserveAspectRatio="xMidYMid meet"
+                className={`w-full ${mapHeightClass} select-none block`}
+                style={{ overflow: 'visible' }}
+                role="img"
+                aria-label="Interactive Province of Iloilo District and Municipality Map"
+              >
             {/* Clicking outside the Iloilo landmass zooms back out or opens Province Login */}
             <rect
               x="-5000"
@@ -628,7 +723,7 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                     : isSelected
                     ? 'zoom-out'
                     : 'pointer',
-                  transition: 'opacity 220ms ease, fill 160ms ease',
+                  transition: 'opacity 180ms ease',
                 }}
               >
                 <title>
@@ -674,7 +769,8 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
               </g>
             );
           })}
-            </svg>
+              </svg>
+            </div>
           </div>
 
           {topLeftOverlay && (
