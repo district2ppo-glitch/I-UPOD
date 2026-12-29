@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
+import { isCouplePart2Completed, isMandatoryCounselingCouple } from '../utils/certificateLayout';
 import { Check, FlaskConical, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
 import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
 import type { DockNavItem } from './LeftDockNav';
@@ -51,16 +52,77 @@ export function useVisibleNavItems(): DockNavItem[] {
     canManageBannerNotices,
     schedulesNavAlertCount,
     missingUpcomingScheduleMunis,
+    pendingScheduleApprovalCount,
+    pendingScheduleTransferCount,
+    couples,
+    visibleMunicipalities,
+    activeMunicipalityId,
+    liveRequests,
   } = useIUPOD();
 
+  const visibleMuniIdSet = new Set(visibleMunicipalities.map((m) => m.id));
+  const scopedCouples =
+    activeMunicipalityId === 'all'
+      ? isSuperAdmin
+        ? couples
+        : couples.filter((c) => visibleMuniIdSet.has(c.municipalityId))
+      : couples.filter((c) => c.municipalityId === activeMunicipalityId);
+
+  const pendingCouplesCount = scopedCouples.filter((c) => !isCouplePart2Completed(c)).length;
+
+  const pendingPmocHubCount = scopedCouples.filter((c) => {
+    if (!isCouplePart2Completed(c)) return false;
+    const pmoCert =
+      c.orientationCertificate ||
+      (c.certificate && c.certificate.certificateType !== 'counseling' ? c.certificate : undefined);
+    const pmoPrinted = Boolean(pmoCert && !pmoCert.revokedAt && pmoCert.printedAt);
+    if (!pmoPrinted) return true;
+    if (isMandatoryCounselingCouple(c)) {
+      const pmcCert =
+        c.counselingCertificate ||
+        (c.certificate?.certificateType === 'counseling' ? c.certificate : undefined);
+      const pmcPrinted = Boolean(pmcCert && !pmcCert.revokedAt && pmcCert.printedAt);
+      if (!pmcPrinted) return true;
+    }
+    return false;
+  }).length;
+
+  const pendingGoLiveRequestsCount = isSuperAdmin
+    ? Object.keys(liveRequests || {}).length
+    : 0;
+
+  const scheduleAlertParts: string[] = [];
+  if (missingUpcomingScheduleMunis.length > 0) {
+    const names = missingUpcomingScheduleMunis
+      .slice(0, 4)
+      .map((m) => m.name)
+      .join(', ');
+    const more =
+      missingUpcomingScheduleMunis.length > 4
+        ? ` +${missingUpcomingScheduleMunis.length - 4} more`
+        : '';
+    scheduleAlertParts.push(
+      `${missingUpcomingScheduleMunis.length} ${
+        missingUpcomingScheduleMunis.length === 1 ? 'municipality needs' : 'municipalities need'
+      } an upcoming schedule (${names}${more})`
+    );
+  }
+  if (pendingScheduleApprovalCount > 0) {
+    scheduleAlertParts.push(
+      `${pendingScheduleApprovalCount} pending schedule ${
+        pendingScheduleApprovalCount === 1 ? 'proposal' : 'proposals'
+      }`
+    );
+  }
+  if (pendingScheduleTransferCount > 0) {
+    scheduleAlertParts.push(
+      `${pendingScheduleTransferCount} pending schedule ${
+        pendingScheduleTransferCount === 1 ? 'transfer' : 'transfers'
+      }`
+    );
+  }
   const missingSchedTitle =
-    schedulesNavAlertCount > 0
-      ? `${schedulesNavAlertCount} ${
-          schedulesNavAlertCount === 1 ? 'municipality needs' : 'municipalities need'
-        } at least 1 upcoming PMOC schedule (${missingUpcomingScheduleMunis
-          .map((m) => m.name)
-          .join(', ')})`
-      : undefined;
+    scheduleAlertParts.length > 0 ? scheduleAlertParts.join(' · ') : undefined;
 
   const items: Array<{
     id: AppTab;
@@ -68,6 +130,7 @@ export function useVisibleNavItems(): DockNavItem[] {
     visible: boolean;
     badgeCount?: number;
     badgeTitle?: string;
+    badgeUrgent?: boolean;
   }> = [
     {
       id: 'statistics',
@@ -85,17 +148,27 @@ export function useVisibleNavItems(): DockNavItem[] {
     },
     {
       id: 'couples',
-      label: isViewOnly
-        ? 'Couples (View-Only)'
-        : isMunicipalAssistant
-        ? 'Couples & Check-In'
-        : 'Couples & Resolver',
+      label: 'Couple Pending',
       visible: true,
+      badgeCount: pendingCouplesCount > 0 ? pendingCouplesCount : undefined,
+      badgeTitle:
+        pendingCouplesCount > 0
+          ? `${pendingCouplesCount} pending ${
+              pendingCouplesCount === 1 ? 'couple awaiting' : 'couples awaiting'
+            } Part 1 / Part 2 completion`
+          : undefined,
     },
     {
       id: 'pmoc_hub',
       label: 'PMOC Hub',
       visible: true,
+      badgeCount: pendingPmocHubCount > 0 ? pendingPmocHubCount : undefined,
+      badgeTitle:
+        pendingPmocHubCount > 0
+          ? `${pendingPmocHubCount} ${
+              pendingPmocHubCount === 1 ? 'couple awaiting' : 'couples awaiting'
+            } scheduling, attendance, or certificate printing`
+          : undefined,
     },
     {
       id: 'certificates_released',
@@ -113,6 +186,7 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: true,
       badgeCount: schedulesNavAlertCount > 0 ? schedulesNavAlertCount : undefined,
       badgeTitle: missingSchedTitle,
+      badgeUrgent: schedulesNavAlertCount > 0,
     },
     {
       id: 'counselors',
@@ -148,12 +222,26 @@ export function useVisibleNavItems(): DockNavItem[] {
       id: 'admin_setup',
       label: 'Municipalities & Staff',
       visible: isSuperAdmin,
+      badgeCount: pendingGoLiveRequestsCount > 0 ? pendingGoLiveRequestsCount : undefined,
+      badgeTitle:
+        pendingGoLiveRequestsCount > 0
+          ? `${pendingGoLiveRequestsCount} pending Go-Live ${
+              pendingGoLiveRequestsCount === 1 ? 'request' : 'requests'
+            }`
+          : undefined,
+      badgeUrgent: pendingGoLiveRequestsCount > 0,
     },
   ];
 
   return items
     .filter((item) => item.visible)
-    .map(({ id, label, badgeCount, badgeTitle }) => ({ id, label, badgeCount, badgeTitle }));
+    .map(({ id, label, badgeCount, badgeTitle, badgeUrgent }) => ({
+      id,
+      label,
+      badgeCount,
+      badgeTitle,
+      badgeUrgent,
+    }));
 }
 
 interface MobileFluidTabBarProps {
@@ -204,8 +292,13 @@ const MobileFluidTabBar: React.FC<MobileFluidTabBarProps> = ({
           >
             <span>{item.label}</span>
             {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
-                {item.badgeCount > 9 ? '9+' : item.badgeCount}
+              <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
+                {item.badgeUrgent && (
+                  <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-60 pointer-events-none" />
+                )}
+                <span className="relative z-10">
+                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                </span>
               </span>
             )}
           </button>

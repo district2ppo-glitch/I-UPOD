@@ -69,6 +69,7 @@ interface FinishedCoupleEntry {
   couple: CoupleRecord;
   municipalityName: string;
   needsCounseling: boolean;
+  isSandbox: boolean;
   pmoCert: PrintedCertificateBundle;
   pmcCert: PrintedCertificateBundle | null;
   latestPrintedAt: string;
@@ -180,8 +181,8 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     visibleMunicipalities,
     activeMunicipalityId,
     isSuperAdmin,
-    couples,
-    sessions,
+    rawCouples,
+    rawSessions,
     counselors,
     forms,
     activeForm,
@@ -213,14 +214,14 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     [municipalities]
   );
 
-  // Scoped couples respecting each role's existing scope
+  // Scoped couples respecting each role's existing scope (includes both Live and Sandbox couples)
   const scopedCouples = useMemo(() => {
     if (activeMunicipalityId === 'all') {
-      if (isSuperAdmin) return couples;
-      return couples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
+      if (isSuperAdmin) return rawCouples;
+      return rawCouples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
     }
-    return couples.filter((c) => c.municipalityId === activeMunicipalityId);
-  }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+    return rawCouples.filter((c) => c.municipalityId === activeMunicipalityId);
+  }, [rawCouples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
 
   // Fallback snapshot builder for any rare legacy printed certificate lacking printedSnapshot
   const buildFallbackSnapshot = (
@@ -239,9 +240,9 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       : getEffectiveCertificateLayout(design, certType, muni?.name || 'Iloilo');
     const cpSession: PMOCSession | null =
       (cp.scheduledSessionId
-        ? sessions.find((s) => s.id === cp.scheduledSessionId) || null
+        ? rawSessions.find((s) => s.id === cp.scheduledSessionId) || null
         : null) ||
-      sessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) ||
+      rawSessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) ||
       null;
     const matchedForm =
       forms.find((f) => f.municipalityId === cp.municipalityId) ||
@@ -256,7 +257,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       issuedCert: cert,
     });
     const isSandboxCert = Boolean(
-      cert.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      cert.isSandbox || cp.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
     );
     const coupleData = resolveCoupleCertificateData({
       couple: cp,
@@ -334,10 +335,18 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
           ? pmcBundle.printedAt
           : pmoBundle.printedAt;
 
+      const isSandbox = Boolean(
+        cp.isSandbox ||
+          pmoRaw.isSandbox ||
+          pmcRaw?.isSandbox ||
+          pmoRaw.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      );
+
       list.push({
         couple: cp,
         municipalityName: muniById.get(cp.municipalityId)?.name || pmoSnap.municipalityName || 'Iloilo',
         needsCounseling,
+        isSandbox,
         pmoCert: pmoBundle,
         pmcCert: pmcBundle,
         latestPrintedAt,
@@ -345,7 +354,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     }
 
     return list.sort((a, b) => b.latestPrintedAt.localeCompare(a.latestPrintedAt));
-  }, [scopedCouples, muniById, sessions, counselors, forms, activeForm]);
+  }, [scopedCouples, muniById, rawSessions, counselors, forms, activeForm]);
 
   // Keep selected couple valid when scope/list changes
   useEffect(() => {
@@ -398,6 +407,11 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       );
     });
   }, [finishedCouples, coupleSearch]);
+
+  const sandboxFinishedCount = useMemo(
+    () => finishedCouples.filter((e) => e.isSandbox).length,
+    [finishedCouples]
+  );
 
   const selectedIndex = useMemo(
     () => finishedCouples.findIndex((e) => e.couple.id === selectedCoupleId),
@@ -729,10 +743,16 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono-tabular">
                 {finishedCouples.length} Finished {finishedCouples.length === 1 ? 'Couple' : 'Couples'}
               </span>
+              {sandboxFinishedCount > 0 && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1 font-mono-tabular">
+                  <FlaskConical className="w-3 h-3" />
+                  {sandboxFinishedCount} Sandbox
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500 max-w-2xl">
-              Complete Part 1 to Part 2 question-and-answer log for couples who completed every stage
-              through official certificate printing.
+              Complete Part 1 to Part 2 question-and-answer log for live and sandbox couples who
+              completed every stage through official certificate printing.
             </p>
           </div>
 
@@ -751,8 +771,15 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                       Selected Couple ({selectedIndex + 1} of {finishedCouples.length})
                     </div>
-                    <div className="text-sm font-bold text-slate-900 truncate">
-                      {selectedEntry.couple.groomLabel} &amp; {selectedEntry.couple.brideLabel}
+                    <div className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5">
+                      <span className="truncate">
+                        {selectedEntry.couple.groomLabel} &amp; {selectedEntry.couple.brideLabel}
+                      </span>
+                      {selectedEntry.isSandbox && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                          Sandbox
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono-tabular truncate">
                       {selectedEntry.couple.registrationNo} · {selectedEntry.municipalityName}
@@ -829,17 +856,30 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                                   {formatDateMmDdYyyy(entry.latestPrintedAt)}
                                 </div>
                               </div>
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
-                                  isSelected
-                                    ? 'bg-white/15 text-white'
-                                    : entry.pmcCert
-                                    ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                }`}
-                              >
-                                {entry.pmcCert ? 'PMO + PMC' : 'PMO'}
-                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {entry.isSandbox && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                      isSelected
+                                        ? 'bg-amber-400/25 text-amber-200'
+                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    Sandbox
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    isSelected
+                                      ? 'bg-white/15 text-white'
+                                      : entry.pmcCert
+                                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  }`}
+                                >
+                                  {entry.pmcCert ? 'PMO + PMC' : 'PMO'}
+                                </span>
+                              </div>
                             </button>
                           );
                         })
@@ -898,6 +938,12 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {selectedEntry.pmcCert ? 'PMO & PMC Printed' : 'PMO Certificate Printed'}
               </span>
+              {selectedEntry.isSandbox && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-semibold">
+                  <FlaskConical className="w-3 h-3 text-amber-700" />
+                  Sandbox Test Couple
+                </span>
+              )}
             </div>
 
             {/* Clickable Actual Printed Certificate Triggers */}

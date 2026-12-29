@@ -598,8 +598,8 @@ export const MunicipalScheduler: React.FC = () => {
         </div>
       </div>
 
-      {/* Automatic Reminder When Assigned Municipality Has < 1 Upcoming Approved PMOC Schedule */}
-      {missingUpcomingScheduleMunis.length > 0 && canCreateSchedule && (
+      {/* Automatic Sticky Reminder When Scoped Municipality Has < 1 Upcoming Approved PMOC Schedule */}
+      {missingUpcomingScheduleMunis.length > 0 && (
         <div
           role="alert"
           className="bg-red-50 border border-red-200 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
@@ -609,11 +609,18 @@ export const MunicipalScheduler: React.FC = () => {
             <div className="min-w-0 space-y-0.5">
               <p className="font-bold text-red-900">
                 Upcoming PMOC Schedule Required (
-                {missingUpcomingScheduleMunis.map((m) => m.name).join(', ')})
+                {missingUpcomingScheduleMunis
+                  .slice(0, 5)
+                  .map((m) => m.name)
+                  .join(', ')}
+                {missingUpcomingScheduleMunis.length > 5
+                  ? ` +${missingUpcomingScheduleMunis.length - 5} more`
+                  : ''}
+                )
               </p>
               <p className="text-red-800/90 leading-relaxed">
                 Each municipality should maintain at least <strong>1 upcoming approved PMOC schedule</strong>{' '}
-                (today or future date) awaiting couple enrollment.
+                (today or future date) awaiting couple enrollment. This alert stays active until resolved.
                 {missingUpcomingScheduleMunis.some(
                   (m) =>
                     countPendingApprovalUpcomingSessionsForMunicipality(m.id, sessions, todayIso) >
@@ -627,25 +634,27 @@ export const MunicipalScheduler: React.FC = () => {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const firstMissing = missingUpcomingScheduleMunis[0];
-              const nextDate = new Date();
-              nextDate.setDate(nextDate.getDate() + 1);
-              resetFormFields(getLocalTodayIso(nextDate), firstMissing?.id);
-              setShowCreate(true);
-              setTimeout(() => {
-                formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }, 60);
-            }}
-            className="px-3.5 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-end sm:self-center"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>
-              {isMunicipalAssistant ? 'Propose Next Schedule' : 'Schedule Next PMOC'}
-            </span>
-          </button>
+          {canCreateSchedule && (
+            <button
+              type="button"
+              onClick={() => {
+                const firstMissing = missingUpcomingScheduleMunis[0];
+                const nextDate = new Date();
+                nextDate.setDate(nextDate.getDate() + 1);
+                resetFormFields(getLocalTodayIso(nextDate), firstMissing?.id);
+                setShowCreate(true);
+                setTimeout(() => {
+                  formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
+              className="px-3.5 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-end sm:self-center"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>
+                {isMunicipalAssistant ? 'Propose Next Schedule' : 'Schedule Next PMOC'}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

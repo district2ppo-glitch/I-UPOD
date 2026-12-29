@@ -1435,7 +1435,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 </p>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
                   {part2UnscheduledAll.length === 0
-                    ? 'Once both Groom and Bride complete Part 2, their card moves automatically from Couples & Resolver to this queue.'
+                    ? 'Once both Groom and Bride complete Part 2, their card moves automatically from Couple Pending to this queue.'
                     : 'Try clearing the search box.'}
                 </p>
               </div>

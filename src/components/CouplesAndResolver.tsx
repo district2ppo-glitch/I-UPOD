@@ -534,7 +534,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900">
-            Couples, Office Check-In &amp; Reconciliation
+            Couple Pending
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Share 1 QR code per couple, issue private Groom/Bride PINs for blind in-office Part 2 assessments, run Walk-In Kiosk Mode, and review private Counselor Comparison Reports.

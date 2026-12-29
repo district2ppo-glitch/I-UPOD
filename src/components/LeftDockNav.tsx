@@ -24,6 +24,7 @@ export interface DockNavItem {
   label: string;
   badgeCount?: number;
   badgeTitle?: string;
+  badgeUrgent?: boolean;
 }
 
 const TAB_ICONS: Record<
@@ -541,10 +542,15 @@ export const LeftDockNav: React.FC<LeftDockNavProps> = ({
                 />
                 {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
                   <span
-                    className="absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none flex items-center justify-center ring-2 ring-white shadow-xs"
+                    className="absolute -top-0.5 right-0.5 z-30 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none flex items-center justify-center ring-2 ring-white shadow-sm"
                     aria-hidden="true"
                   >
-                    {item.badgeCount > 9 ? '9+' : item.badgeCount}
+                    {item.badgeUrgent && !prefersReduced && (
+                      <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-60 pointer-events-none" />
+                    )}
+                    <span className="relative z-10">
+                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                    </span>
                   </span>
                 )}
               </span>
@@ -553,12 +559,17 @@ export const LeftDockNav: React.FC<LeftDockNavProps> = ({
               <span
                 className="font-friendly-display overflow-hidden whitespace-nowrap text-[13px] font-semibold tracking-tight transition-[max-width,opacity,padding] duration-200 ease-out inline-flex items-center gap-1.5"
                 style={{
-                  maxWidth: isPeakHovered ? '220px' : '0px',
+                  maxWidth: isPeakHovered ? '240px' : '0px',
                   opacity: isPeakHovered ? 1 : 0,
-                  paddingRight: isPeakHovered ? '16px' : '0px',
+                  paddingRight: isPeakHovered ? '14px' : '0px',
                 }}
               >
                 <span>{item.label}</span>
+                {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center shrink-0">
+                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                  </span>
+                )}
               </span>
             </button>
           );

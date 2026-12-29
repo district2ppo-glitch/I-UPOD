@@ -293,6 +293,8 @@ interface IUPODContextValue {
   }) => Promise<{ success: boolean; note?: CalendarNoteRecord; error?: string }>;
   deleteCalendarNote: (noteId: string) => Promise<{ success: boolean; error?: string }>;
   missingUpcomingScheduleMunis: Municipality[];
+  pendingScheduleApprovalCount: number;
+  pendingScheduleTransferCount: number;
   schedulesNavAlertCount: number;
 
   municipalities: Municipality[];
@@ -5515,24 +5517,60 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return setMultipleDistrictsSandboxMode([district], enableSandbox, options);
   };
 
-  const missingUpcomingScheduleMunis = useMemo(() => {
-    if (!currentUser || (!isMunicipalEncoder && !isMunicipalAssistant)) return [];
-    const todayIso = getLocalTodayIso(new Date(bannerNoticeClockMs));
-    const directIds = new Set(getUserAssignedMunicipalityIds(currentUser));
-    const assignedMunis = municipalities.filter((m) => directIds.has(m.id));
-    return assignedMunis.filter(
-      (m) => countUpcomingApprovedSessionsForMunicipality(m.id, sessions, todayIso) < 1
-    );
+  const scheduleAlertScopeMunis = useMemo(() => {
+    if (!currentUser) return [];
+    if (isMunicipalEncoder) {
+      return municipalities.filter((m) => canOperateAsEncoderInMunicipality(m.id));
+    }
+    if (isMunicipalAssistant) {
+      return visibleMunicipalities;
+    }
+    if (scopedMunicipalityId !== 'all') {
+      return municipalities.filter((m) => m.id === scopedMunicipalityId);
+    }
+    return isSuperAdmin ? municipalities : visibleMunicipalities;
   }, [
     currentUser,
     isMunicipalEncoder,
     isMunicipalAssistant,
-    bannerNoticeClockMs,
+    isSuperAdmin,
+    scopedMunicipalityId,
     municipalities,
-    sessions,
+    visibleMunicipalities,
+    canOperateAsEncoderInMunicipality,
   ]);
 
-  const schedulesNavAlertCount = missingUpcomingScheduleMunis.length;
+  const missingUpcomingScheduleMunis = useMemo(() => {
+    if (scheduleAlertScopeMunis.length === 0) return [];
+    const todayIso = getLocalTodayIso(new Date(bannerNoticeClockMs));
+    return scheduleAlertScopeMunis.filter(
+      (m) => countUpcomingApprovedSessionsForMunicipality(m.id, sessions, todayIso) < 1
+    );
+  }, [scheduleAlertScopeMunis, bannerNoticeClockMs, sessions]);
+
+  const { pendingScheduleApprovalCount, pendingScheduleTransferCount } = useMemo(() => {
+    if (scheduleAlertScopeMunis.length === 0) {
+      return { pendingScheduleApprovalCount: 0, pendingScheduleTransferCount: 0 };
+    }
+    const scopeIds = new Set(scheduleAlertScopeMunis.map((m) => m.id));
+    let approvals = 0;
+    let transfers = 0;
+    for (const s of sessions) {
+      if (s.status === 'Cancelled') continue;
+      if (!scopeIds.has(s.municipalityId)) continue;
+      if (s.pendingApproval) approvals += 1;
+      if (s.pendingTransfer) transfers += 1;
+    }
+    return {
+      pendingScheduleApprovalCount: approvals,
+      pendingScheduleTransferCount: transfers,
+    };
+  }, [scheduleAlertScopeMunis, sessions]);
+
+  const schedulesNavAlertCount =
+    missingUpcomingScheduleMunis.length +
+    pendingScheduleApprovalCount +
+    pendingScheduleTransferCount;
 
   return (
     <IUPODContext.Provider
@@ -5604,6 +5642,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         saveCalendarNote,
         deleteCalendarNote,
         missingUpcomingScheduleMunis,
+        pendingScheduleApprovalCount,
+        pendingScheduleTransferCount,
         schedulesNavAlertCount,
         municipalities: exposedMunicipalities,
         users: exposedUsers,
