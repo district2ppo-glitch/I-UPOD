@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { AppThemePreset } from '../data/themes';
 import type { AppTab } from './TopNav';
 import {
+  Activity,
   Award,
   BarChart3,
   BookOpen,
@@ -24,6 +25,7 @@ export interface DockNavItem {
   label: string;
   badgeCount?: number;
   badgeTitle?: string;
+  badgeNote?: string;
   badgeUrgent?: boolean;
 }
 
@@ -44,6 +46,7 @@ const TAB_ICONS: Record<
   staff_assignments: UserPlus,
   reminders: Megaphone,
   facts_almanac: BookOpen,
+  monitoring: Activity,
   admin_setup: Building2,
 };
 
@@ -559,16 +562,28 @@ export const LeftDockNav: React.FC<LeftDockNavProps> = ({
               <span
                 className="font-friendly-display overflow-hidden whitespace-nowrap text-[13px] font-semibold tracking-tight transition-[max-width,opacity,padding] duration-200 ease-out inline-flex items-center gap-1.5"
                 style={{
-                  maxWidth: isPeakHovered ? '240px' : '0px',
+                  maxWidth: isPeakHovered ? '340px' : '0px',
                   opacity: isPeakHovered ? 1 : 0,
                   paddingRight: isPeakHovered ? '14px' : '0px',
                 }}
               >
                 <span>{item.label}</span>
-                {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center shrink-0">
-                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                {item.badgeNote ? (
+                  <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-none inline-flex items-center gap-1 shrink-0">
+                    <span>{item.badgeNote}</span>
+                    {typeof item.badgeCount === 'number' && item.badgeCount > 1 && (
+                      <span className="px-1 py-0.2 rounded bg-white/20 font-mono-tabular">
+                        {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                      </span>
+                    )}
                   </span>
+                ) : (
+                  typeof item.badgeCount === 'number' &&
+                  item.badgeCount > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center shrink-0">
+                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                    </span>
+                  )
                 )}
               </span>
             </button>

@@ -313,9 +313,58 @@ export async function GET(request: Request): Promise<Response> {
     const scopedCouples = isProvincialFullScope
       ? allCouples
       : allCouples.filter((c) => allowedMuniIds.has(c.municipalityId));
-    const scopedSessions = isProvincialFullScope
-      ? allSessions
-      : allSessions.filter((s) => allowedMuniIds.has(s.municipalityId));
+
+    // Calendar schedule visibility:
+    // - Super Admin & Province Managers see ALL provincial schedules (peer LGUs outside direct scope get couple IDs stripped).
+    // - Municipal Encoders & District Supervisors see their own schedules PLUS approved schedules of other LGUs
+    //   within their same Congressional District(s), with peer couple IDs & private notes stripped.
+    // - Municipal Assistants remain strictly locked to their assigned municipality.
+    const sanitizePeerSessionForCalendar = (s: PMOCSession): PMOCSession => ({
+      ...s,
+      enrolledCoupleIds: [],
+      notes: undefined,
+      pendingTransfer: undefined,
+    });
+
+    const isManagerFullCalendar =
+      isProvincialFullScope || activeUser.role === 'province_manager';
+
+    let scopedSessions: PMOCSession[];
+    if (isProvincialFullScope) {
+      scopedSessions = allSessions;
+    } else if (isManagerFullCalendar) {
+      scopedSessions = allSessions
+        .filter((s) => allowedMuniIds.has(s.municipalityId) || !s.pendingApproval)
+        .map((s) =>
+          allowedMuniIds.has(s.municipalityId) ? s : sanitizePeerSessionForCalendar(s)
+        );
+    } else if (
+      activeUser.role === 'municipal_encoder' ||
+      activeUser.role === 'district_supervisor'
+    ) {
+      const allowedDistrictNames = new Set<string>();
+      for (const m of municipalities) {
+        if (allowedMuniIds.has(m.id) && m.district) {
+          allowedDistrictNames.add(m.district);
+        }
+      }
+      const districtPeerMuniIds = new Set<string>(allowedMuniIds);
+      for (const m of municipalities) {
+        if (m.district && allowedDistrictNames.has(m.district)) {
+          districtPeerMuniIds.add(m.id);
+        }
+      }
+      scopedSessions = allSessions
+        .filter((s) => {
+          if (allowedMuniIds.has(s.municipalityId)) return true;
+          return districtPeerMuniIds.has(s.municipalityId) && !s.pendingApproval;
+        })
+        .map((s) =>
+          allowedMuniIds.has(s.municipalityId) ? s : sanitizePeerSessionForCalendar(s)
+        );
+    } else {
+      scopedSessions = allSessions.filter((s) => allowedMuniIds.has(s.municipalityId));
+    }
 
     // Provide PII-stripped province-wide statistical records to District Supervisors & scoped Province Managers
     // so they can run accurate Cross-Municipality, Inter-District, and Whole-Province comparisons

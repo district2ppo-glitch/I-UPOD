@@ -22,6 +22,7 @@ export type AppTab =
   | 'staff_assignments'
   | 'reminders'
   | 'facts_almanac'
+  | 'monitoring'
   | 'admin_setup';
 
 interface TopNavProps {
@@ -102,7 +103,7 @@ export function useVisibleNavItems(): DockNavItem[] {
         ? ` +${missingUpcomingScheduleMunis.length - 4} more`
         : '';
     scheduleAlertParts.push(
-      `${missingUpcomingScheduleMunis.length} ${
+      `No pending schedule date — ${missingUpcomingScheduleMunis.length} ${
         missingUpcomingScheduleMunis.length === 1 ? 'municipality needs' : 'municipalities need'
       } an upcoming schedule (${names}${more})`
     );
@@ -130,6 +131,7 @@ export function useVisibleNavItems(): DockNavItem[] {
     visible: boolean;
     badgeCount?: number;
     badgeTitle?: string;
+    badgeNote?: string;
     badgeUrgent?: boolean;
   }> = [
     {
@@ -186,6 +188,8 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: true,
       badgeCount: schedulesNavAlertCount > 0 ? schedulesNavAlertCount : undefined,
       badgeTitle: missingSchedTitle,
+      badgeNote:
+        missingUpcomingScheduleMunis.length > 0 ? 'No pending schedule date' : undefined,
       badgeUrgent: schedulesNavAlertCount > 0,
     },
     {
@@ -219,6 +223,11 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: isSuperAdmin,
     },
     {
+      id: 'monitoring',
+      label: 'Monitoring',
+      visible: isSuperAdmin,
+    },
+    {
       id: 'admin_setup',
       label: 'Municipalities & Staff',
       visible: isSuperAdmin,
@@ -235,11 +244,12 @@ export function useVisibleNavItems(): DockNavItem[] {
 
   return items
     .filter((item) => item.visible)
-    .map(({ id, label, badgeCount, badgeTitle, badgeUrgent }) => ({
+    .map(({ id, label, badgeCount, badgeTitle, badgeNote, badgeUrgent }) => ({
       id,
       label,
       badgeCount,
       badgeTitle,
+      badgeNote,
       badgeUrgent,
     }));
 }
@@ -291,15 +301,30 @@ const MobileFluidTabBar: React.FC<MobileFluidTabBarProps> = ({
             }
           >
             <span>{item.label}</span>
-            {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-              <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
+            {item.badgeNote ? (
+              <span className="relative px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-none inline-flex items-center gap-1">
                 {item.badgeUrgent && (
-                  <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-60 pointer-events-none" />
+                  <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-45 pointer-events-none" />
                 )}
-                <span className="relative z-10">
-                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
-                </span>
+                <span className="relative z-10">{item.badgeNote}</span>
+                {typeof item.badgeCount === 'number' && item.badgeCount > 1 && (
+                  <span className="relative z-10 px-1 rounded bg-white/20 font-mono-tabular">
+                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                  </span>
+                )}
               </span>
+            ) : (
+              typeof item.badgeCount === 'number' &&
+              item.badgeCount > 0 && (
+                <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
+                  {item.badgeUrgent && (
+                    <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-60 pointer-events-none" />
+                  )}
+                  <span className="relative z-10">
+                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                  </span>
+                </span>
+              )
             )}
           </button>
         );

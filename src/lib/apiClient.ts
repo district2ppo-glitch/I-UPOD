@@ -215,4 +215,58 @@ export async function verifyCertificatePublicApi(
   return apiRequest<CertificateVerificationResult>(`/api/public/verify?${params.toString()}`);
 }
 
+export interface SupabaseTableStorageMetric {
+  name: string;
+  rowCount: number;
+  totalBytes: number;
+  tableBytes: number;
+  indexBytes: number;
+  toastBytes: number;
+}
+
+export interface SupabaseBucketStorageMetric {
+  id: string;
+  name: string;
+  isPublic: boolean;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface SupabaseStorageReport {
+  projectRef: string;
+  measuredAt: string;
+  dbLatencyMs: number;
+  telemetryMode: 'exact_postgres' | 'estimated_payload' | 'client_estimate';
+  rpcErrorNote: string | null;
+  databaseBytes: number;
+  publicSchemaBytes: number;
+  systemOverheadBytes: number;
+  fileStorageBytes: number;
+  fileStorageCount: number;
+  totalRecords: number;
+  avgCoupleBytes: number;
+  tables: SupabaseTableStorageMetric[];
+  storageBuckets: SupabaseBucketStorageMetric[];
+  breakdown: {
+    liveCouplesCount: number;
+    sandboxCouplesCount: number;
+    liveCouplesBytes: number;
+    sandboxCouplesBytes: number;
+    liveSessionsCount: number;
+    sandboxSessionsCount: number;
+    sandboxSessionsBytes: number;
+    printedSnapshotsBytes: number;
+    inlineLogosBytes: number;
+    counselorAvatarsBytes: number;
+  };
+}
+
+export async function fetchSupabaseStorageApi(): Promise<{
+  success: boolean;
+  data?: SupabaseStorageReport;
+  error?: string;
+}> {
+  return apiRequest('/api/staff/storage');
+}
+
 export type { FormQuestionField };

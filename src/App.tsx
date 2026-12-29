@@ -58,6 +58,11 @@ const SuperAdminConsole = lazy(() =>
 const SuperAdminAlmanacTab = lazy(() =>
   import('./components/SuperAdminAlmanacTab').then((m) => ({ default: m.SuperAdminAlmanacTab }))
 );
+const SuperAdminMonitoringTab = lazy(() =>
+  import('./components/SuperAdminMonitoringTab').then((m) => ({
+    default: m.SuperAdminMonitoringTab,
+  }))
+);
 const MunicipalAssistantManager = lazy(() =>
   import('./components/MunicipalAssistantManager').then((m) => ({
     default: m.MunicipalAssistantManager,
@@ -154,6 +159,7 @@ const TAB_ORDER: AppTab[] = [
   'staff_assignments',
   'reminders',
   'facts_almanac',
+  'monitoring',
   'admin_setup',
 ];
 
@@ -1380,6 +1386,10 @@ function MainShell() {
 
                 {currentTab === 'facts_almanac' && isSuperAdmin && (
                   <SuperAdminAlmanacTab />
+                )}
+
+                {currentTab === 'monitoring' && isSuperAdmin && (
+                  <SuperAdminMonitoringTab />
                 )}
 
                 {currentTab === 'admin_setup' && isSuperAdmin && (

@@ -268,9 +268,10 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }, [municipalities]);
 
-  const [selectedDistrict, setSelectedDistrict] = useState<string>(
-    () => activeMuni?.district || districts[0] || 'all'
-  );
+  const [selectedDistrict, setSelectedDistrict] = useState<string>(() => {
+    if (isManagerOrAdmin && activeMunicipalityId === 'all') return 'all';
+    return activeMuni?.district || districts[0] || 'all';
+  });
   const [highlightMuniId, setHighlightMuniId] = useState<string>('all');
   const [selectedSession, setSelectedSession] = useState<PMOCSession | null>(null);
 
@@ -298,11 +299,16 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
 
   // Sync default district when active municipality switches
   useEffect(() => {
+    if (isManagerOrAdmin && activeMunicipalityId === 'all') {
+      setSelectedDistrict('all');
+      setHighlightMuniId('all');
+      return;
+    }
     if (activeMuni?.district) {
       setSelectedDistrict(activeMuni.district);
       setHighlightMuniId('all');
     }
-  }, [activeMuni?.id, activeMuni?.district]);
+  }, [isManagerOrAdmin, activeMunicipalityId, activeMuni?.id, activeMuni?.district]);
 
   useEffect(() => {
     return () => {
@@ -763,22 +769,44 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
           </div>
 
           {canSwitchDistrict && districts.length > 1 && (
-            <select
-              aria-label="Select Congressional District"
-              value={selectedDistrict}
-              onChange={(e) => {
-                setSelectedDistrict(e.target.value);
-                setHighlightMuniId('all');
-              }}
-              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800"
-            >
-              {districts.map((d) => (
-                <option key={d} value={d}>
-                  {d}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                aria-label="Filter by Congressional District"
+                value={selectedDistrict}
+                onChange={(e) => {
+                  setSelectedDistrict(e.target.value);
+                  setHighlightMuniId('all');
+                }}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer"
+              >
+                <option value="all">All Districts ({municipalities.length} LGUs)</option>
+                {districts.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by Municipality"
+                value={highlightMuniId}
+                onChange={(e) => setHighlightMuniId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer max-w-[190px]"
+              >
+                <option value="all">
+                  All Municipalities ({districtMunicipalities.length})
                 </option>
-              ))}
-              <option value="all">All Districts ({municipalities.length} LGUs)</option>
-            </select>
+                {districtMunicipalities.map((m) => {
+                  const count = monthCountByMuni.get(m.id) || 0;
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                      {count > 0 ? ` (${count})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
           )}
 
           <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
@@ -923,7 +951,9 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
           >
             {isAssistantRole
               ? `Assigned LGUs (${districtMunicipalities.length})`
-              : `All in District (${districtMunicipalities.length})`}
+              : selectedDistrict === 'all'
+              ? `All Municipalities (${districtMunicipalities.length})`
+              : `All in ${selectedDistrict} (${districtMunicipalities.length})`}
           </button>
 
           {districtMunicipalities.map((m) => {
@@ -1374,14 +1404,15 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
                     )}
                   </div>
 
-                  {/* Bottom Row: Surrounding Municipalities' Schedules as Enlarged Adaptive Seal Icons */}
+                  {/* Bottom Row: Surrounding / District Peer Municipalities' Schedules */}
                   {surroundingSessions.length > 0 && (
-                    <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-center gap-1.5 shrink-0">
+                    <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-center gap-1 shrink-0">
                       {surroundingSessions.map((sess) => {
                         const muni = muniById.get(sess.municipalityId);
                         const isPmcPartner = isOrientationAndCounselingTrack(sess.track);
                         const hasConflict =
                           (counselorConflictsBySessionId.get(sess.id) || []).length > 0;
+                        const showNameChip = surroundingSessions.length <= 3;
                         return (
                           <button
                             key={sess.id}
@@ -1395,15 +1426,33 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
                               setSelectedSession(sess);
                             }}
                             aria-label={`${muni?.name || 'Partner LGU'} schedule on ${sess.date} at ${sess.startTime}`}
-                            className={`relative rounded-full hover:scale-110 focus:scale-110 transition-transform cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 ${
-                              hasConflict
-                                ? 'ring-2 ring-amber-500'
-                                : isPmcPartner
-                                ? 'ring-2 ring-violet-500'
-                                : ''
-                            }`}
+                            className={
+                              showNameChip
+                                ? `max-w-full inline-flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full border text-[9.5px] font-semibold leading-none transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 ${
+                                    hasConflict
+                                      ? 'bg-amber-50 border-amber-400 text-amber-950'
+                                      : isPmcPartner
+                                      ? 'bg-violet-50 border-violet-300 text-violet-950 hover:border-violet-500'
+                                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-sky-400 hover:bg-sky-50/70'
+                                  }`
+                                : `relative rounded-full hover:scale-110 focus:scale-110 transition-transform cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 ${
+                                    hasConflict
+                                      ? 'ring-2 ring-amber-500'
+                                      : isPmcPartner
+                                      ? 'ring-2 ring-violet-500'
+                                      : ''
+                                  }`
+                            }
                           >
-                            <MunicipalityLogoBadge municipality={muni} size={partnerLogoSize} />
+                            <MunicipalityLogoBadge
+                              municipality={muni}
+                              size={showNameChip ? 'xs' : partnerLogoSize}
+                            />
+                            {showNameChip && (
+                              <span className="truncate max-w-[82px]">
+                                {muni?.name || 'LGU'}
+                              </span>
+                            )}
                           </button>
                         );
                       })}

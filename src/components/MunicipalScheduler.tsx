@@ -602,13 +602,13 @@ export const MunicipalScheduler: React.FC = () => {
       {missingUpcomingScheduleMunis.length > 0 && (
         <div
           role="alert"
-          className="bg-red-50 border border-red-200 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          className="sticky top-16 z-20 bg-red-50 border border-red-300 shadow-sm rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-0.5">
               <p className="font-bold text-red-900">
-                Upcoming PMOC Schedule Required (
+                No Pending Schedule Date —{' '}
                 {missingUpcomingScheduleMunis
                   .slice(0, 5)
                   .map((m) => m.name)
@@ -616,11 +616,11 @@ export const MunicipalScheduler: React.FC = () => {
                 {missingUpcomingScheduleMunis.length > 5
                   ? ` +${missingUpcomingScheduleMunis.length - 5} more`
                   : ''}
-                )
               </p>
               <p className="text-red-800/90 leading-relaxed">
-                Each municipality should maintain at least <strong>1 upcoming approved PMOC schedule</strong>{' '}
-                (today or future date) awaiting couple enrollment. This alert stays active until resolved.
+                There is currently no upcoming approved PMOC schedule date plotted (today or future
+                date). This notification stays pinned here and on the Schedules tab until a pending
+                schedule date is added.
                 {missingUpcomingScheduleMunis.some(
                   (m) =>
                     countPendingApprovalUpcomingSessionsForMunicipality(m.id, sessions, todayIso) >
