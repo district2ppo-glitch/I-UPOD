@@ -39,6 +39,7 @@ import {
 } from '../utils/certificateLayout';
 import { evaluateAccreditationStatus } from '../utils/counselorAccreditation';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { ReportTemplateStudio } from './ReportTemplateStudio';
 import {
   Upload,
   Printer,
@@ -76,6 +77,7 @@ import {
   Search,
   RefreshCw,
   UserPlus,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 interface CertificateStudioProps {
@@ -3330,7 +3332,15 @@ const CertificateStudioInner: React.FC<CertificateStudioProps> = ({
 };
 
 export const CertificateStudio: React.FC<CertificateStudioProps> = (props) => {
-  const { isMunicipalAssistant } = useIUPOD();
+  const { isMunicipalAssistant, isSuperAdmin } = useIUPOD();
+  const [studioMode, setStudioMode] = useState<'certificates' | 'report_format'>('certificates');
+
+  useEffect(() => {
+    if (props.selectedCoupleForCert) {
+      setStudioMode('certificates');
+    }
+  }, [props.selectedCoupleForCert]);
+
   if (isMunicipalAssistant) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-1.5">
@@ -3341,5 +3351,50 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = (props) => {
       </div>
     );
   }
-  return <CertificateStudioInner {...props} />;
+
+  return (
+    <div className="space-y-4">
+      {isSuperAdmin && (
+        <div className="no-print bg-white border border-slate-200 rounded-2xl p-2 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStudioMode('certificates')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
+                studioMode === 'certificates'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Award className="w-4 h-4" />
+              <span>PMOC Certificates</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode('report_format')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
+                studioMode === 'report_format'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Consolidated Report Format Designer</span>
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500 px-2">
+            {studioMode === 'report_format'
+              ? 'Super Admin Master Layout · Used by Encoders (Municipality), Supervisors (District) & Managers (Province)'
+              : 'View municipal certificate templates & issued couple certificates'}
+          </span>
+        </div>
+      )}
+
+      {isSuperAdmin && studioMode === 'report_format' ? (
+        <ReportTemplateStudio />
+      ) : (
+        <CertificateStudioInner {...props} />
+      )}
+    </div>
+  );
 };

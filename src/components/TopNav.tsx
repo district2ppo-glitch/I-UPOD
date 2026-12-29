@@ -15,6 +15,7 @@ export type AppTab =
   | 'pmoc_hub'
   | 'certificates_released'
   | 'couple_qa'
+  | 'consolidated_reports'
   | 'schedules'
   | 'counselors'
   | 'certificates'
@@ -180,6 +181,11 @@ export function useVisibleNavItems(): DockNavItem[] {
     {
       id: 'couple_qa',
       label: 'Couple Q&A',
+      visible: true,
+    },
+    {
+      id: 'consolidated_reports',
+      label: 'Reports',
       visible: true,
     },
     {

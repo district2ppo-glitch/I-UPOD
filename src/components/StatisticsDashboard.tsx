@@ -134,6 +134,7 @@ export const StatisticsDashboard: React.FC = () => {
     counselorLendings,
     forms,
     activeForm,
+    consolidatedReportTemplate,
     refreshAll,
     syncing,
   } = useIUPOD();
@@ -1780,7 +1781,7 @@ export const StatisticsDashboard: React.FC = () => {
         activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
       />
 
-      {/* Official Monthly / Quarterly / Annual Report & Excel/CSV/PDF Export Modal */}
+      {/* Official Monthly / Quarterly / Semi-Annual / Annual Report & Excel/CSV/PDF Export Modal */}
       <OfficialPMOCReportModal
         isOpen={showOfficialReportModal}
         onClose={() => setShowOfficialReportModal(false)}
@@ -1792,6 +1793,9 @@ export const StatisticsDashboard: React.FC = () => {
         sessions={sessions}
         counselors={counselors}
         counselorLendings={counselorLendings}
+        formFields={scopedActiveForm?.fields}
+        forms={forms}
+        reportTemplate={consolidatedReportTemplate}
         scopeLevel={
           selectedMunicipalityRecord || scopedMunicipalities.length === 1
             ? 'Municipality'

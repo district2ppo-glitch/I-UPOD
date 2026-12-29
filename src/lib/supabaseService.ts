@@ -22,6 +22,7 @@ import {
   CalendarNoteScopeType,
   CalendarNotesConfig,
   CertificateDesign,
+  ConsolidatedReportTemplate,
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
@@ -96,6 +97,7 @@ export interface RemoteState {
   delegationConfig: StaffDelegationConfig;
   bannerNoticesConfig: BannerNoticesConfig;
   calendarNotesConfig: CalendarNotesConfig;
+  reportTemplate?: ConsolidatedReportTemplate | null;
 }
 
 export function getDefaultApplicantGuide(
@@ -482,7 +484,8 @@ function mapFormFromRow(row: any): FormTemplate | null {
     payload.isSandboxConfig ||
     payload.isStaffDelegationConfig ||
     payload.isBannerNoticesConfig ||
-    payload.isCalendarNotesConfig
+    payload.isCalendarNotesConfig ||
+    payload.isReportTemplateConfig
   ) {
     return null;
   }
@@ -590,6 +593,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
           delegationConfig: res.data.delegationConfig,
           bannerNoticesConfig: res.data.bannerNoticesConfig,
           calendarNotesConfig: res.data.calendarNotesConfig,
+          reportTemplate: res.data.reportTemplate ?? null,
         },
       };
     }
@@ -707,6 +711,15 @@ export async function fetchAllStateFromSupabase(): Promise<{
       calendarNotesRow?.updated_at
     );
 
+    const reportTemplateRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_report_template_config' || r.categories?.isReportTemplateConfig
+    );
+    const reportTemplate: ConsolidatedReportTemplate | null =
+      reportTemplateRow?.categories?.reportTemplate &&
+      Array.isArray(reportTemplateRow.categories.reportTemplate.pages)
+        ? (reportTemplateRow.categories.reportTemplate as ConsolidatedReportTemplate)
+        : null;
+
     return {
       success: true,
       data: {
@@ -726,6 +739,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
         delegationConfig,
         bannerNoticesConfig,
         calendarNotesConfig,
+        reportTemplate,
       },
     };
   } catch (err: any) {
@@ -2312,6 +2326,36 @@ export async function upsertCalendarNotesConfigRemote(
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {
       id: 'app_calendar_notes',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+export async function upsertReportTemplateRemote(
+  template: ConsolidatedReportTemplate
+): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertReportTemplate', template);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
+  const updatedAt = template.updatedAt || new Date().toISOString();
+  const payload = {
+    isReportTemplateConfig: true,
+    reportTemplate: {
+      ...template,
+      updatedAt,
+    },
+    updatedAt,
+    updatedBy: template.updatedBy || 'Super Admin',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_report_template_config',
       categories: payload,
       updated_at: updatedAt,
     },

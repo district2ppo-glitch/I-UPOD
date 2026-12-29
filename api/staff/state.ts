@@ -14,6 +14,7 @@ import {
   normalizeBannerNoticesConfig,
   normalizeCalendarNotesConfig,
   normalizeDelegationConfig,
+  normalizeReportTemplateFromRow,
   normalizeSandboxConfig,
   sanitizeUserForClient,
 } from '../_lib/mappers.js';
@@ -278,6 +279,14 @@ export async function GET(request: Request): Promise<Response> {
       calendarNotesRow?.updated_at
     );
 
+    const reportTemplateRow = configs.find(
+      (r: any) => r.id === 'app_report_template_config' || r.categories?.isReportTemplateConfig
+    );
+    const reportTemplate = normalizeReportTemplateFromRow(
+      reportTemplateRow?.categories,
+      reportTemplateRow?.updated_at
+    );
+
     // Server-side scope filtering for couples & sessions (defense-in-depth per LGU/District)
     const isProvincialFullScope =
       activeUser.role === 'super_admin' ||
@@ -445,6 +454,7 @@ export async function GET(request: Request): Promise<Response> {
           delegationConfig,
           bannerNoticesConfig,
           calendarNotesConfig,
+          reportTemplate,
         },
       },
       {

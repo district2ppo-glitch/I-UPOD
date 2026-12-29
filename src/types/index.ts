@@ -664,4 +664,87 @@ export interface CalendarNotesConfig {
   updatedBy?: string;
 }
 
+export type ReportCanvasBlockKind =
+  | 'text'
+  | 'formula_box'
+  | 'crosstab_table'
+  | 'indicator_table'
+  | 'custom_table'
+  | 'logo'
+  | 'divider';
+
+export interface ReportCustomTableCell {
+  text: string;
+  align?: CertificateTextAlign;
+  bold?: boolean;
+  bgColor?: string;
+}
+
+export interface ReportCanvasBlock {
+  id: string;
+  kind: ReportCanvasBlockKind;
+  label: string;
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+  zIndex: number;
+  visible: boolean;
+  locked?: boolean;
+  // Text & general typography
+  text?: string;
+  fontFamily?: CertificateFontFamily;
+  fontSizePt?: number;
+  fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  textAlign?: CertificateTextAlign;
+  color?: string;
+  bgColor?: string;
+  borderColor?: string;
+  borderWidthPx?: number;
+  borderRadiusPx?: number;
+  paddingPx?: number;
+  uppercase?: boolean;
+  // Computed Formula Box settings
+  formulaTitle?: string;
+  formulaExpression?: string;
+  formulaPrefix?: string;
+  formulaSuffix?: string;
+  formulaDecimals?: number;
+  formulaSubtext?: string;
+  // Built-in Table binding
+  tableSourceId?: string;
+  tableCompact?: boolean;
+  tableHeaderBg?: string;
+  tableHeaderColor?: string;
+  tableFontSizePt?: number;
+  // Custom Editable Formula Grid Table
+  customColumns?: string[];
+  customRows?: ReportCustomTableCell[][];
+  // Logo / Seal
+  logoSource?: 'dynamic_scope' | 'iupod' | 'custom_url';
+  customLogoUrl?: string;
+}
+
+export interface ReportTemplatePage {
+  id: string;
+  title: string;
+  backgroundImageUrl?: string;
+  backgroundOpacity?: number;
+  blocks: ReportCanvasBlock[];
+}
+
+export interface ConsolidatedReportTemplate {
+  version: number;
+  name: string;
+  paperSize: CertificatePaperSize;
+  orientation: CertificateOrientation;
+  marginMm: number;
+  showPageNumbers?: boolean;
+  pages: ReportTemplatePage[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+
 

@@ -8,6 +8,7 @@ import type {
   CalendarNoteScopeType,
   CalendarNotesConfig,
   CertificateDesign,
+  ConsolidatedReportTemplate,
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
@@ -473,7 +474,8 @@ export function mapFormFromRow(row: any): FormTemplate | null {
     payload.isSandboxConfig ||
     payload.isStaffDelegationConfig ||
     payload.isBannerNoticesConfig ||
-    payload.isCalendarNotesConfig
+    payload.isCalendarNotesConfig ||
+    payload.isReportTemplateConfig
   ) {
     return null;
   }
@@ -900,6 +902,45 @@ export function normalizeCalendarNotesConfig(
       fallbackUpdatedAt ||
       new Date().toISOString(),
     updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+export function normalizeReportTemplateFromRow(
+  raw: any,
+  fallbackUpdatedAt?: string
+): ConsolidatedReportTemplate | null {
+  const candidate = raw?.reportTemplate || raw;
+  if (
+    !candidate ||
+    typeof candidate !== 'object' ||
+    !Array.isArray(candidate.pages) ||
+    candidate.pages.length === 0
+  ) {
+    return null;
+  }
+  const validPaper = ['a4', 'letter', 'legal', 'folio'].includes(candidate.paperSize)
+    ? candidate.paperSize
+    : 'a4';
+  const validOrientation = candidate.orientation === 'landscape' ? 'landscape' : 'portrait';
+  return {
+    version: typeof candidate.version === 'number' ? candidate.version : 1,
+    name:
+      typeof candidate.name === 'string' && candidate.name.trim()
+        ? candidate.name.trim()
+        : 'PPO Iloilo Standard Consolidated PMOC Report',
+    paperSize: validPaper,
+    orientation: validOrientation,
+    marginMm:
+      typeof candidate.marginMm === 'number' && Number.isFinite(candidate.marginMm)
+        ? Math.max(0, Math.min(25, candidate.marginMm))
+        : 8,
+    showPageNumbers: candidate.showPageNumbers !== false,
+    pages: candidate.pages,
+    updatedAt:
+      typeof candidate.updatedAt === 'string'
+        ? candidate.updatedAt
+        : fallbackUpdatedAt || new Date().toISOString(),
+    updatedBy: typeof candidate.updatedBy === 'string' ? candidate.updatedBy : undefined,
   };
 }
 

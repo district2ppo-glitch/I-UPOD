@@ -88,7 +88,6 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     unlockPart2ForCouple,
     regeneratePartnerPin,
     submitStaffPaperPart2,
-    updateCoupleAttendance,
     deleteCoupleCase,
     refreshAll,
   } = useIUPOD();
@@ -148,7 +147,6 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const [resolvingQId, setResolvingQId] = useState<string | null>(null);
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
-  const [savingAttendance, setSavingAttendance] = useState(false);
 
   // Staff Paper Entry state for Part 2 zero-device fallback
   const [paperParty, setPaperParty] = useState<'groom' | 'bride' | null>(null);
@@ -1421,125 +1419,6 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                               <Smartphone className="w-3.5 h-3.5 text-rose-700" />
                               <span>{copiedKey === 'bride_direct' ? 'Copied' : 'Bride Link'}</span>
                             </button>
-                          </div>
-                        </div>
-
-                        {/* Session Attendance Verification Checklist & Dual Certificate Status (Encoder & Assistant) */}
-                        <div className="border border-emerald-200 rounded-xl p-5 bg-emerald-50/30 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                                <ClipboardCheck className="w-4 h-4 text-emerald-700" />
-                                <span>Session Attendance Checklist (Encoder / Assistant)</span>
-                              </h3>
-                              <p className="text-xs text-slate-600 mt-0.5">
-                                Confirm actual attendance before Orientation (PMO) or Counseling (PMC) certificates can be issued.
-                              </p>
-                            </div>
-                            {canEncoderWriteInMuni(selectedCouple.municipalityId) && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const target = selectedCouple;
-                                  setSelectedCoupleId(null);
-                                  onOpenCertificate(target);
-                                }}
-                                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                              >
-                                <Award className="w-3.5 h-3.5" />
-                                <span>Certificate Studio</span>
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                            <label
-                              className={`p-3.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${
-                                selectedCouple.intake.sessionAttendance?.orientationAttended
-                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={savingAttendance}
-                                checked={Boolean(
-                                  selectedCouple.intake.sessionAttendance?.orientationAttended
-                                )}
-                                onChange={async (e) => {
-                                  setSavingAttendance(true);
-                                  await updateCoupleAttendance(selectedCouple.id, {
-                                    orientationAttended: e.target.checked,
-                                  });
-                                  setSavingAttendance(false);
-                                }}
-                                className="w-4 h-4 accent-emerald-700 mt-0.5 shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <p className="font-bold">Attended Orientation (PMO)</p>
-                                {selectedCouple.intake.sessionAttendance?.orientationAttended ? (
-                                  <p className="text-[11px] text-emerald-800 mt-0.5">
-                                    Verified by{' '}
-                                    {selectedCouple.intake.sessionAttendance.orientationVerifiedBy ||
-                                      'Staff'}
-                                  </p>
-                                ) : (
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
-                                    Unlocks Orientation Certificate
-                                  </p>
-                                )}
-                                {selectedCouple.orientationCertificate &&
-                                  !selectedCouple.orientationCertificate.revokedAt && (
-                                    <p className="text-[10px] font-mono-tabular font-bold text-emerald-800 mt-1">
-                                      Issued: {selectedCouple.orientationCertificate.controlNumber}
-                                    </p>
-                                  )}
-                              </div>
-                            </label>
-
-                            <label
-                              className={`p-3.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${
-                                selectedCouple.intake.sessionAttendance?.counselingAttended
-                                  ? 'bg-sky-50 border-sky-300 text-sky-950'
-                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={savingAttendance}
-                                checked={Boolean(
-                                  selectedCouple.intake.sessionAttendance?.counselingAttended
-                                )}
-                                onChange={async (e) => {
-                                  setSavingAttendance(true);
-                                  await updateCoupleAttendance(selectedCouple.id, {
-                                    counselingAttended: e.target.checked,
-                                  });
-                                  setSavingAttendance(false);
-                                }}
-                                className="w-4 h-4 accent-sky-700 mt-0.5 shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <p className="font-bold">Attended Counseling (PMC)</p>
-                                {selectedCouple.intake.sessionAttendance?.counselingAttended ? (
-                                  <p className="text-[11px] text-sky-800 mt-0.5">
-                                    Verified by{' '}
-                                    {selectedCouple.intake.sessionAttendance.counselingVerifiedBy ||
-                                      'Staff'}
-                                  </p>
-                                ) : (
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
-                                    Unlocks Counseling Certificate
-                                  </p>
-                                )}
-                                {selectedCouple.counselingCertificate &&
-                                  !selectedCouple.counselingCertificate.revokedAt && (
-                                    <p className="text-[10px] font-mono-tabular font-bold text-sky-800 mt-1">
-                                      Issued: {selectedCouple.counselingCertificate.controlNumber}
-                                    </p>
-                                  )}
-                              </div>
-                            </label>
                           </div>
                         </div>
                       </div>

@@ -11,6 +11,7 @@ import {
   CertificateLayoutTemplate,
   CertificateSignatorySnapshot,
   CertificateType,
+  ConsolidatedReportTemplate,
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
@@ -57,6 +58,7 @@ import {
   upsertAppBrandingRemote,
   upsertBannerNoticesConfigRemote,
   upsertCalendarNotesConfigRemote,
+  upsertReportTemplateRemote,
   upsertCounselorRemote,
   upsertCoupleRemote,
   upsertDelegationConfigRemote,
@@ -390,6 +392,10 @@ interface IUPODContextValue {
   }>;
   superAdminIconUrl: string | undefined;
   updateSuperAdminIcon: (iconUrl: string | undefined) => Promise<{ success: boolean; error?: string }>;
+  consolidatedReportTemplate: ConsolidatedReportTemplate | null;
+  saveConsolidatedReportTemplate: (
+    template: ConsolidatedReportTemplate
+  ) => Promise<{ success: boolean; error?: string }>;
   almanacVersion: number;
   almanacSyncedAt: string | null;
   saveAlmanacRepository: (
@@ -628,6 +634,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isEncoderVaultUnlocked, setIsEncoderVaultUnlocked] = useState<boolean>(false);
   const [almanacVersion, setAlmanacVersion] = useState<number>(0);
   const [almanacSyncedAt, setAlmanacSyncedAt] = useState<string | null>(null);
+  const [consolidatedReportTemplate, setConsolidatedReportTemplate] =
+    useState<ConsolidatedReportTemplate | null>(null);
   const [publicTodayBirthdays, setPublicTodayBirthdays] = useState<PublicBirthdayHighlight[]>([]);
   const [userThemeId, setUserThemeIdState] = useState<string>('ocean');
 
@@ -763,6 +771,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setBannerNoticeClockMs(Date.now());
       const cnc = res.data.calendarNotesConfig;
       setCalendarNotes(cnc?.notes || []);
+      setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
       setSuperAdminIconUrl(res.data.superAdminIconUrl);
       const remoteVault = res.data.staffCredentialVault || null;
       const remoteEncoderVaults = res.data.encoderAssistantVaults || {};
@@ -5774,6 +5783,21 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         revokeCoupleCertificate,
         reinstateCoupleCertificate,
         markCertificatePrinted,
+        consolidatedReportTemplate,
+        saveConsolidatedReportTemplate: async (template: ConsolidatedReportTemplate) => {
+          if (currentUser?.role !== 'super_admin') {
+            return { success: false, error: 'Only Super Admin can update the Official Report Format.' };
+          }
+          const nextTemplate: ConsolidatedReportTemplate = {
+            ...template,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser.name,
+          };
+          const res = await upsertReportTemplateRemote(nextTemplate);
+          if (res.error) return { success: false, error: res.error };
+          setConsolidatedReportTemplate(nextTemplate);
+          return { success: true };
+        },
       }}
     >
       {children}

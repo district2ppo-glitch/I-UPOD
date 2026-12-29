@@ -1037,6 +1037,34 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
+    if (action === 'upsertReportTemplate') {
+      const deny = requireRoles(actor, ['super_admin']);
+      if (deny) return respond({ error: deny }, 403);
+      const template = payload;
+      if (!template || typeof template !== 'object' || !Array.isArray(template.pages)) {
+        return respond({ error: 'Invalid consolidated report template payload.' }, 400);
+      }
+      const updatedAt = template.updatedAt || new Date().toISOString();
+      const { error } = await admin.from('questionnaire_configs').upsert(
+        {
+          id: 'app_report_template_config',
+          categories: {
+            isReportTemplateConfig: true,
+            reportTemplate: {
+              ...template,
+              updatedAt,
+              updatedBy: actor.name,
+            },
+            updatedAt,
+            updatedBy: actor.name,
+          },
+          updated_at: updatedAt,
+        },
+        { onConflict: 'id' }
+      );
+      return respond(error ? { error: error.message } : {}, error ? 500 : 200);
+    }
+
     if (action === 'purgeSandboxRecords') {
       const deny = requireRoles(actor, ['super_admin']);
       if (deny) return respond({ error: deny }, 403);

@@ -43,6 +43,11 @@ const CertificatesReleased = lazy(() =>
 const CoupleQARecords = lazy(() =>
   import('./components/CoupleQARecords').then((m) => ({ default: m.CoupleQARecords }))
 );
+const ConsolidatedReportsTab = lazy(() =>
+  import('./components/ConsolidatedReportsTab').then((m) => ({
+    default: m.ConsolidatedReportsTab,
+  }))
+);
 const MunicipalScheduler = lazy(() =>
   import('./components/MunicipalScheduler').then((m) => ({ default: m.MunicipalScheduler }))
 );
@@ -152,6 +157,7 @@ const TAB_ORDER: AppTab[] = [
   'pmoc_hub',
   'certificates_released',
   'couple_qa',
+  'consolidated_reports',
   'schedules',
   'counselors',
   'certificates',
@@ -1355,6 +1361,8 @@ function MainShell() {
                     }
                   />
                 )}
+
+                {currentTab === 'consolidated_reports' && <ConsolidatedReportsTab />}
 
                 {currentTab === 'schedules' && <MunicipalScheduler />}
 
