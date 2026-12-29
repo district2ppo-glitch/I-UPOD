@@ -3,7 +3,7 @@ import { useIUPOD } from '../context/IUPODContext';
 import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
 import { isCouplePart2Completed, isMandatoryCounselingCouple } from '../utils/certificateLayout';
-import { Check, FlaskConical, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
+import { Check, FlaskConical, Globe2, LogOut, Palette, Radio, UserCircle2 } from 'lucide-react';
 import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
 import type { DockNavItem } from './LeftDockNav';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
@@ -370,6 +370,7 @@ export const TopNav: React.FC<TopNavProps> = ({
     isEffectiveSandboxMode,
     isOwnProfileComplete,
     missingOwnProfileFields,
+    openScreensaverPreview,
     logout,
   } = useIUPOD();
 
@@ -643,6 +644,19 @@ export const TopNav: React.FC<TopNavProps> = ({
               </div>
             )}
           </div>
+
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={openScreensaverPreview}
+              title="Preview Malthusian Population Idle Screensaver (Super Admin only)"
+              aria-label="Preview Malthusian Idle Screensaver"
+              className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="hidden xl:inline">Screensaver</span>
+            </button>
+          )}
 
           {currentUser && onOpenProfileModal && isStaffProfileRequiredRole(currentUser.role) && (
             <button

@@ -83,6 +83,11 @@ const StaffRemindersConsole = lazy(() =>
     default: m.StaffRemindersConsole,
   }))
 );
+const MalthusianScreensaverOverlay = lazy(() =>
+  import('./components/MalthusianScreensaverOverlay').then((m) => ({
+    default: m.MalthusianScreensaverOverlay,
+  }))
+);
 
 const LazyViewFallback: React.FC<{ label?: string }> = ({ label = 'Loading module...' }) => (
   <div className="min-h-[40vh] flex flex-col items-center justify-center gap-3 p-8 text-slate-600">
@@ -653,6 +658,11 @@ function MainShell() {
     refreshAll,
     idleLogoutNotice,
     clearIdleLogoutNotice,
+    idleScreensaverActive,
+    idleSecondsRemaining,
+    wakeFromIdleScreensaver,
+    previewScreensaverActive,
+    closeScreensaverPreview,
   } = useIUPOD();
   const prefersReduced = useReducedMotion();
   const systemPrefersDark = useSystemPrefersDark();
@@ -1622,6 +1632,20 @@ function MainShell() {
           mandatory={needsMandatoryProfileCompletion}
           onClose={() => setProfileModalOpen(false)}
         />
+      )}
+
+      {currentUser && (idleScreensaverActive || (isSuperAdmin && previewScreensaverActive)) && (
+        <Suspense fallback={null}>
+          <MalthusianScreensaverOverlay
+            mode={isSuperAdmin && previewScreensaverActive ? 'preview' : 'idle'}
+            secondsRemaining={idleSecondsRemaining}
+            onDismiss={
+              isSuperAdmin && previewScreensaverActive
+                ? closeScreensaverPreview
+                : wakeFromIdleScreensaver
+            }
+          />
+        </Suspense>
       )}
 
       {loginTransition && (

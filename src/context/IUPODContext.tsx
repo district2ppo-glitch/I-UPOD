@@ -158,6 +158,12 @@ interface IUPODContextValue {
   apiSecurityMode: ApiSecurityMode;
   idleLogoutNotice: string | null;
   clearIdleLogoutNotice: () => void;
+  idleScreensaverActive: boolean;
+  idleSecondsRemaining: number;
+  wakeFromIdleScreensaver: () => void;
+  previewScreensaverActive: boolean;
+  openScreensaverPreview: () => void;
+  closeScreensaverPreview: () => void;
   refreshAll: () => Promise<void>;
 
   currentUser: User | null;
@@ -581,6 +587,15 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [apiSecurityMode, setApiSecurityMode] = useState<ApiSecurityMode>('unknown');
   const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
   const clearIdleLogoutNotice = useCallback(() => setIdleLogoutNotice(null), []);
+  const [idleScreensaverActive, setIdleScreensaverActive] = useState(false);
+  const [idleSecondsRemaining, setIdleSecondsRemaining] = useState(300);
+  const [previewScreensaverActive, setPreviewScreensaverActive] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastServerHeartbeatRef = useRef<number>(Date.now());
+  const idleScreensaverActiveRef = useRef<boolean>(false);
+  idleScreensaverActiveRef.current = idleScreensaverActive;
+  const previewScreensaverActiveRef = useRef<boolean>(false);
+  previewScreensaverActiveRef.current = previewScreensaverActive;
   const [bootstrapHasSuperAdmin, setBootstrapHasSuperAdmin] = useState<boolean | null>(null);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -1252,7 +1267,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         if (session.reason === 'idle') {
           setIdleLogoutNotice(
-            'Your previous staff session was signed out automatically after 60 minutes of inactivity.'
+            'Your previous staff session was signed out automatically after 20 minutes of inactivity.'
           );
         }
         if (isPublicStandaloneUrl) {
@@ -1297,14 +1312,76 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [loadPublicBootstrap, refreshAll]);
 
-  // 60-minute rolling inactivity auto-logout (safe for shared municipal hall computers)
+  const wakeFromIdleScreensaver = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    setIdleScreensaverActive(false);
+    setIdleSecondsRemaining(300);
+    if (getApiSecurityMode() === 'secured') {
+      lastServerHeartbeatRef.current = Date.now();
+      void fetchSessionApi().catch(() => {});
+    }
+  }, []);
+
+  const openScreensaverPreview = useCallback(() => {
+    if (currentUser?.role !== 'super_admin') return;
+    lastActivityRef.current = Date.now();
+    setPreviewScreensaverActive(true);
+  }, [currentUser?.role]);
+
+  const closeScreensaverPreview = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    setPreviewScreensaverActive(false);
+    if (getApiSecurityMode() === 'secured') {
+      lastServerHeartbeatRef.current = Date.now();
+      void fetchSessionApi().catch(() => {});
+    }
+  }, []);
+
+  // 20-minute rolling inactivity auto-logout with 5-minute Malthusian screensaver lead-in (starts at 15:00)
   useEffect(() => {
-    if (!currentUser) return;
-    const IDLE_MS = 60 * 60 * 1000;
-    let lastActivity = Date.now();
+    if (!currentUser) {
+      setIdleScreensaverActive(false);
+      setPreviewScreensaverActive(false);
+      setIdleSecondsRemaining(300);
+      return;
+    }
+    const IDLE_LOGOUT_MS = 20 * 60 * 1000;
+    const SCREENSAVER_START_MS = 15 * 60 * 1000;
+    const HEARTBEAT_INTERVAL_MS = 8 * 60 * 1000;
+    lastActivityRef.current = Date.now();
+    lastServerHeartbeatRef.current = Date.now();
+
+    let lastMouseX: number | null = null;
+    let lastMouseY: number | null = null;
 
     const bumpActivity = () => {
-      lastActivity = Date.now();
+      if (previewScreensaverActiveRef.current) return;
+      const wasInScreensaver = idleScreensaverActiveRef.current;
+      lastActivityRef.current = Date.now();
+      if (wasInScreensaver) {
+        setIdleScreensaverActive(false);
+        setIdleSecondsRemaining(300);
+        if (getApiSecurityMode() === 'secured') {
+          lastServerHeartbeatRef.current = Date.now();
+          void fetchSessionApi().catch(() => {});
+        }
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (previewScreensaverActiveRef.current) return;
+      if (idleScreensaverActiveRef.current) {
+        if (lastMouseX === null || lastMouseY === null) {
+          lastMouseX = e.clientX;
+          lastMouseY = e.clientY;
+          return;
+        }
+        const dist = Math.hypot(e.clientX - lastMouseX, e.clientY - lastMouseY);
+        if (dist < 14) return; // ignore tiny desk vibration while screensaver is running
+      }
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      bumpActivity();
     };
 
     const events: Array<keyof WindowEventMap> = [
@@ -1316,9 +1393,30 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     for (const ev of events) {
       window.addEventListener(ev, bumpActivity, { passive: true });
     }
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
 
     const checkId = window.setInterval(() => {
-      if (Date.now() - lastActivity >= IDLE_MS) {
+      if (previewScreensaverActiveRef.current) {
+        lastActivityRef.current = Date.now();
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - lastActivityRef.current;
+
+      // Refresh server session cookie periodically only while user is genuinely active
+      if (
+        elapsed < 5 * 60 * 1000 &&
+        now - lastServerHeartbeatRef.current >= HEARTBEAT_INTERVAL_MS &&
+        getApiSecurityMode() === 'secured'
+      ) {
+        lastServerHeartbeatRef.current = now;
+        void fetchSessionApi().catch(() => {});
+      }
+
+      if (elapsed >= IDLE_LOGOUT_MS) {
+        setIdleScreensaverActive(false);
+        setPreviewScreensaverActive(false);
+        setIdleSecondsRemaining(0);
         void logoutApi().catch(() => {});
         vaultPrivateKeyRef.current = null;
         setDecryptedStaffPasswords({});
@@ -1331,18 +1429,33 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setCurrentUser(null);
         setActiveMunicipalityId('all');
         setIdleLogoutNotice(
-          'Signed out automatically after 60 minutes of inactivity to protect municipal records.'
+          'Signed out automatically after 20 minutes of inactivity to protect municipal records.'
         );
         if (getApiSecurityMode() === 'secured') {
           void loadPublicBootstrap();
         }
+        return;
       }
-    }, 30000);
+
+      if (elapsed >= SCREENSAVER_START_MS) {
+        if (!idleScreensaverActiveRef.current) {
+          lastMouseX = null;
+          lastMouseY = null;
+          setIdleScreensaverActive(true);
+        }
+        const remSec = Math.max(0, Math.ceil((IDLE_LOGOUT_MS - elapsed) / 1000));
+        setIdleSecondsRemaining(remSec);
+      } else if (idleScreensaverActiveRef.current) {
+        setIdleScreensaverActive(false);
+        setIdleSecondsRemaining(300);
+      }
+    }, 1000);
 
     return () => {
       for (const ev of events) {
         window.removeEventListener(ev, bumpActivity);
       }
+      window.removeEventListener('pointermove', handlePointerMove);
       window.clearInterval(checkId);
     };
   }, [currentUser, loadPublicBootstrap]);
@@ -5598,6 +5711,12 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         apiSecurityMode,
         idleLogoutNotice,
         clearIdleLogoutNotice,
+        idleScreensaverActive,
+        idleSecondsRemaining,
+        wakeFromIdleScreensaver,
+        previewScreensaverActive,
+        openScreensaverPreview,
+        closeScreensaverPreview,
         refreshAll,
         currentUser,
         hasSuperAdmin,
