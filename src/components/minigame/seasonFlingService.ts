@@ -19,7 +19,8 @@ import {
   INITIAL_MOCK_HALL_OF_FAME,
 } from './seasonFlingMockData';
 
-const STORAGE_KEY_PREFIX = 'iupod_season_fling_v1';
+const STORAGE_KEY_LIVE = 'iupod_season_fling_v1';
+const STORAGE_KEY_SANDBOX = 'iupod_season_fling_sandbox_v1';
 
 interface LocalSeasonStore {
   scores: DailyScoreRecord[];
@@ -28,7 +29,11 @@ interface LocalSeasonStore {
   hallOfFame: HallOfFameEntry[];
 }
 
-function readLocalStore(): LocalSeasonStore {
+function getStorageKey(sandbox?: boolean): string {
+  return sandbox ? STORAGE_KEY_SANDBOX : STORAGE_KEY_LIVE;
+}
+
+function readLocalStore(sandbox?: boolean): LocalSeasonStore {
   if (typeof window === 'undefined') {
     return {
       scores: [],
@@ -38,7 +43,7 @@ function readLocalStore(): LocalSeasonStore {
     };
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY_PREFIX);
+    const raw = window.localStorage.getItem(getStorageKey(sandbox));
     if (!raw) {
       return {
         scores: [],
@@ -70,10 +75,10 @@ function readLocalStore(): LocalSeasonStore {
   }
 }
 
-function writeLocalStore(store: LocalSeasonStore): void {
+function writeLocalStore(store: LocalSeasonStore, sandbox?: boolean): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY_PREFIX, JSON.stringify(store));
+    window.localStorage.setItem(getStorageKey(sandbox), JSON.stringify(store));
   } catch {
     // ignore storage quota errors
   }
@@ -127,10 +132,11 @@ function buildLocalSnapshot(params: {
   playerName: string;
   groupTag: string;
   now?: Date;
+  sandbox?: boolean;
 }): SeasonFlingSnapshot {
   const parts = getManilaDateParts(params.now);
   const cutoff = getMonthlyCutoffState(params.now);
-  const store = readLocalStore();
+  const store = readLocalStore(params.sandbox);
 
   const seasonScores = store.scores.filter((s) => s.seasonKey === parts.seasonKey);
   const mySeasonScores = seasonScores.filter((s) => s.userId === params.userId);
@@ -189,12 +195,13 @@ function buildLocalSnapshot(params: {
       topGroupPoints: topGroup?.totalPoints || topPlayer.monthlyPoints,
       archivedAt: new Date().toISOString(),
     });
-    writeLocalStore(store);
+    writeLocalStore(store, params.sandbox);
   }
 
-  // Give brand-new demo players a friendly starter bonus (+250 pts in spendable balance) in local mock mode so shop is testable right away!
+  // Give starter shop points in local/sandbox mode (+500 in Sandbox, +250 in local mock) so upgrades are testable right away
   const monthlyPoints = mySeasonScores.reduce((sum, r) => sum + r.totalScore, 0);
-  const spendablePoints = Math.max(0, monthlyPoints + 250 - upgrades.spentPoints);
+  const starterBonus = params.sandbox ? 500 : 250;
+  const spendablePoints = Math.max(0, monthlyPoints + starterBonus - upgrades.spentPoints);
 
   return {
     source: 'local_mock',
@@ -220,7 +227,11 @@ export async function fetchSeasonFlingSnapshot(params: {
   userId: string;
   playerName: string;
   groupTag: string;
+  sandbox?: boolean;
 }): Promise<SeasonFlingSnapshot> {
+  if (params.sandbox) {
+    return buildLocalSnapshot(params);
+  }
   try {
     const res = await fetch('/api/minigame/season-fling', {
       method: 'GET',
@@ -288,42 +299,50 @@ export async function submitFinalOfficialShot(params: {
   totalScore: number;
   sabotageOrbHit: boolean;
   debuffApplied?: SabotageDebuffType | null;
+  sandbox?: boolean;
 }): Promise<{ success: boolean; error?: string }> {
   const cutoff = getMonthlyCutoffState();
-  if (cutoff.isScoringLocked) {
+  if (!params.sandbox && cutoff.isScoringLocked) {
     return {
       success: false,
       error: 'Monthly season scoring is locked after the 10:00 PM cutoff.',
     };
   }
 
-  try {
-    const res = await fetch('/api/minigame/season-fling', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'submit_final_shot',
-        ...params,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.success && !json.fallbackMock) {
-        return { success: true };
+  if (!params.sandbox) {
+    try {
+      const res = await fetch('/api/minigame/season-fling', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit_final_shot',
+          ...params,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && !json.fallbackMock) {
+          return { success: true };
+        }
       }
+    } catch {
+      // fall through to local store
     }
-  } catch {
-    // fall through to local store
   }
 
   const parts = getManilaDateParts();
-  const store = readLocalStore();
+  const store = readLocalStore(params.sandbox);
   const alreadyExists = store.scores.some(
     (s) => s.userId === params.userId && s.dateMmDdYyyy === parts.dateMmDdYyyy
   );
-  if (alreadyExists) {
+  if (alreadyExists && !params.sandbox) {
     return { success: false, error: 'You already submitted your Final Official Shot today.' };
+  }
+  if (alreadyExists && params.sandbox) {
+    store.scores = store.scores.filter(
+      (s) => !(s.userId === params.userId && s.dateMmDdYyyy === parts.dateMmDdYyyy)
+    );
   }
 
   store.scores.push({
@@ -341,7 +360,7 @@ export async function submitFinalOfficialShot(params: {
     debuffApplied: params.debuffApplied || null,
     createdAt: new Date().toISOString(),
   });
-  writeLocalStore(store);
+  writeLocalStore(store, params.sandbox);
   return { success: true };
 }
 
@@ -349,6 +368,7 @@ export async function buySeasonUpgrade(params: {
   userId: string;
   upgradeId: UpgradeId;
   spendablePoints: number;
+  sandbox?: boolean;
 }): Promise<{ success: boolean; error?: string }> {
   const item = UPGRADE_CATALOG.find((u) => u.id === params.upgradeId);
   if (!item) return { success: false, error: 'Invalid upgrade.' };
@@ -356,26 +376,28 @@ export async function buySeasonUpgrade(params: {
     return { success: false, error: 'Not enough seasonal points.' };
   }
 
-  try {
-    const res = await fetch('/api/minigame/season-fling', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'buy_upgrade',
-        upgradeId: params.upgradeId,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.success && !json.fallbackMock) return { success: true };
+  if (!params.sandbox) {
+    try {
+      const res = await fetch('/api/minigame/season-fling', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'buy_upgrade',
+          upgradeId: params.upgradeId,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && !json.fallbackMock) return { success: true };
+      }
+    } catch {
+      // fall through to local
     }
-  } catch {
-    // fall through to local
   }
 
   const parts = getManilaDateParts();
-  const store = readLocalStore();
+  const store = readLocalStore(params.sandbox);
   const key = `${params.userId}::${parts.seasonKey}`;
   const cur: PlayerUpgradesState = store.upgradesByUserSeason[key] || {
     seasonKey: parts.seasonKey,
@@ -403,7 +425,7 @@ export async function buySeasonUpgrade(params: {
       cur.sabotageShieldCount + (params.upgradeId === 'sabotage_shield' ? 1 : 0),
     spentPoints: cur.spentPoints + item.cost,
   };
-  writeLocalStore(store);
+  writeLocalStore(store, params.sandbox);
   return { success: true };
 }
 
@@ -414,32 +436,35 @@ export async function applyTop5Sabotage(params: {
   targetName: string;
   targetHasMockShield?: boolean;
   debuffType: SabotageDebuffType;
+  sandbox?: boolean;
 }): Promise<{ success: boolean; blockedByShield?: boolean; error?: string }> {
-  try {
-    const res = await fetch('/api/minigame/season-fling', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'apply_sabotage',
-        attackerName: params.attackerName,
-        targetUserId: params.targetUserId,
-        targetName: params.targetName,
-        debuffType: params.debuffType,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.success && !json.fallbackMock) {
-        return { success: true, blockedByShield: Boolean(json.blockedByShield) };
+  if (!params.sandbox) {
+    try {
+      const res = await fetch('/api/minigame/season-fling', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'apply_sabotage',
+          attackerName: params.attackerName,
+          targetUserId: params.targetUserId,
+          targetName: params.targetName,
+          debuffType: params.debuffType,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && !json.fallbackMock) {
+          return { success: true, blockedByShield: Boolean(json.blockedByShield) };
+        }
       }
+    } catch {
+      // fall through to local
     }
-  } catch {
-    // fall through to local
   }
 
   const parts = getManilaDateParts();
-  const store = readLocalStore();
+  const store = readLocalStore(params.sandbox);
   const alreadyTargeted = store.sabotages.some(
     (s) =>
       s.targetUserId === params.targetUserId &&
@@ -474,29 +499,30 @@ export async function applyTop5Sabotage(params: {
     blockedByShield,
     createdAt: new Date().toISOString(),
   });
-  writeLocalStore(store);
+  writeLocalStore(store, params.sandbox);
   return { success: true, blockedByShield };
 }
 
 /**
- * Super Admin local testing helpers (never affects other players in live Supabase)
+ * Sandbox & Super Admin local testing helpers (never affects Live Supabase)
  */
-export function resetLocalTodayShot(userId: string): void {
+export function resetLocalTodayShot(userId: string, sandbox?: boolean): void {
   const parts = getManilaDateParts();
-  const store = readLocalStore();
+  const store = readLocalStore(sandbox);
   store.scores = store.scores.filter(
     (s) => !(s.userId === userId && s.dateMmDdYyyy === parts.dateMmDdYyyy)
   );
-  writeLocalStore(store);
+  writeLocalStore(store, sandbox);
 }
 
 export function simulateIncomingSabotageLocal(
   targetUserId: string,
   targetName: string,
-  debuffType: SabotageDebuffType
+  debuffType: SabotageDebuffType,
+  sandbox?: boolean
 ): { blockedByShield: boolean } {
   const parts = getManilaDateParts();
-  const store = readLocalStore();
+  const store = readLocalStore(sandbox);
   const key = `${targetUserId}::${parts.seasonKey}`;
   const upg = store.upgradesByUserSeason[key];
   let blockedByShield = false;
@@ -518,6 +544,6 @@ export function simulateIncomingSabotageLocal(
     blockedByShield,
     createdAt: new Date().toISOString(),
   });
-  writeLocalStore(store);
+  writeLocalStore(store, sandbox);
   return { blockedByShield };
 }

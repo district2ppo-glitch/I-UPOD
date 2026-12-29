@@ -1182,7 +1182,7 @@ function MainShell() {
                   </span>
                 </button>
               )}
-              {!isCurrentScopeLockedToSandbox && (
+              {isSuperAdmin && (
                 <button
                   type="button"
                   onClick={() => setWorkspaceMode('live')}
@@ -1656,6 +1656,7 @@ function MainShell() {
               'PPO Iloilo'
             }
             isSuperAdmin={isSuperAdmin}
+            isSandboxMode={isEffectiveSandboxMode}
             asModal
             onClose={() => setSeasonFlingOpen(false)}
           />

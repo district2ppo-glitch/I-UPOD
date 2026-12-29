@@ -53,6 +53,7 @@ export interface SeasonFlingGameProps {
   playerName: string;
   groupTag: string;
   isSuperAdmin?: boolean;
+  isSandboxMode?: boolean;
   asModal?: boolean;
   onClose?: () => void;
 }
@@ -69,6 +70,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
   playerName,
   groupTag,
   isSuperAdmin = false,
+  isSandboxMode = false,
   asModal = true,
   onClose,
 }) => {
@@ -101,13 +103,20 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
-    const data = await fetchSeasonFlingSnapshot({ userId, playerName, groupTag });
+    const data = await fetchSeasonFlingSnapshot({
+      userId,
+      playerName,
+      groupTag,
+      sandbox: isSandboxMode,
+    });
     setSnapshot(data);
-    if (data.todayShotRecord) {
+    if (data.todayShotRecord && !isSandboxMode) {
       setPhase('completed');
+    } else if (!data.todayShotRecord && phase === 'completed') {
+      setPhase('practice_1');
     }
     setLoading(false);
-  }, [userId, playerName, groupTag]);
+  }, [userId, playerName, groupTag, isSandboxMode]);
 
   useEffect(() => {
     void loadSnapshot();
@@ -153,6 +162,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
         totalScore: outcome.totalScore,
         sabotageOrbHit: outcome.sabotageOrbsHit > 0,
         debuffApplied: activeDebuff,
+        sandbox: isSandboxMode,
       });
       setBusyMsg(null);
 
@@ -169,7 +179,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
         }
       }
     },
-    [userId, playerName, groupTag, activeDebuff, loadSnapshot]
+    [userId, playerName, groupTag, activeDebuff, isSandboxMode, loadSnapshot]
   );
 
   const handleAdvancePhase = () => {
@@ -198,6 +208,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
       userId,
       upgradeId,
       spendablePoints: snapshot.spendablePoints,
+      sandbox: isSandboxMode,
     });
     setBusyMsg(null);
     if (res.success) {
@@ -220,6 +231,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
       targetName: target.playerName,
       targetHasMockShield: target.hasShield,
       debuffType: selectedDebuff,
+      sandbox: isSandboxMode,
     });
     setSabotageSubmitting(false);
 
@@ -241,16 +253,21 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
   };
 
   const handleSuperAdminResetToday = async () => {
-    resetLocalTodayShot(userId);
+    resetLocalTodayShot(userId, isSandboxMode);
     setLastOutcome(null);
     setPhase('practice_1');
     setShotNonce((n) => n + 1);
-    setToast({ type: 'ok', text: 'Super Admin Test: Reset today’s local shots to Practice 1/2.' });
+    setToast({
+      type: 'ok',
+      text: isSandboxMode
+        ? 'Sandbox Reset: Ready for a fresh slingshot run!'
+        : 'Super Admin Test: Reset today’s local shots to Practice 1/2.',
+    });
     await loadSnapshot();
   };
 
   const handleSuperAdminSimulateDebuff = async (debuff: SabotageDebuffType) => {
-    const res = simulateIncomingSabotageLocal(userId, playerName, debuff);
+    const res = simulateIncomingSabotageLocal(userId, playerName, debuff, isSandboxMode);
     setToast({
       type: 'ok',
       text: res.blockedByShield
@@ -293,6 +310,12 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
               <h2 className="text-base font-extrabold tracking-tight text-white">
                 Season Fling 3D
               </h2>
+              {isSandboxMode && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[10.5px] font-extrabold inline-flex items-center gap-1">
+                  <FlaskConical className="w-3 h-3" />
+                  SANDBOX
+                </span>
+              )}
               <span
                 className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border border-white/20"
                 style={{ backgroundColor: theme.badgeBg, color: theme.badgeText }}
@@ -345,13 +368,13 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
         </div>
       </div>
 
-      {/* Super Admin-Only Testing Toolbar */}
-      {isSuperAdmin && (
+      {/* Sandbox & Super Admin Testing Toolbar */}
+      {(isSandboxMode || isSuperAdmin) && (
         <div className="px-4 py-2 bg-amber-950/50 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 font-bold text-amber-300 mr-1">
               <FlaskConical className="w-3.5 h-3.5" />
-              <span>Super Admin Test:</span>
+              <span>{isSandboxMode ? 'Sandbox Slingshot Lab:' : 'Super Admin Test:'}</span>
             </span>
             <select
               value={previewMonthOverride ?? ''}
@@ -374,14 +397,14 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
               className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
-              <span>Reset Today’s Shots</span>
+              <span>{isSandboxMode ? 'New Sandbox Shot' : 'Reset Today’s Shots'}</span>
             </button>
             <button
               type="button"
               onClick={() => handleSuperAdminSimulateDebuff('foggy_screen')}
               className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-white/20 text-slate-200 cursor-pointer"
             >
-              Test Fog Debuff
+              Test Fog Weather
             </button>
             <button
               type="button"
@@ -393,7 +416,9 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
             </button>
           </div>
           <span className="text-[10px] text-amber-200/80 font-mono-tabular">
-            Data: {snapshot?.source === 'supabase' ? 'Supabase Live' : '44-Player Local Mock'}
+            {isSandboxMode
+              ? 'Sandbox Isolated · Live Score Safe'
+              : `Data: ${snapshot?.source === 'supabase' ? 'Supabase Live' : '44-Player Local Mock'}`}
           </span>
         </div>
       )}
@@ -557,7 +582,7 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
                   </p>
                 </div>
 
-                {lastOutcome.isPractice && (
+                {lastOutcome.isPractice ? (
                   <button
                     type="button"
                     onClick={handleAdvancePhase}
@@ -565,7 +590,15 @@ export const SeasonFlingGame: React.FC<SeasonFlingGameProps> = ({
                   >
                     {phase === 'practice_1' ? 'Next: Practice 2/2' : 'Start FINAL Official Shot'}
                   </button>
-                )}
+                ) : isSandboxMode ? (
+                  <button
+                    type="button"
+                    onClick={handleSuperAdminResetToday}
+                    className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Play Another Sandbox Run
+                  </button>
+                ) : null}
               </div>
             )}
 

@@ -21,6 +21,7 @@ export interface User {
   course?: string;
   employeeId?: string;
   accreditationNumber?: string;
+  avatarUrl?: string; // Future staff profile photo (encoder, assistant, supervisor, manager)
   passwordHash: string;
   status: 'Active' | 'Suspended';
   createdAt: string;

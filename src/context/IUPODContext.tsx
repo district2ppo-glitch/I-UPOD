@@ -1733,21 +1733,22 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     userToggledWorkspaceRef.current = false;
   }, [currentUser?.id]);
 
-  // Auto-select the natural workspace when user hasn't manually toggled:
-  // - If all LGUs are still in Sandbox (no Live LGUs yet), default Super Admin to 'sandbox' so current entries are immediately visible.
-  // - If a non-Super-Admin's scope is approved Live, default them to 'live'.
+  // Auto-select workspace:
+  // - Non-Super-Admin staff strictly follow their scope's Live vs Sandbox status (once Live, cannot switch back to Sandbox unless switched by Super Admin).
+  // - Super Admin defaults to 'sandbox' when no Live LGUs exist yet, otherwise 'live', and may freely toggle.
   useEffect(() => {
-    if (!currentUser || userToggledWorkspaceRef.current) return;
-    if (isSuperAdmin) {
-      setWorkspaceModeState(liveMunicipalityIds.length === 0 ? 'sandbox' : 'live');
-    } else if (!isCurrentScopeLockedToSandbox) {
-      setWorkspaceModeState('live');
-    } else {
-      setWorkspaceModeState('sandbox');
+    if (!currentUser) return;
+    if (!isSuperAdmin) {
+      setWorkspaceModeState(isCurrentScopeLockedToSandbox ? 'sandbox' : 'live');
+      return;
     }
+    if (userToggledWorkspaceRef.current) return;
+    setWorkspaceModeState(liveMunicipalityIds.length === 0 ? 'sandbox' : 'live');
   }, [currentUser, isSuperAdmin, isCurrentScopeLockedToSandbox, liveMunicipalityIds.length]);
 
-  const isEffectiveSandboxMode = isCurrentScopeLockedToSandbox || workspaceMode === 'sandbox';
+  const isEffectiveSandboxMode = isSuperAdmin
+    ? workspaceMode === 'sandbox'
+    : isCurrentScopeLockedToSandbox;
 
   const birthdayCelebrants = useMemo(
     () => collectBirthdayCelebrants(users, counselors, municipalities),
@@ -1855,13 +1856,18 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setWorkspaceMode = useCallback(
     (mode: 'live' | 'sandbox') => {
+      // Only Super Admin may manually toggle between Live and Sandbox;
+      // once a non-Super-Admin scope is Live, it cannot switch back to Sandbox unless switched by Super Admin.
+      if (!isSuperAdmin) {
+        return;
+      }
       if (isCurrentScopeLockedToSandbox && mode === 'live') {
         return;
       }
       userToggledWorkspaceRef.current = true;
       setWorkspaceModeState(mode);
     },
-    [isCurrentScopeLockedToSandbox]
+    [isSuperAdmin, isCurrentScopeLockedToSandbox]
   );
 
   // Cleanly isolate transactional couples & sessions by Live vs Sandbox workspace
