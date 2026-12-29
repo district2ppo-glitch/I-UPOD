@@ -2763,7 +2763,10 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                       Possible Existing Application Found
                     </p>
                     <p className="leading-relaxed">
-                      We found an existing application in <strong>{municipality.name}</strong> with similar partner details. To avoid duplicate records, please open your existing Couple Code instead — or continue only if this is a different couple.
+                      We found an existing application in <strong>{municipality.name}</strong> with
+                      similar partner details. For your privacy, the full access code is masked —
+                      please open your saved Couple Pass QR/code or ask the municipal encoder, or
+                      continue below only if you are a different couple.
                     </p>
                   </div>
                 </div>
@@ -2790,13 +2793,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                         type="button"
                         onClick={() => {
                           setDuplicateMatches([]);
-                          setActiveCode(m.registrationNo);
+                          setActiveCode('');
                           setActiveParty(null);
-                          setScreen('partner_gate');
+                          setScreen('select_municipality');
                         }}
                         className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        Open Existing Code
+                        Enter My Saved Code
                       </button>
                     </div>
                   ))}

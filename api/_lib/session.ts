@@ -204,3 +204,41 @@ export function hashPasswordServer(password: string): string {
   const hashHex = createHash('sha256').update(`${salt}:${password.trim()}`).digest('hex');
   return `sha256$${salt}$${hashHex}`;
 }
+
+/**
+ * Defense-in-depth CSRF check for state-changing POST endpoints.
+ * Ensures any browser-supplied `Origin` (or `Referer`) header matches the target host.
+ */
+export function verifySameOriginRequest(request: Request): boolean {
+  const forwardedHost = (request.headers.get('x-forwarded-host') || '').split(',')[0].trim().toLowerCase();
+  const hostHeader = (request.headers.get('host') || '').trim().toLowerCase();
+  let expectedHost = forwardedHost || hostHeader;
+  if (!expectedHost) {
+    try {
+      expectedHost = new URL(request.url).host.toLowerCase();
+    } catch {
+      return true;
+    }
+  }
+
+  const origin = (request.headers.get('origin') || '').trim();
+  if (origin && origin !== 'null') {
+    try {
+      return new URL(origin).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  const referer = (request.headers.get('referer') || '').trim();
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  // Allow non-browser / same-origin requests omitting both headers (cookie SameSite=Lax still protects)
+  return true;
+}

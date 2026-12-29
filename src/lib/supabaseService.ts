@@ -949,9 +949,17 @@ export async function findPossibleDuplicateCouplesRemote(params: {
           namesLikelyMatch(inputBride, groomLabel));
 
       if (directMatch || swappedMatch || dateAndPartnerMatch) {
+        const cleanReg = String(row.registration_no || '').trim().toUpperCase();
+        const regParts = cleanReg.split('-');
+        const maskedReg =
+          regParts.length >= 3
+            ? `${regParts.slice(0, -1).join('-')}-****`
+            : cleanReg.length > 4
+            ? `${cleanReg.slice(0, cleanReg.length - 4)}****`
+            : '****';
         matches.push({
           id: row.id,
-          registrationNo: row.registration_no,
+          registrationNo: maskedReg,
           groomLabel: groomLabel || 'Groom',
           brideLabel: brideLabel || 'Bride',
           targetWeddingDate: row.target_wedding_date || undefined,

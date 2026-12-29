@@ -14,6 +14,56 @@ import { doAnswersMatch, evaluatePartnerDiscrepancies } from '../../src/utils/pm
 import { evaluatePart1ResidencyPolicy } from '../../src/utils/residencyPolicy.js';
 import type { CoupleRecord, FormQuestionField } from '../../src/types';
 
+const MAX_PART2_PIN_ATTEMPTS = 5;
+
+function maskRegistrationCode(code: string): string {
+  const clean = String(code || '').trim().toUpperCase();
+  const parts = clean.split('-');
+  if (parts.length >= 3) {
+    return `${parts.slice(0, -1).join('-')}-****`;
+  }
+  if (clean.length > 4) {
+    return `${clean.slice(0, clean.length - 4)}****`;
+  }
+  return '****';
+}
+
+function getPinFailCount(rawRow: any, party: 'groom' | 'bride'): number {
+  const fails = rawRow?.questionnaire_responses?.__part2PinFails;
+  if (!fails || typeof fails !== 'object') return 0;
+  const val = Number(fails[party] || 0);
+  return Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+async function setPinFailCount(
+  admin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  rawRow: any,
+  party: 'groom' | 'bride',
+  nextCount: number
+): Promise<void> {
+  const existingQr =
+    rawRow?.questionnaire_responses && typeof rawRow.questionnaire_responses === 'object'
+      ? rawRow.questionnaire_responses
+      : {};
+  const existingFails =
+    existingQr.__part2PinFails && typeof existingQr.__part2PinFails === 'object'
+      ? existingQr.__part2PinFails
+      : {};
+  await admin
+    .from('couples')
+    .update({
+      questionnaire_responses: {
+        ...existingQr,
+        __part2PinFails: {
+          ...existingFails,
+          [party]: nextCount,
+        },
+      },
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', rawRow.id);
+}
+
 function normalizePersonName(val?: string): string {
   return (val || '')
     .toLowerCase()
@@ -276,7 +326,8 @@ export async function POST(request: Request): Promise<Response> {
         if (directMatch || swappedMatch || dateAndPartnerMatch) {
           matches.push({
             id: row.id,
-            registrationNo: row.registration_no,
+            // Mask the live access code to prevent unauthenticated PII enumeration
+            registrationNo: maskRegistrationCode(row.registration_no),
             groomLabel: groomLabel || 'Groom',
             brideLabel: brideLabel || 'Bride',
             targetWeddingDate: row.target_wedding_date || undefined,
@@ -517,14 +568,36 @@ export async function POST(request: Request): Promise<Response> {
         });
       }
 
+      const failCount = getPinFailCount(row, party);
+      if (failCount >= MAX_PART2_PIN_ATTEMPTS) {
+        emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'locked' });
+        return Response.json(
+          {
+            valid: false,
+            error: `Too many incorrect PIN attempts (${MAX_PART2_PIN_ATTEMPTS}/${MAX_PART2_PIN_ATTEMPTS}). For exam security, this PIN is locked — please ask the municipal encoder to generate a new PIN.`,
+          },
+          { status: 429 }
+        );
+      }
+
       const expectedPin =
         party === 'groom' ? couple.intake.part2GroomPin : couple.intake.part2BridePin;
       if (!expectedPin || expectedPin !== cleanPin) {
+        const nextFails = failCount + 1;
+        await setPinFailCount(admin, row, party, nextFails);
+        const remaining = Math.max(0, MAX_PART2_PIN_ATTEMPTS - nextFails);
         emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'invalid' });
         return Response.json({
           valid: false,
-          error: 'Incorrect PIN. Please check your personal PIN with the municipal encoder.',
+          error:
+            remaining === 0
+              ? `Incorrect PIN. Maximum attempts reached (${MAX_PART2_PIN_ATTEMPTS}/${MAX_PART2_PIN_ATTEMPTS}) — please ask the municipal encoder to generate a new PIN.`
+              : `Incorrect PIN (${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} remaining). Please check your personal PIN with the municipal encoder.`,
         });
+      }
+
+      if (failCount > 0) {
+        await setPinFailCount(admin, row, party, 0);
       }
 
       emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'valid' });
@@ -565,11 +638,23 @@ export async function POST(request: Request): Promise<Response> {
       if (alreadySubmitted) {
         return Response.json({ error: 'Part 2 has already been sealed for this partner.' }, { status: 409 });
       }
+      const failCount = getPinFailCount(latestRow, party);
+      if (failCount >= MAX_PART2_PIN_ATTEMPTS) {
+        emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'locked' });
+        return Response.json(
+          {
+            error: `Too many incorrect PIN attempts (${MAX_PART2_PIN_ATTEMPTS}/${MAX_PART2_PIN_ATTEMPTS}). Please ask the municipal encoder to generate a new PIN.`,
+          },
+          { status: 429 }
+        );
+      }
+
       const expectedPin =
         party === 'groom'
           ? latestCouple.intake.part2GroomPin
           : latestCouple.intake.part2BridePin;
       if (!expectedPin || expectedPin !== pin) {
+        await setPinFailCount(admin, latestRow, party, failCount + 1);
         return Response.json({ error: 'Invalid or expired office PIN.' }, { status: 403 });
       }
 

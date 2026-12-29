@@ -2,19 +2,24 @@ import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmi
 import {
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
+  verifySameOriginRequest,
   verifySessionFromRequest,
 } from '../_lib/session.js';
 import {
   buildCoupleRowPayload,
   DEFAULT_RECOMMENDED_SANDBOX_DAYS,
   mapCoupleFromRow,
+  mapMunicipalityFromRow,
   mapUserFromRow,
+  normalizeDelegationConfig,
+  normalizeSandboxConfig,
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
 import {
   isValidEncoderAssistantVault,
   isValidStaffCredentialVault,
 } from '../../src/utils/credentialVaultUtils.js';
+import { getUserVisibleMunicipalities } from '../../src/utils/staffScopeUtils.js';
 import type { CoupleRecord, User } from '../../src/types';
 
 function requireRoles(user: User, allowed: User['role'][]): string | null {
@@ -24,10 +29,107 @@ function requireRoles(user: User, allowed: User['role'][]): string | null {
   return null;
 }
 
+interface ActorWriteScope {
+  isFullProvince: boolean;
+  allowedMuniIds: Set<string>;
+  allowedDistricts: Set<string>;
+}
+
+async function resolveActorWriteScope(
+  admin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  actor: User
+): Promise<ActorWriteScope> {
+  if (actor.role === 'super_admin') {
+    return {
+      isFullProvince: true,
+      allowedMuniIds: new Set<string>(),
+      allowedDistricts: new Set<string>(),
+    };
+  }
+
+  const [muniRes, delRes] = await Promise.all([
+    admin.from('municipalities').select('*'),
+    admin
+      .from('questionnaire_configs')
+      .select('categories, updated_at')
+      .eq('id', 'app_delegation_config')
+      .maybeSingle(),
+  ]);
+
+  const municipalities = (muniRes.data || []).map(mapMunicipalityFromRow);
+  const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+
+  const isFullProvince =
+    actor.role === 'province_manager' &&
+    (!actor.municipalityId || actor.municipalityId === 'all');
+
+  const allowedMuniIds = new Set<string>();
+  const allowedDistricts = new Set<string>();
+
+  if (isFullProvince) {
+    for (const m of municipalities) {
+      allowedMuniIds.add(m.id);
+      if (m.district) allowedDistricts.add(m.district);
+    }
+    return { isFullProvince: true, allowedMuniIds, allowedDistricts };
+  }
+
+  for (const m of getUserVisibleMunicipalities(actor, municipalities)) {
+    allowedMuniIds.add(m.id);
+    if (m.district) allowedDistricts.add(m.district);
+  }
+
+  for (const ta of delegation.temporaryAssignments) {
+    if (ta.userId !== actor.id) continue;
+    if (ta.kind === 'encoder_temp_muni') {
+      allowedMuniIds.add(ta.targetScope);
+      const found = municipalities.find((m) => m.id === ta.targetScope);
+      if (found?.district) allowedDistricts.add(found.district);
+    } else if (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') {
+      for (const m of municipalities) {
+        if (m.district === ta.targetScope || m.id === ta.targetScope) {
+          allowedMuniIds.add(m.id);
+          if (m.district) allowedDistricts.add(m.district);
+        }
+      }
+    }
+  }
+
+  return { isFullProvince: false, allowedMuniIds, allowedDistricts };
+}
+
+function isMunicipalityInScope(scope: ActorWriteScope, muniId?: string | null): boolean {
+  if (scope.isFullProvince) return true;
+  if (!muniId) return false;
+  return scope.allowedMuniIds.has(String(muniId).trim());
+}
+
+function areUserScopesWithinActor(scope: ActorWriteScope, targetMuniField?: string | null): boolean {
+  if (scope.isFullProvince) return true;
+  const raw = String(targetMuniField || '').trim();
+  if (!raw || raw === 'all') return false;
+  const parts = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+  return parts.every(
+    (part) => scope.allowedMuniIds.has(part) || scope.allowedDistricts.has(part)
+  );
+}
+
 export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();
   const admin = getSupabaseAdmin();
   if (!admin) return apiNotConfiguredResponse();
+
+  if (!verifySameOriginRequest(request)) {
+    emitMetric('iupod.staff_mutate', 1, { action: 'csrf', outcome: 'blocked' });
+    return Response.json(
+      { error: 'Cross-origin mutation request blocked.', code: 'FORBIDDEN' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   const verification = verifySessionFromRequest(request);
   if (!verification.valid || !verification.payload) {
@@ -92,6 +194,15 @@ export async function POST(request: Request): Promise<Response> {
     const respond = (data: Record<string, any>, status = 200) =>
       Response.json(data, { status, headers: okHeaders });
 
+    // Lazily resolved actor municipality/district write scope (zero extra DB cost for Super Admin)
+    let cachedActorScope: ActorWriteScope | null = null;
+    const getActorScope = async (): Promise<ActorWriteScope> => {
+      if (!cachedActorScope) {
+        cachedActorScope = await resolveActorWriteScope(admin, actor);
+      }
+      return cachedActorScope;
+    };
+
     // --- Health check (used by Super Admin DB monitor) ---
     if (action === 'healthCheck') {
       const hStart = performance.now();
@@ -132,15 +243,22 @@ export async function POST(request: Request): Promise<Response> {
       if (deny) return respond({ error: deny }, 403);
       const m = payload;
 
-      // Only Super Admin may change `requireAtLeastOneResident`; preserve existing DB value for encoders
+      // Enforce municipality ownership & protect Super Admin-only fields for non-Super-Admin
       let effectiveApplicantGuide = m.applicantGuide;
-      if (actor.role !== 'super_admin' && m.id) {
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, m?.id)) {
+          return respond({ error: 'Permission denied: municipality is outside your assigned scope.' }, 403);
+        }
         const { data: existingMuniRow } = await admin
           .from('municipalities')
-          .select('print_template')
+          .select('id, print_template')
           .eq('id', String(m.id))
           .maybeSingle();
-        const existingGuide = (existingMuniRow?.print_template as any)?._applicantGuide;
+        if (!existingMuniRow) {
+          return respond({ error: 'Only Super Admin can create new municipalities.' }, 403);
+        }
+        const existingGuide = (existingMuniRow.print_template as any)?._applicantGuide;
         const preservedResidency =
           typeof existingGuide?.requireAtLeastOneResident === 'boolean'
             ? existingGuide.requireAtLeastOneResident
@@ -194,20 +312,61 @@ export async function POST(request: Request): Promise<Response> {
       ]);
       if (deny) return respond({ error: deny }, 403);
       const u = payload as User;
-      if (actor.role === 'municipal_encoder' && u.role !== 'municipal_assistant' && u.id !== actor.id) {
-        return respond({ error: 'Municipal Encoders may only manage Assistant Encoder accounts.' }, 403);
+
+      // Load existing target row (if any) to prevent privilege escalation & cross-scope tampering
+      const { data: existingTarget } = await admin
+        .from('users')
+        .select('id, role, municipality_id, password')
+        .eq('id', u.id)
+        .maybeSingle();
+
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (u.role === 'super_admin' || existingTarget?.role === 'super_admin') {
+          return respond({ error: 'Only Super Admin may create or modify Super Admin accounts.' }, 403);
+        }
+        if (u.id === actor.id) {
+          // Self-updates via upsertUser cannot escalate role or widen municipality scope
+          if (u.role !== actor.role || u.municipalityId !== actor.municipalityId) {
+            return respond({ error: 'You cannot change your own role or assigned scope.' }, 403);
+          }
+        } else if (actor.role === 'municipal_encoder') {
+          if (u.role !== 'municipal_assistant' || (existingTarget && existingTarget.role !== 'municipal_assistant')) {
+            return respond({ error: 'Municipal Encoders may only manage Assistant Encoder accounts.' }, 403);
+          }
+          if (
+            !areUserScopesWithinActor(scope, u.municipalityId) ||
+            (existingTarget && !areUserScopesWithinActor(scope, existingTarget.municipality_id))
+          ) {
+            return respond({ error: 'Permission denied: Assistant account is outside your assigned municipality.' }, 403);
+          }
+        } else if (actor.role === 'district_supervisor') {
+          const allowedTargetRoles: User['role'][] = ['municipal_encoder', 'municipal_assistant'];
+          if (
+            !allowedTargetRoles.includes(u.role) ||
+            (existingTarget && !allowedTargetRoles.includes(existingTarget.role as User['role']))
+          ) {
+            return respond({ error: 'District Supervisors may only manage Encoder and Assistant accounts in their district.' }, 403);
+          }
+          if (
+            !areUserScopesWithinActor(scope, u.municipalityId) ||
+            (existingTarget && !areUserScopesWithinActor(scope, existingTarget.municipality_id))
+          ) {
+            return respond({ error: 'Permission denied: staff account is outside your supervised district.' }, 403);
+          }
+        } else if (actor.role === 'province_manager') {
+          if (
+            !scope.isFullProvince &&
+            (!areUserScopesWithinActor(scope, u.municipalityId) ||
+              (existingTarget && !areUserScopesWithinActor(scope, existingTarget.municipality_id)))
+          ) {
+            return respond({ error: 'Permission denied: staff account is outside your assigned scope.' }, 403);
+          }
+        }
       }
 
       // Preserve existing passwordHash in DB if client sent an empty passwordHash on profile/status update
-      let effectivePassword = u.passwordHash;
-      if (!effectivePassword) {
-        const { data: existing } = await admin
-          .from('users')
-          .select('password')
-          .eq('id', u.id)
-          .maybeSingle();
-        effectivePassword = existing?.password || '';
-      }
+      const effectivePassword = u.passwordHash || existingTarget?.password || '';
 
       const { error } = await admin.from('users').upsert(
         {
@@ -288,13 +447,17 @@ export async function POST(request: Request): Promise<Response> {
       if (deny) return respond({ error: deny }, 403);
       const targetId = String(payload?.id || '');
       if (actor.role === 'municipal_encoder') {
+        const scope = await getActorScope();
         const { data: targetRow } = await admin
           .from('users')
-          .select('role')
+          .select('role, municipality_id')
           .eq('id', targetId)
           .maybeSingle();
-        if (targetRow && targetRow.role !== 'municipal_assistant') {
+        if (!targetRow || targetRow.role !== 'municipal_assistant') {
           return respond({ error: 'Municipal Encoders may only remove Assistant Encoder accounts.' }, 403);
+        }
+        if (!areUserScopesWithinActor(scope, targetRow.municipality_id)) {
+          return respond({ error: 'Permission denied: Assistant account is outside your municipality.' }, 403);
         }
       }
       const { error } = await admin.from('users').delete().eq('id', targetId);
@@ -307,6 +470,22 @@ export async function POST(request: Request): Promise<Response> {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
       if (deny) return respond({ error: deny }, 403);
       const c = payload;
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, c?.municipalityId)) {
+          return respond({ error: 'Permission denied: counselor municipality is outside your scope.' }, 403);
+        }
+        if (c?.id) {
+          const { data: existingC } = await admin
+            .from('counselors')
+            .select('municipality_id')
+            .eq('id', String(c.id))
+            .maybeSingle();
+          if (existingC && !isMunicipalityInScope(scope, existingC.municipality_id)) {
+            return respond({ error: 'Permission denied: counselor belongs to another municipality.' }, 403);
+          }
+        }
+      }
       const cleanEmail =
         typeof c.email === 'string' && !c.email.startsWith('accred::') ? c.email.trim() : '';
       const cleanBirthday = typeof c.birthday === 'string' ? c.birthday.trim() : '';
@@ -361,7 +540,19 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'deleteCounselor') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
-      const { error } = await admin.from('counselors').delete().eq('id', String(payload?.id || ''));
+      const targetId = String(payload?.id || '');
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        const { data: existingC } = await admin
+          .from('counselors')
+          .select('municipality_id')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (!existingC || !isMunicipalityInScope(scope, existingC.municipality_id)) {
+          return respond({ error: 'Permission denied: counselor is outside your municipality scope.' }, 403);
+        }
+      }
+      const { error } = await admin.from('counselors').delete().eq('id', targetId);
       emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
@@ -371,6 +562,22 @@ export async function POST(request: Request): Promise<Response> {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
       if (deny) return respond({ error: deny }, 403);
       const cp = payload as CoupleRecord;
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, cp?.municipalityId)) {
+          return respond({ error: 'Permission denied: couple municipality is outside your scope.' }, 403);
+        }
+        if (cp?.id) {
+          const { data: existingCp } = await admin
+            .from('couples')
+            .select('municipality_id')
+            .eq('id', String(cp.id))
+            .maybeSingle();
+          if (existingCp && !isMunicipalityInScope(scope, existingCp.municipality_id)) {
+            return respond({ error: 'Permission denied: couple belongs to another municipality.' }, 403);
+          }
+        }
+      }
       const { error } = await admin
         .from('couples')
         .upsert(buildCoupleRowPayload(cp), { onConflict: 'id' });
@@ -391,6 +598,12 @@ export async function POST(request: Request): Promise<Response> {
         return respond({ error: fetchErr?.message || 'Couple record not found.' }, 404);
       }
       const latestCouple = mapCoupleFromRow(latestRow);
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, latestCouple.municipalityId)) {
+          return respond({ error: 'Permission denied: couple belongs to another municipality.' }, 403);
+        }
+      }
       const nowIso = new Date().toISOString();
       const updatedCouple: CoupleRecord = {
         ...latestCouple,
@@ -423,7 +636,19 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'deleteCouple') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
-      const { error } = await admin.from('couples').delete().eq('id', String(payload?.id || ''));
+      const targetId = String(payload?.id || '');
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        const { data: existingCp } = await admin
+          .from('couples')
+          .select('municipality_id')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (!existingCp || !isMunicipalityInScope(scope, existingCp.municipality_id)) {
+          return respond({ error: 'Permission denied: couple belongs to another municipality.' }, 403);
+        }
+      }
+      const { error } = await admin.from('couples').delete().eq('id', targetId);
       emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
@@ -433,6 +658,22 @@ export async function POST(request: Request): Promise<Response> {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
       if (deny) return respond({ error: deny }, 403);
       const s = payload;
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, s?.municipalityId)) {
+          return respond({ error: 'Permission denied: schedule municipality is outside your scope.' }, 403);
+        }
+        if (s?.id) {
+          const { data: existingSess } = await admin
+            .from('sessions')
+            .select('municipality_id')
+            .eq('id', String(s.id))
+            .maybeSingle();
+          if (existingSess && !isMunicipalityInScope(scope, existingSess.municipality_id)) {
+            return respond({ error: 'Permission denied: schedule belongs to another municipality.' }, 403);
+          }
+        }
+      }
       const normalizedCode =
         s.isSandbox && !s.sessionCode.trim().toUpperCase().startsWith('SBX-')
           ? `SBX-${s.sessionCode.trim()}`
@@ -513,7 +754,19 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'deleteSession') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
-      const { error } = await admin.from('sessions').delete().eq('id', String(payload?.id || ''));
+      const targetId = String(payload?.id || '');
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        const { data: existingSess } = await admin
+          .from('sessions')
+          .select('municipality_id')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (!existingSess || !isMunicipalityInScope(scope, existingSess.municipality_id)) {
+          return respond({ error: 'Permission denied: schedule belongs to another municipality.' }, 403);
+        }
+      }
+      const { error } = await admin.from('sessions').delete().eq('id', targetId);
       emitMetric('iupod.staff_mutate', 1, { action, outcome: error ? 'error' : 'success' });
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
@@ -523,6 +776,20 @@ export async function POST(request: Request): Promise<Response> {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
       const form = payload;
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (
+          !form?.municipalityId ||
+          form.municipalityId === 'all' ||
+          form.id === 'form_global' ||
+          !isMunicipalityInScope(scope, form.municipalityId)
+        ) {
+          return respond(
+            { error: 'Only Super Admin can modify the provincial master questionnaire or other municipalities.' },
+            403
+          );
+        }
+      }
       const { error } = await admin.from('questionnaire_configs').upsert(
         {
           id: form.id,
@@ -576,25 +843,65 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'upsertSandboxConfig') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
       if (deny) return respond({ error: deny }, 403);
-      const config = payload;
+      const config = payload || {};
       const updatedAt = config.updatedAt || new Date().toISOString();
+
+      let nextCategories: Record<string, any>;
+      if (actor.role === 'super_admin') {
+        nextCategories = {
+          isSandboxConfig: true,
+          sandboxDistricts: Array.from(new Set(config.sandboxDistricts || [])),
+          liveMunicipalityIds: Array.from(new Set(config.liveMunicipalityIds || [])),
+          municipalitySandboxSince: config.municipalitySandboxSince || {},
+          liveRequests: config.liveRequests || {},
+          liveDecisions: config.liveDecisions || {},
+          recommendedSandboxDays:
+            typeof config.recommendedSandboxDays === 'number'
+              ? config.recommendedSandboxDays
+              : DEFAULT_RECOMMENDED_SANDBOX_DAYS,
+          updatedAt,
+          updatedBy: config.updatedBy || actor.name,
+        };
+      } else {
+        // Municipal Encoders may ONLY submit/cancel a Go-Live request for their OWN municipality;
+        // they cannot alter sandboxDistricts, liveMunicipalityIds, or other municipalities' requests.
+        const scope = await getActorScope();
+        const { data: existingSbRow } = await admin
+          .from('questionnaire_configs')
+          .select('categories, updated_at')
+          .eq('id', 'app_sandbox_config')
+          .maybeSingle();
+        const existingSb = normalizeSandboxConfig(
+          existingSbRow?.categories,
+          existingSbRow?.updated_at
+        );
+        const mergedLiveRequests = { ...(existingSb.liveRequests || {}) };
+        const incomingRequests =
+          config.liveRequests && typeof config.liveRequests === 'object' ? config.liveRequests : {};
+        for (const muniId of scope.allowedMuniIds) {
+          if (incomingRequests[muniId]) {
+            mergedLiveRequests[muniId] = incomingRequests[muniId];
+          } else if (muniId in mergedLiveRequests && !(muniId in incomingRequests)) {
+            delete mergedLiveRequests[muniId];
+          }
+        }
+        nextCategories = {
+          isSandboxConfig: true,
+          sandboxDistricts: existingSb.sandboxDistricts,
+          liveMunicipalityIds: existingSb.liveMunicipalityIds,
+          municipalitySandboxSince: existingSb.municipalitySandboxSince,
+          liveRequests: mergedLiveRequests,
+          liveDecisions: existingSb.liveDecisions,
+          recommendedSandboxDays: existingSb.recommendedSandboxDays,
+          updatedAt,
+          updatedBy: actor.name,
+        };
+      }
+
       const { error } = await admin.from('questionnaire_configs').upsert(
         {
           id: 'app_sandbox_config',
-          categories: {
-            isSandboxConfig: true,
-            sandboxDistricts: Array.from(new Set(config.sandboxDistricts || [])),
-            liveMunicipalityIds: Array.from(new Set(config.liveMunicipalityIds || [])),
-            municipalitySandboxSince: config.municipalitySandboxSince || {},
-            liveRequests: config.liveRequests || {},
-            liveDecisions: config.liveDecisions || {},
-            recommendedSandboxDays:
-              typeof config.recommendedSandboxDays === 'number'
-                ? config.recommendedSandboxDays
-                : DEFAULT_RECOMMENDED_SANDBOX_DAYS,
-            updatedAt,
-            updatedBy: config.updatedBy || actor.name,
-          },
+          categories: nextCategories,
           updated_at: updatedAt,
         },
         { onConflict: 'id' }
@@ -610,15 +917,69 @@ export async function POST(request: Request): Promise<Response> {
         'municipal_encoder',
       ]);
       if (deny) return respond({ error: deny }, 403);
-      const config = payload;
+      const config = payload || {};
       const updatedAt = config.updatedAt || new Date().toISOString();
+
+      let nextTempAssignments = config.temporaryAssignments || [];
+      let nextCounselorLendings = config.counselorLendings || [];
+
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        const { data: existingDelRow } = await admin
+          .from('questionnaire_configs')
+          .select('categories, updated_at')
+          .eq('id', 'app_delegation_config')
+          .maybeSingle();
+        const existingDel = normalizeDelegationConfig(
+          existingDelRow?.categories,
+          existingDelRow?.updated_at
+        );
+
+        if (actor.role === 'municipal_encoder') {
+          // Municipal Encoders can NEVER create or alter temporaryAssignments (only counselor lendings in their scope)
+          nextTempAssignments = existingDel.temporaryAssignments;
+          const preservedOtherLendings = existingDel.counselorLendings.filter(
+            (l) =>
+              !isMunicipalityInScope(scope, l.fromMunicipalityId) &&
+              !isMunicipalityInScope(scope, l.toMunicipalityId)
+          );
+          const incomingScopedLendings = (Array.isArray(config.counselorLendings)
+            ? config.counselorLendings
+            : []
+          ).filter(
+            (l: any) =>
+              isMunicipalityInScope(scope, l?.fromMunicipalityId) ||
+              isMunicipalityInScope(scope, l?.toMunicipalityId)
+          );
+          nextCounselorLendings = [...preservedOtherLendings, ...incomingScopedLendings];
+        } else if (actor.role === 'district_supervisor') {
+          // District Supervisors cannot grant temp_district_supervisor or touch assignments outside their districts
+          const preservedOtherAssignments = existingDel.temporaryAssignments.filter(
+            (ta) =>
+              ta.kind === 'temp_district_supervisor' ||
+              (!scope.allowedMuniIds.has(ta.targetScope) &&
+                !scope.allowedDistricts.has(ta.targetScope))
+          );
+          const incomingScopedAssignments = (Array.isArray(config.temporaryAssignments)
+            ? config.temporaryAssignments
+            : []
+          ).filter(
+            (ta: any) =>
+              ta?.kind !== 'temp_district_supervisor' &&
+              (scope.allowedMuniIds.has(ta?.targetScope) ||
+                scope.allowedDistricts.has(ta?.targetScope))
+          );
+          nextTempAssignments = [...preservedOtherAssignments, ...incomingScopedAssignments];
+        }
+      }
+
       const { error } = await admin.from('questionnaire_configs').upsert(
         {
           id: 'app_delegation_config',
           categories: {
             isStaffDelegationConfig: true,
-            temporaryAssignments: config.temporaryAssignments || [],
-            counselorLendings: config.counselorLendings || [],
+            temporaryAssignments: nextTempAssignments,
+            counselorLendings: nextCounselorLendings,
             updatedAt,
             updatedBy: config.updatedBy || actor.name,
           },

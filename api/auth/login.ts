@@ -4,6 +4,7 @@ import {
   createNewSessionPayload,
   hashPasswordServer,
   verifyPasswordServer,
+  verifySameOriginRequest,
   verifySessionFromRequest,
 } from '../_lib/session.js';
 import {
@@ -24,6 +25,14 @@ export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();
   const admin = getSupabaseAdmin();
   if (!admin) return apiNotConfiguredResponse();
+
+  if (!verifySameOriginRequest(request)) {
+    emitMetric('iupod.auth.login', 1, { mode: 'csrf', outcome: 'blocked' });
+    return Response.json(
+      { success: false, error: 'Cross-origin login request blocked.' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   let body: any;
   try {
@@ -150,13 +159,16 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
-      const { data: userRows, error } = await admin.from('users').select('*');
-      if (error) throw new Error(error.message);
+      // Direct indexed lookup by email or username instead of loading every staff user row
+      const [byEmail, byUsername] = await Promise.all([
+        admin.from('users').select('*').ilike('email', cleanId).limit(1),
+        admin.from('users').select('*').ilike('username', cleanId).limit(1),
+      ]);
+      if (byEmail.error) throw new Error(byEmail.error.message);
+      if (byUsername.error) throw new Error(byUsername.error.message);
 
-      const users = (userRows || []).map(mapUserFromRow);
-      const target = users.find(
-        (u) => u.email.toLowerCase() === cleanId || u.username.toLowerCase() === cleanId
-      );
+      const matchedRow = byEmail.data?.[0] || byUsername.data?.[0] || null;
+      const target = matchedRow ? mapUserFromRow(matchedRow) : null;
       if (!target) {
         emitMetric('iupod.auth.login', 1, { mode, outcome: 'not_found' });
         return Response.json(
@@ -200,6 +212,19 @@ export async function POST(request: Request): Promise<Response> {
       const scopeId = String(body?.scopeId || '');
       const password = String(body?.password || '');
 
+      // Disable province-wide blind password sweep across all staff accounts
+      if (scopeType === 'any_staff') {
+        emitMetric('iupod.auth.login', 1, { mode, scope: 'any_staff', outcome: 'blocked' });
+        return Response.json(
+          {
+            success: false,
+            error:
+              'Please select your specific municipality, district, or province on the map — or sign in with your Email/Username and password.',
+          },
+          { status: 400 }
+        );
+      }
+
       if (!password.trim()) {
         return Response.json({ success: false, error: 'Please enter a password.' }, { status: 400 });
       }
@@ -220,7 +245,6 @@ export async function POST(request: Request): Promise<Response> {
           if (scopeType === 'super_admin') return u.role === 'super_admin';
           if (scopeType === 'province') return userCanSignInAtProvince(u);
           if (scopeType === 'district') return userCanSignInAtDistrict(u, scopeId);
-          if (scopeType === 'any_staff') return u.role !== 'super_admin';
           if (scopeType === 'municipality') return userCanSignInAtMunicipality(u, targetMuni);
           return false;
         })
@@ -245,8 +269,6 @@ export async function POST(request: Request): Promise<Response> {
                 ? 'No Province-Wide Manager account has been assigned yet.'
                 : scopeType === 'district'
                 ? `No staff account has been assigned to ${scopeId} yet.`
-                : scopeType === 'any_staff'
-                ? 'No staff accounts have been assigned yet.'
                 : 'No staff account has been assigned to this municipality yet.',
           },
           { status: 401 }
