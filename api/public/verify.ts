@@ -111,9 +111,34 @@ export async function GET(request: Request): Promise<Response> {
       counselors,
     });
 
+    // Never expose couple/staff details in raw JSON for rejected sandbox or hash-mismatch checks
+    if (fullResult.status === 'sandbox' || fullResult.status === 'hash_mismatch') {
+      emitMetric('iupod.certificate_verify.requests', 1, { status: fullResult.status });
+      return Response.json(
+        {
+          ...fullResult,
+          couple: null,
+          municipality: null,
+          session: null,
+          leadCounselor: null,
+          signatories: [],
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    const lightMunicipality = fullResult.municipality
+      ? (() => {
+          const { pmoLayout: _pmo, pmcLayout: _pmc, ...lightDesign } = (fullResult.municipality
+            .certificateDesign || {}) as any;
+          return { ...fullResult.municipality, certificateDesign: lightDesign };
+        })()
+      : null;
+
     // Return only LCR-official certificate verification fields (strip sensitive intake fields & other couple IDs)
     const sanitizedResult = {
       ...fullResult,
+      municipality: lightMunicipality,
       couple: fullResult.couple
         ? {
             id: fullResult.couple.id,
