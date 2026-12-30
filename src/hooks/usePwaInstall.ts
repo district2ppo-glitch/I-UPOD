@@ -37,19 +37,19 @@ function detectStandalone(): boolean {
   );
 }
 
-function detectIosSafari(): boolean {
+function detectAndroidChrome(): boolean {
   if (typeof window === 'undefined') return false;
   const ua = window.navigator.userAgent || '';
-  const isIos = /iPad|iPhone|iPod/.test(ua);
-  const isWebkit = /WebKit/i.test(ua);
-  const isOtherBrowser = /CriOS|FxiOS|OPiOS|EdgiOS/i.test(ua);
-  return isIos && isWebkit && !isOtherBrowser;
+  const isAndroid = /Android/i.test(ua);
+  const isChrome = /Chrome\/\d+/i.test(ua);
+  const isOtherBrowser = /EdgA|OPR|SamsungBrowser|Firefox|Brave|DuckDuckGo|wv\)/i.test(ua);
+  return isAndroid && isChrome && !isOtherBrowser;
 }
 
 export function usePwaInstall() {
   const [hasPrompt, setHasPrompt] = useState<boolean>(() => Boolean(deferredInstallPrompt));
   const [isInstalled, setIsInstalled] = useState<boolean>(() => detectStandalone());
-  const [isIosSafari] = useState<boolean>(() => detectIosSafari());
+  const [isAndroidChrome] = useState<boolean>(() => detectAndroidChrome());
 
   useEffect(() => {
     const sync = () => {
@@ -86,9 +86,9 @@ export function usePwaInstall() {
   }, []);
 
   return {
-    canInstall: hasPrompt && !isInstalled,
+    canInstall: hasPrompt && !isInstalled && isAndroidChrome,
     isInstalled,
-    isIosSafari: isIosSafari && !isInstalled,
+    isAndroidChrome: isAndroidChrome && !isInstalled,
     triggerInstall,
   };
 }

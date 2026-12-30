@@ -8,7 +8,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Download,
   FlaskConical,
   Globe2,
   Image as ImageIcon,
@@ -22,7 +21,6 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
-import { usePwaInstall } from '../hooks/usePwaInstall';
 import {
   ILOILO_WALLPAPER_PRESETS,
   MIN_WALLPAPER_HEIGHT,
@@ -319,7 +317,6 @@ export const TopNav: React.FC<TopNavProps> = ({
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [wallpaperError, setWallpaperError] = useState<string | null>(null);
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
-  const { canInstall, triggerInstall } = usePwaInstall();
   const { glassEnabled, setGlassEnabled, wallpaper, setWallpaper } = useUserAppearance(
     currentUser?.id
   );
@@ -400,7 +397,9 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   return (
     <header
-      className="no-print border-b sticky top-0 z-40 transition-colors duration-300 pt-safe"
+      className={`no-print border-b sticky top-0 transition-colors duration-300 pt-safe ${
+        userMenuOpen ? 'z-[60]' : 'z-[45]'
+      }`}
       style={{
         backgroundColor: activeTheme.headerBg,
         borderBottomColor: activeTheme.borderStrong,
@@ -612,16 +611,17 @@ export const TopNav: React.FC<TopNavProps> = ({
             {userMenuOpen && (
               <>
                 <div
-                  className="sm:hidden fixed inset-0 bg-slate-950/45 backdrop-blur-[1px] z-40"
+                  className="sm:hidden fixed inset-0 bg-slate-950/45 backdrop-blur-[1px] z-[65]"
                   onClick={() => {
                     setUserMenuOpen(false);
                     setThemePanelExpanded(false);
+                    setWallpaperPanelExpanded(false);
                   }}
                 />
                 <div
                   role="menu"
-                  className={`fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-[74px] sm:bottom-auto sm:right-0 sm:mt-2 bg-white border border-slate-300 rounded-2xl shadow-2xl z-50 overflow-hidden transition-all max-h-[75vh] overflow-y-auto ${
-                    themePanelExpanded ? 'sm:w-[410px]' : 'sm:w-[320px]'
+                  className={`fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-[74px] sm:bottom-auto sm:right-0 sm:mt-2 bg-white border border-slate-300 rounded-2xl shadow-2xl z-[70] overflow-hidden transition-all max-h-[75vh] overflow-y-auto ${
+                    themePanelExpanded || wallpaperPanelExpanded ? 'sm:w-[410px]' : 'sm:w-[320px]'
                   }`}
                 >
                 {/* Staff Identity Card with Future Photo Slot */}
@@ -1036,23 +1036,6 @@ export const TopNav: React.FC<TopNavProps> = ({
                           {missingOwnProfileFields.length} left
                         </span>
                       )}
-                    </button>
-                  )}
-
-                  {/* Install Phone / Desktop App (PWA) */}
-                  {canInstall && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        setThemePanelExpanded(false);
-                        void triggerInstall();
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 flex items-center gap-2 cursor-pointer transition"
-                    >
-                      <Download className="w-4 h-4 text-sky-700 shrink-0" />
-                      <span>Install Phone / Desktop App</span>
                     </button>
                   )}
 

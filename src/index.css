@@ -890,7 +890,7 @@ input[type='radio'] {
 .iupod-wallpaper-layer {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   overflow: hidden;
   transform: translateZ(0);
@@ -905,6 +905,10 @@ input[type='radio'] {
 }
 
 /* Staff Workspace: Calm Luminous Multi-Orb Ambient Mesh (all 30+ themes upgraded) */
+.iupod-themed-shell {
+  isolation: isolate;
+}
+
 .iupod-themed-shell[data-glass="true"] {
   position: relative;
   background-color: var(--theme-page-bg, #dbeafe);
@@ -921,18 +925,42 @@ input[type='radio'] {
   background-image: none;
 }
 
-.iupod-themed-shell[data-has-wallpaper="true"] > *:not(.iupod-wallpaper-layer) {
-  position: relative;
-  z-index: 1;
+/* Frosted TopNav Header & Footer
+   Use ::before for header backdrop-filter so <header> never traps fixed dropdowns or clips menus */
+.iupod-themed-shell[data-glass="true"] header.no-print {
+  background-color: transparent !important;
+  border-bottom-color: var(--glass-border-strong, rgba(255, 255, 255, 0.55));
+  box-shadow: var(--glass-nav-shadow, 0 4px 24px -8px rgba(15, 23, 42, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.45));
 }
 
-/* Frosted TopNav Header & Footer */
-.iupod-themed-shell[data-glass="true"] header.no-print {
+.iupod-themed-shell[data-glass="true"] header.no-print::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background-color: var(--glass-header, rgba(255, 255, 255, 0.74));
   backdrop-filter: blur(18px) saturate(180%);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
-  border-bottom-color: var(--glass-border-strong, rgba(255, 255, 255, 0.55));
-  box-shadow: var(--glass-nav-shadow, 0 4px 24px -8px rgba(15, 23, 42, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.45));
+}
+
+/* Lift any frosted card or toolbar containing an active dropdown, popover, or expanded trigger so menus never hide behind sibling glass cards */
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-3xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-2xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-3xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]) {
+  position: relative;
+  z-index: 35;
+}
+
+/* Ensure floating menus, dropdowns & popovers always sit cleanly in front of all cards and controls */
+.iupod-themed-shell [role="menu"],
+.iupod-themed-shell [role="listbox"],
+.iupod-glass-portal [role="menu"],
+.iupod-glass-portal [role="listbox"] {
+  z-index: 70;
 }
 
 .iupod-themed-shell[data-glass="true"] footer.no-print {
@@ -1035,11 +1063,22 @@ input[type='radio'] {
 }
 
 .iupod-glass-portal header {
-  background-color: rgba(255, 255, 255, 0.72) !important;
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  position: relative;
+  z-index: 45;
+  background-color: transparent !important;
   border-bottom-color: rgba(255, 255, 255, 0.65) !important;
   box-shadow: 0 4px 24px -10px rgba(15, 23, 42, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.iupod-glass-portal header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
 }
 
 .iupod-glass-portal .bg-white.rounded-xl:not(.certificate-print-area):not(.certificate-print-area *),
