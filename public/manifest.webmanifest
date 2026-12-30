@@ -1,20 +1,18 @@
 {
+  "id": "/",
   "name": "i-UPOD — Iloilo Unified PMOC Online Database",
   "short_name": "i-UPOD",
   "description": "Multi-municipality Pre-Marriage Orientation and Counseling intake, dual-partner verification, scheduling, and certificate platform for the Province of Iloilo.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait-primary",
   "background_color": "#f8fafc",
   "theme_color": "#0e7490",
+  "prefer_related_applications": false,
+  "categories": ["government", "productivity"],
   "icons": [
-    {
-      "src": "/iupod-icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    },
     {
       "src": "/icons/icon-192x192.png",
       "sizes": "192x192",
@@ -28,16 +26,16 @@
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-1024x1024.png",
-      "sizes": "1024x1024",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
       "src": "/icons/icon-maskable-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon-1024x1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-maskable-1024x1024.png",

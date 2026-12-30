@@ -33,7 +33,9 @@ import {
   Calendar,
   Award,
   BarChart3,
+  Download,
 } from 'lucide-react';
+import { usePwaInstall } from '../hooks/usePwaInstall';
 import {
   clearSavedRecentCouple,
   loadSavedRecentCouple,
@@ -473,6 +475,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   } = useIUPOD();
 
   const prefersReduced = useReducedMotion();
+  const { canInstall, isIosSafari, triggerInstall } = usePwaInstall();
+  const [showIosInstallTip, setShowIosInstallTip] = useState(false);
 
   // Map-driven login prompt state
   const [activePrompt, setActivePrompt] = useState<PromptScopeMode>(null);
@@ -1264,7 +1268,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   return (
     <div
       onClick={handleOutsideMapPress}
-      className="min-h-screen iupod-hablon-backdrop flex flex-col overflow-x-clip"
+      className="min-h-screen iupod-hablon-backdrop iupod-glass-portal flex flex-col overflow-x-clip"
     >
       {/* Subtle Iloilo Hablon Woven Top Ribbon */}
       <div aria-hidden="true" className="iupod-hablon-ribbon w-full shrink-0" />
@@ -1301,18 +1305,59 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             />
           </button>
 
-          {publicDashboardConfig?.enabled &&
-            publicDashboardConfig.showLoginButton &&
-            onOpenPublicDashboard && (
-              <button
-                type="button"
-                onClick={onOpenPublicDashboard}
-                className="px-3 sm:px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50/90 hover:bg-teal-100 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
-              >
-                <BarChart3 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                <span>Public Statistics</span>
-              </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(canInstall || isIosSafari) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (canInstall) {
+                      void triggerInstall();
+                    } else {
+                      setShowIosInstallTip((v) => !v);
+                    }
+                  }}
+                  className="px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50/90 hover:bg-sky-100 text-sky-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
+                  title="Install i-UPOD as a phone app"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                  <span>Install App</span>
+                </button>
+                {showIosInstallTip && isIosSafari && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-0 mt-2 w-64 p-3 rounded-xl bg-white border border-slate-200 shadow-xl text-[11px] text-slate-700 z-50 space-y-1"
+                  >
+                    <p className="font-bold text-slate-900">Install on iPhone / iPad</p>
+                    <p>
+                      Tap the Safari <strong>Share</strong> button at the bottom of your screen, then choose{' '}
+                      <strong>Add to Home Screen</strong>.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowIosInstallTip(false)}
+                      className="text-sky-700 font-semibold hover:underline cursor-pointer pt-0.5"
+                    >
+                      Got it
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
+
+            {publicDashboardConfig?.enabled &&
+              publicDashboardConfig.showLoginButton &&
+              onOpenPublicDashboard && (
+                <button
+                  type="button"
+                  onClick={onOpenPublicDashboard}
+                  className="px-3 sm:px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50/90 hover:bg-teal-100 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
+                >
+                  <BarChart3 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span>Public Statistics</span>
+                </button>
+              )}
+          </div>
         </div>
       </header>
 

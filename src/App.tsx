@@ -109,6 +109,10 @@ import {
 } from './utils/counselorAccreditation';
 import { formatDateMmDdYyyy, formatDateTimeMmDdYyyy } from './utils/dateFormat';
 import { AppThemePreset, getThemeById } from './data/themes';
+import {
+  ILOILO_WALLPAPER_PRESETS,
+  useUserAppearance,
+} from './data/wallpapers';
 import { CertificateType, CoupleRecord } from './types';
 import {
   Bell,
@@ -121,7 +125,46 @@ import {
   X,
 } from 'lucide-react';
 
-function buildThemeVars(theme: AppThemePreset): React.CSSProperties {
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  if (clean.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function buildThemeVars(theme: AppThemePreset, hasWallpaper = false): React.CSSProperties {
+  const isDark = Boolean(theme.isDark);
+  // Liquid Civic Frost: crisp translucent surfaces automatically harmonized with every theme
+  const glassSurface = isDark
+    ? hexToRgba(theme.surfaceBg, hasWallpaper ? 0.64 : 0.72)
+    : hexToRgba(theme.surfaceBg, hasWallpaper ? 0.70 : 0.76);
+  const glassSurfaceStrong = isDark
+    ? hexToRgba(theme.surfaceBg, hasWallpaper ? 0.84 : 0.88)
+    : hexToRgba(theme.surfaceBg, hasWallpaper ? 0.88 : 0.90);
+  const glassNestedSurface = isDark
+    ? hexToRgba(theme.surfaceBg, hasWallpaper ? 0.56 : 0.66)
+    : hexToRgba(theme.surfaceBg, hasWallpaper ? 0.68 : 0.74);
+  const glassSurfaceAlt = isDark
+    ? hexToRgba(theme.surfaceAltBg, hasWallpaper ? 0.56 : 0.64)
+    : hexToRgba(theme.surfaceAltBg, hasWallpaper ? 0.62 : 0.68);
+  const glassHeader = isDark
+    ? hexToRgba(theme.headerBg, hasWallpaper ? 0.70 : 0.76)
+    : hexToRgba(theme.headerBg, hasWallpaper ? 0.74 : 0.78);
+  const glassFooter = isDark
+    ? hexToRgba(theme.footerBg, hasWallpaper ? 0.68 : 0.74)
+    : hexToRgba(theme.footerBg, hasWallpaper ? 0.70 : 0.74);
+  const glassInput = isDark
+    ? hexToRgba(theme.pageBg, hasWallpaper ? 0.72 : 0.78)
+    : hexToRgba('#ffffff', hasWallpaper ? 0.84 : 0.82);
+
   return {
     '--theme-page-bg': theme.pageBg,
     '--theme-page-glow': theme.pageGlow,
@@ -143,6 +186,27 @@ function buildThemeVars(theme: AppThemePreset): React.CSSProperties {
     '--theme-fluid-from': theme.fluidFrom,
     '--theme-fluid-to': theme.fluidTo,
     '--theme-fluid-glow': theme.fluidGlow,
+    '--glass-surface': glassSurface,
+    '--glass-surface-strong': glassSurfaceStrong,
+    '--glass-nested-surface': glassNestedSurface,
+    '--glass-surface-alt': glassSurfaceAlt,
+    '--glass-header': glassHeader,
+    '--glass-footer': glassFooter,
+    '--glass-input': glassInput,
+    '--glass-border': isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.62)',
+    '--glass-border-strong': isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.76)',
+    '--glass-shadow': isDark
+      ? '0 12px 32px -12px rgba(2, 6, 23, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+      : '0 10px 30px -14px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.76)',
+    '--glass-nav-shadow': isDark
+      ? '0 8px 28px -10px rgba(2, 6, 23, 0.6), inset 0 -1px 0 rgba(255, 255, 255, 0.1)'
+      : '0 6px 24px -10px rgba(15, 23, 42, 0.12), inset 0 -1px 0 rgba(255, 255, 255, 0.6)',
+    '--glass-modal-shadow': isDark
+      ? '0 24px 60px -14px rgba(2, 6, 23, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.15)'
+      : '0 24px 56px -16px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+    '--glass-mesh-1': hexToRgba(theme.fluidFrom, isDark ? 0.22 : 0.24),
+    '--glass-mesh-2': hexToRgba(theme.fluidTo, isDark ? 0.18 : 0.20),
+    '--glass-mesh-3': theme.pageGlow,
   } as React.CSSProperties;
 }
 
@@ -680,6 +744,7 @@ function MainShell() {
   } = useIUPOD();
   const prefersReduced = useReducedMotion();
   const systemPrefersDark = useSystemPrefersDark();
+  const { glassEnabled, wallpaper, wallpaperUrl } = useUserAppearance(currentUser?.id);
   const navItems = useVisibleNavItems();
   const [currentTab, setCurrentTab] = useState<AppTab>('statistics');
   const [adminInitialTab, setAdminInitialTab] = useState<AdminSectionTab | undefined>(undefined);
@@ -1042,16 +1107,18 @@ function MainShell() {
 
   if (publicDashboardOpen) {
     return (
-      <Suspense fallback={<LazyViewFallback label="Loading Public PMOC Dashboard..." />}>
-        <PublicDashboardPortal
-          onExit={() => {
-            setPublicDashboardOpen(false);
-            if (window.location.search.includes('dashboard=')) {
-              window.history.replaceState({}, '', window.location.pathname);
-            }
-          }}
-        />
-      </Suspense>
+      <div className="iupod-glass-portal min-h-screen">
+        <Suspense fallback={<LazyViewFallback label="Loading Public PMOC Dashboard..." />}>
+          <PublicDashboardPortal
+            onExit={() => {
+              setPublicDashboardOpen(false);
+              if (window.location.search.includes('dashboard=')) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+            }}
+          />
+        </Suspense>
+      </div>
     );
   }
 
@@ -1081,12 +1148,13 @@ function MainShell() {
       <div
         className="iupod-themed-shell min-h-screen"
         data-theme-dark="true"
+        data-glass="true"
         style={buildThemeVars(standaloneDarkTheme)}
       >
         {portal}
       </div>
     ) : (
-      portal
+      <div className="iupod-glass-portal min-h-screen">{portal}</div>
     );
   }
 
@@ -1121,16 +1189,22 @@ function MainShell() {
       <div
         className="iupod-themed-shell min-h-screen"
         data-theme-dark="true"
+        data-glass="true"
         style={buildThemeVars(standaloneDarkTheme)}
       >
         {intake}
       </div>
     ) : (
-      intake
+      <div className="iupod-glass-portal min-h-screen">{intake}</div>
     );
   }
 
-  const themeVars = buildThemeVars(activeTheme);
+  const activeWallpaperPreset =
+    wallpaper.mode === 'preset' && wallpaper.presetId
+      ? ILOILO_WALLPAPER_PRESETS.find((p) => p.id === wallpaper.presetId) || null
+      : null;
+  const hasActiveWallpaper = Boolean(currentUser && wallpaperUrl);
+  const themeVars = buildThemeVars(activeTheme, hasActiveWallpaper);
 
   const mainView = !currentUser ? (
     <>
@@ -1169,8 +1243,38 @@ function MainShell() {
     <div
       className="iupod-themed-shell min-h-screen flex flex-col"
       data-theme-dark={activeTheme.isDark ? 'true' : 'false'}
+      data-glass={glassEnabled ? 'true' : 'false'}
+      data-has-wallpaper={hasActiveWallpaper ? 'true' : 'false'}
       style={themeVars}
     >
+      {hasActiveWallpaper && wallpaperUrl && (
+        <div
+          aria-hidden="true"
+          className="iupod-wallpaper-layer no-print"
+          style={
+            activeWallpaperPreset
+              ? { background: activeWallpaperPreset.fallbackGradient }
+              : { backgroundColor: activeTheme.pageBg }
+          }
+        >
+          <img
+            src={wallpaperUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            decoding="async"
+          />
+          {/* Subtle theme-harmonized luminosity veil so Liquid Civic Frost stays vivid and readable */}
+          <div
+            className="absolute inset-0"
+            style={{
+              background: activeTheme.isDark
+                ? `linear-gradient(160deg, ${hexToRgba(activeTheme.pageBg, 0.56)} 0%, ${hexToRgba(activeTheme.pageBg, 0.42)} 55%, ${hexToRgba(activeTheme.pageBg, 0.62)} 100%)`
+                : `linear-gradient(160deg, ${hexToRgba(activeTheme.pageBg, 0.28)} 0%, rgba(255,255,255,0.16) 55%, ${hexToRgba(activeTheme.fluidFrom, 0.14)} 100%)`,
+            }}
+          />
+        </div>
+      )}
+
       <TopNav
         currentTab={currentTab}
         onSelectTab={handleSelectTab}

@@ -719,10 +719,10 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
           {(() => {
             const dimBgHex = sizeVariant === 'login' ? '#f8fafc' : '#eef6fb';
             const bleedStrokeWidth = selectedLguObj
-              ? 0.35
+              ? 0.45
               : districtFilter === 'All Districts'
-              ? 1.05
-              : 0.6;
+              ? 1.25
+              : 0.75;
 
             const renderedLgus = ILOILO_MAP_LGUS.map((lgu) => {
               const isReferenceHuc = !lgu.isProvinceLgu;

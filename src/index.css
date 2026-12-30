@@ -878,6 +878,208 @@ input[type='radio'] {
   }
 }
 
+/* ============================================================================
+   LIQUID CIVIC FROST — Glassmorphism Engine Across All 30+ Themes & Portals
+   - Calm static multi-orb luminous ambient mesh (60fps guaranteed)
+   - Full support for per-user Iloilo Scenic Preset & Custom HD Wallpapers
+   - Glass Mode toggle via data-glass="true" | "false"
+   - Strictly excludes .certificate-print-area & @media print (paper-true)
+   ============================================================================ */
+
+/* Fullscreen GPU-composited scenic wallpaper layer behind Liquid Civic Frost */
+.iupod-wallpaper-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transform: translateZ(0);
+}
+
+.iupod-wallpaper-layer img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+/* Staff Workspace: Calm Luminous Multi-Orb Ambient Mesh (all 30+ themes upgraded) */
+.iupod-themed-shell[data-glass="true"] {
+  position: relative;
+  background-color: var(--theme-page-bg, #dbeafe);
+  background-image:
+    radial-gradient(ellipse 72% 52% at 10% 4%, var(--glass-mesh-1, rgba(14, 165, 233, 0.28)), transparent 68%),
+    radial-gradient(ellipse 68% 50% at 90% 14%, var(--glass-mesh-2, rgba(20, 184, 166, 0.22)), transparent 66%),
+    radial-gradient(ellipse 76% 52% at 84% 94%, var(--glass-mesh-3, rgba(56, 189, 248, 0.22)), transparent 70%),
+    radial-gradient(ellipse 58% 44% at 14% 88%, var(--glass-mesh-2, rgba(20, 184, 166, 0.16)), transparent 68%);
+  background-attachment: fixed;
+}
+
+.iupod-themed-shell[data-glass="true"][data-has-wallpaper="true"] {
+  background-color: transparent;
+  background-image: none;
+}
+
+.iupod-themed-shell[data-has-wallpaper="true"] > *:not(.iupod-wallpaper-layer) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Frosted TopNav Header & Footer */
+.iupod-themed-shell[data-glass="true"] header.no-print {
+  background-color: var(--glass-header, rgba(255, 255, 255, 0.74));
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border-bottom-color: var(--glass-border-strong, rgba(255, 255, 255, 0.55));
+  box-shadow: var(--glass-nav-shadow, 0 4px 24px -8px rgba(15, 23, 42, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.45));
+}
+
+.iupod-themed-shell[data-glass="true"] footer.no-print {
+  background-color: var(--glass-footer, rgba(255, 255, 255, 0.68));
+  backdrop-filter: blur(14px) saturate(165%);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
+  border-top-color: var(--glass-border-strong, rgba(255, 255, 255, 0.5));
+}
+
+/* Frosted Primary Cards, Panels, Modals, Dropdowns (targeted to top-level surfaces for 60fps!) */
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-3xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white\/95:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white\/90:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white\/85:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white\/80:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white\/70:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--glass-surface, rgba(255, 255, 255, 0.72));
+  backdrop-filter: blur(16px) saturate(175%);
+  -webkit-backdrop-filter: blur(16px) saturate(175%);
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.55));
+  box-shadow: var(--glass-shadow, 0 8px 28px -12px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.72));
+}
+
+/* Dialogs & Floating Menus get slightly higher frosted opacity & crisp specular ring for legibility */
+.iupod-themed-shell[data-glass="true"] [role="menu"]:not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] [role="listbox"]:not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] [role="dialog"] > div.bg-white:not(.certificate-print-area *) {
+  background-color: var(--glass-surface-strong, rgba(255, 255, 255, 0.86));
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.65));
+  box-shadow: var(--glass-modal-shadow, 0 24px 56px -16px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.78));
+}
+
+/* Nested cards inside already-frosted panels skip redundant blur passes (keeps 60fps scrolling!) */
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-xl .bg-white.rounded-xl:not([role="menu"]):not([role="listbox"]):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl .bg-white.rounded-xl:not([role="menu"]):not([role="listbox"]):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl .bg-white.rounded-2xl:not([role="menu"]):not([role="listbox"]):not(.certificate-print-area *) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: var(--glass-nested-surface, rgba(255, 255, 255, 0.66));
+}
+
+/* Secondary tinted wells inside glass cards */
+.iupod-themed-shell[data-glass="true"] .bg-slate-50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-slate-50\/80:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-slate-50\/70:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-slate-50\/60:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-slate-50\/50:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] .bg-slate-100:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: var(--glass-surface-alt, rgba(241, 245, 249, 0.62));
+}
+
+/* Crisp frosted inputs with clear legibility */
+.iupod-themed-shell[data-glass="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not(.bg-transparent):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] select:not(.bg-sky-900):not(.certificate-print-area *),
+.iupod-themed-shell[data-glass="true"] textarea:not(.bg-transparent):not(.certificate-print-area *) {
+  background-color: var(--glass-input, rgba(255, 255, 255, 0.82));
+  border-color: var(--glass-border-strong, rgba(148, 163, 184, 0.45));
+}
+
+/* Left Dock & Mobile Bottom Nav frosted chrome */
+.iupod-themed-shell[data-glass="true"] nav[aria-label="Primary navigation"] > div,
+.iupod-themed-shell[data-glass="true"] nav[aria-label="Mobile navigation"] {
+  background-color: var(--glass-header, rgba(255, 255, 255, 0.72)) !important;
+  backdrop-filter: blur(18px) saturate(185%);
+  -webkit-backdrop-filter: blur(18px) saturate(185%);
+  border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.58)) !important;
+  box-shadow: var(--glass-shadow, 0 10px 30px -10px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.72));
+}
+
+/* ============================================================================
+   LIQUID CIVIC FROST — Public Portals (Login Map, Public Dashboard, Phone Intake)
+   ============================================================================ */
+.iupod-glass-portal {
+  background-color: #e6f1f6;
+  background-image:
+    radial-gradient(ellipse 68% 48% at 8% 6%, rgba(14, 165, 233, 0.24), transparent 66%),
+    radial-gradient(ellipse 62% 46% at 92% 10%, rgba(20, 184, 166, 0.20), transparent 64%),
+    radial-gradient(ellipse 68% 50% at 88% 92%, rgba(245, 158, 11, 0.16), transparent 66%),
+    radial-gradient(ellipse 56% 42% at 12% 90%, rgba(56, 189, 248, 0.18), transparent 68%);
+  background-attachment: fixed;
+}
+
+.iupod-glass-portal > .min-h-screen.bg-slate-50 {
+  background-color: transparent;
+}
+
+.iupod-glass-portal.iupod-hablon-backdrop {
+  background-color: #e6f0f4;
+  background-image:
+    radial-gradient(ellipse 66% 48% at 8% 6%, rgba(14, 165, 233, 0.24), transparent 64%),
+    radial-gradient(ellipse 62% 48% at 94% 94%, rgba(245, 158, 11, 0.20), transparent 64%),
+    radial-gradient(ellipse 52% 40% at 88% 10%, rgba(20, 184, 166, 0.18), transparent 62%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cg fill='none'%3E%3Crect y='14' width='128' height='12' fill='%230e7490' fill-opacity='0.055'/%3E%3Crect y='28' width='128' height='2' fill='%23b45309' fill-opacity='0.12'/%3E%3Crect y='78' width='128' height='10' fill='%231e3a8a' fill-opacity='0.045'/%3E%3Crect x='14' width='12' height='128' fill='%230e7490' fill-opacity='0.055'/%3E%3Crect x='28' width='2' height='128' fill='%23b45309' fill-opacity='0.12'/%3E%3Crect x='78' width='10' height='128' fill='%231e3a8a' fill-opacity='0.045'/%3E%3Cpath d='M20 14 L26 20 L20 26 L14 20 Z' stroke='%230e7490' stroke-opacity='0.16' stroke-width='1'/%3E%3Cpath d='M83 78 L88 83 L83 88 L78 83 Z' stroke='%23b45309' stroke-opacity='0.18' stroke-width='1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: auto, auto, auto, 128px 128px;
+  background-attachment: fixed;
+}
+
+.iupod-glass-portal header {
+  background-color: rgba(255, 255, 255, 0.72) !important;
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border-bottom-color: rgba(255, 255, 255, 0.65) !important;
+  box-shadow: 0 4px 24px -10px rgba(15, 23, 42, 0.1), inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.iupod-glass-portal .bg-white.rounded-xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-glass-portal .bg-white.rounded-2xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-glass-portal .bg-white.rounded-3xl:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-glass-portal .bg-white\/95:not(.certificate-print-area):not(.certificate-print-area *),
+.iupod-glass-portal .bg-white\/90:not(.certificate-print-area):not(.certificate-print-area *) {
+  background-color: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(16px) saturate(175%);
+  -webkit-backdrop-filter: blur(16px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 10px 30px -14px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.iupod-glass-portal .bg-white.rounded-xl .bg-white.rounded-xl,
+.iupod-glass-portal .bg-white.rounded-2xl .bg-white.rounded-xl,
+.iupod-glass-portal .bg-white.rounded-2xl .bg-white.rounded-2xl {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: rgba(255, 255, 255, 0.72);
+}
+
+/* Strictly preserve 100% solid paper-white output when printing certificates or reports */
+@media print {
+  .iupod-wallpaper-layer {
+    display: none !important;
+  }
+  .iupod-themed-shell,
+  .iupod-glass-portal {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+  .iupod-themed-shell *,
+  .iupod-glass-portal * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+
 
 
 

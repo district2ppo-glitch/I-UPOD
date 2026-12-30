@@ -8,15 +8,28 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   FlaskConical,
   Globe2,
+  Image as ImageIcon,
   LogOut,
   Palette,
   Plane,
   Radio,
+  Sparkles,
+  Trash2,
+  Upload,
   UserCircle2,
 } from 'lucide-react';
 import { isStaffProfileRequiredRole } from '../utils/birthdayUtils';
+import { usePwaInstall } from '../hooks/usePwaInstall';
+import {
+  ILOILO_WALLPAPER_PRESETS,
+  MIN_WALLPAPER_HEIGHT,
+  MIN_WALLPAPER_WIDTH,
+  processCustomWallpaperFile,
+  useUserAppearance,
+} from '../data/wallpapers';
 import type { DockNavItem } from './LeftDockNav';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 
@@ -302,6 +315,47 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [themePanelExpanded, setThemePanelExpanded] = useState(false);
+  const [wallpaperPanelExpanded, setWallpaperPanelExpanded] = useState(false);
+  const [wallpaperBusy, setWallpaperBusy] = useState(false);
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+  const { canInstall, triggerInstall } = usePwaInstall();
+  const { glassEnabled, setGlassEnabled, wallpaper, setWallpaper } = useUserAppearance(
+    currentUser?.id
+  );
+
+  const activeWallpaperLabel =
+    wallpaper.mode === 'custom'
+      ? wallpaper.customName || 'Custom Photo'
+      : wallpaper.mode === 'preset'
+      ? ILOILO_WALLPAPER_PRESETS.find((p) => p.id === wallpaper.presetId)?.name || 'Iloilo Scenic'
+      : 'Theme Mesh';
+
+  const handleUploadCustomWallpaper = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setWallpaperError(null);
+    setWallpaperBusy(true);
+    const processed = await processCustomWallpaperFile(file);
+    setWallpaperBusy(false);
+    if (!processed.success || !processed.dataUrl) {
+      setWallpaperError(processed.error || 'Could not apply wallpaper.');
+      return;
+    }
+    const saved = setWallpaper({
+      mode: 'custom',
+      customDataUrl: processed.dataUrl,
+      customName: file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Custom Photo',
+      customWidth: processed.width,
+      customHeight: processed.height,
+    });
+    if (!saved.success) {
+      setWallpaperError(saved.error || 'Could not save custom background.');
+      return;
+    }
+    if (!glassEnabled) setGlassEnabled(true);
+  };
   const [themeCat, setThemeCat] = useState<'all' | ThemeCategory>('all');
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -684,7 +738,39 @@ export const TopNav: React.FC<TopNavProps> = ({
                     </button>
 
                     {themePanelExpanded && (
-                      <div className="p-2.5 bg-slate-50/70 border-t border-slate-200 space-y-2">
+                      <div className="p-2.5 bg-slate-50/70 border-t border-slate-200 space-y-2.5">
+                        {/* Liquid Civic Frost vs Solid Mode Toggle */}
+                        <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white border border-slate-200/80">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                            <Sparkles className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                            <span>Glass Surface</span>
+                          </span>
+                          <div className="inline-flex rounded-md bg-slate-100 p-0.5 text-[10px] font-bold border border-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => setGlassEnabled(true)}
+                              className={`px-2 py-0.5 rounded cursor-pointer transition ${
+                                glassEnabled
+                                  ? 'bg-slate-900 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Frosted
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setGlassEnabled(false)}
+                              className={`px-2 py-0.5 rounded cursor-pointer transition ${
+                                !glassEnabled
+                                  ? 'bg-slate-900 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Solid
+                            </button>
+                          </div>
+                        </div>
+
                         <div className="flex flex-wrap gap-1 text-[10.5px]">
                           {(
                             [
@@ -759,6 +845,168 @@ export const TopNav: React.FC<TopNavProps> = ({
                     )}
                   </div>
 
+                  {/* Workspace Scenic Iloilo Background & Custom HD Upload */}
+                  <div className="rounded-xl border border-slate-200/80 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWallpaperPanelExpanded((v) => !v);
+                        setWallpaperError(null);
+                      }}
+                      aria-expanded={wallpaperPanelExpanded}
+                      className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer transition"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <ImageIcon className="w-4 h-4 text-sky-600 shrink-0" />
+                        <span className="truncate">Background: {activeWallpaperLabel}</span>
+                      </span>
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+                          wallpaperPanelExpanded ? 'rotate-90' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {wallpaperPanelExpanded && (
+                      <div className="p-2.5 bg-slate-50/70 border-t border-slate-200 space-y-2.5">
+                        <input
+                          ref={wallpaperInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleUploadCustomWallpaper(e)}
+                          className="hidden"
+                        />
+
+                        {/* 5 Iloilo Scenic Presets + Theme Mesh Default */}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWallpaperError(null);
+                              setWallpaper({ mode: 'none' });
+                            }}
+                            className={`relative h-14 rounded-lg overflow-hidden border text-left p-1.5 flex flex-col justify-end cursor-pointer transition ${
+                              wallpaper.mode === 'none'
+                                ? 'border-slate-900 ring-2 ring-slate-900/25'
+                                : 'border-slate-200 hover:border-slate-400'
+                            }`}
+                            style={{
+                              background: `radial-gradient(circle at 20% 20%, ${activeTheme.fluidFrom}55, transparent 60%), radial-gradient(circle at 80% 80%, ${activeTheme.fluidTo}55, transparent 65%), ${activeTheme.pageBg}`,
+                            }}
+                          >
+                            <span
+                              className="text-[10px] font-bold leading-tight truncate drop-shadow-xs"
+                              style={{ color: activeTheme.textPrimary }}
+                            >
+                              Theme Mesh
+                            </span>
+                            <span
+                              className="text-[9px] opacity-80 truncate"
+                              style={{ color: activeTheme.textSecondary }}
+                            >
+                              Ambient Aurora
+                            </span>
+                            {wallpaper.mode === 'none' && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-slate-900 text-white flex items-center justify-center">
+                                <Check className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                          </button>
+
+                          {ILOILO_WALLPAPER_PRESETS.map((preset) => {
+                            const selected =
+                              wallpaper.mode === 'preset' && wallpaper.presetId === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  setWallpaperError(null);
+                                  setWallpaper({ mode: 'preset', presetId: preset.id });
+                                  if (!glassEnabled) setGlassEnabled(true);
+                                }}
+                                className={`relative h-14 rounded-lg overflow-hidden border text-left p-1.5 flex flex-col justify-end cursor-pointer transition ${
+                                  selected
+                                    ? 'border-sky-600 ring-2 ring-sky-500/35'
+                                    : 'border-slate-200 hover:border-slate-400'
+                                }`}
+                                style={{ background: preset.fallbackGradient }}
+                              >
+                                <img
+                                  src={preset.imageUrl}
+                                  alt={preset.name}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  className="absolute inset-0 w-full h-full object-cover"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
+                                <span className="relative z-10 text-[10px] font-bold text-white leading-tight truncate">
+                                  {preset.name}
+                                </span>
+                                <span className="relative z-10 text-[8.5px] text-white/85 truncate">
+                                  {preset.location}
+                                </span>
+                                {selected && (
+                                  <span className="absolute top-1 right-1 z-10 w-4 h-4 rounded-full bg-sky-600 text-white flex items-center justify-center shadow-xs">
+                                    <Check className="w-2.5 h-2.5" />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Custom Upload (Min 1280x720 HD) */}
+                        <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={wallpaperBusy}
+                              onClick={() => wallpaperInputRef.current?.click()}
+                              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                            >
+                              <Upload className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                              <span>
+                                {wallpaperBusy ? 'Optimizing HD...' : 'Upload Custom Photo'}
+                              </span>
+                            </button>
+                            {wallpaper.mode === 'custom' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWallpaperError(null);
+                                  setWallpaper({ mode: 'none' });
+                                }}
+                                title="Remove custom background"
+                                className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-500 leading-snug">
+                            Minimum resolution:{' '}
+                            <strong className="font-mono-tabular text-slate-700">
+                              {MIN_WALLPAPER_WIDTH}×{MIN_WALLPAPER_HEIGHT} (HD)
+                            </strong>{' '}
+                            to fill widescreen displays crisply under Liquid Civic Frost.
+                            {wallpaper.mode === 'custom' && wallpaper.customWidth && (
+                              <span className="block text-emerald-700 font-semibold mt-0.5">
+                                Active: {wallpaper.customName} ({wallpaper.customWidth}×
+                                {wallpaper.customHeight})
+                              </span>
+                            )}
+                          </p>
+                          {wallpaperError && (
+                            <p className="text-[10.5px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1.5 leading-snug">
+                              {wallpaperError}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* My Profile / Complete Profile */}
                   {currentUser && onOpenProfileModal && isStaffProfileRequiredRole(currentUser.role) && (
                     <button
@@ -788,6 +1036,23 @@ export const TopNav: React.FC<TopNavProps> = ({
                           {missingOwnProfileFields.length} left
                         </span>
                       )}
+                    </button>
+                  )}
+
+                  {/* Install Phone / Desktop App (PWA) */}
+                  {canInstall && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        setThemePanelExpanded(false);
+                        void triggerInstall();
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 flex items-center gap-2 cursor-pointer transition"
+                    >
+                      <Download className="w-4 h-4 text-sky-700 shrink-0" />
+                      <span>Install Phone / Desktop App</span>
                     </button>
                   )}
 
