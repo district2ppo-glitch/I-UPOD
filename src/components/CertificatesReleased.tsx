@@ -517,11 +517,11 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                     />
                   </div>
 
-                  {/* Hover Enlarge Cue */}
+                  {/* Hover / Mobile Tap Enlarge Cue */}
                   <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/15 transition-colors flex items-end justify-end p-2.5">
-                    <span className="opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 shadow-sm">
+                    <span className="opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity bg-slate-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 shadow-sm">
                       <Maximize2 className="w-3 h-3" />
-                      <span>Enlarge Certificate</span>
+                      <span>View Certificate</span>
                     </span>
                   </div>
                 </div>

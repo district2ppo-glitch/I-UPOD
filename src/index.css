@@ -829,5 +829,55 @@
   }
 }
 
+/* ============================================================================
+   Native Mobile App-Shell Polish (Safe Areas, Touch Targets & Bottom Sheets)
+   ============================================================================ */
+html,
+body {
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+select,
+input[type='checkbox'],
+input[type='radio'] {
+  touch-action: manipulation;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+.mobile-scroll-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.mobile-scroll-hide::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* Prevent iOS Safari zoom-in on form inputs smaller than 16px while keeping compact buttons crisp */
+  input[type='text'],
+  input[type='password'],
+  input[type='email'],
+  input[type='search'],
+  input[type='tel'],
+  input[type='number'],
+  input[type='date'],
+  textarea,
+  select {
+    font-size: max(14px, 1em);
+  }
+}
+
+
 
 

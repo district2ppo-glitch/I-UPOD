@@ -19,6 +19,7 @@ import {
   Smartphone,
   AlertCircle,
   Loader2,
+  MapPin,
   UserPlus,
   X,
   CornerDownLeft,
@@ -513,6 +514,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
   // Desktop Certificate Authenticity Verification Lookup (Civil Registrars & third parties)
   const [verifyCodeInput, setVerifyCodeInput] = useState('');
+
+  // Mobile-native top segmented switcher (< lg) so phone visitors jump directly to Couples, Staff Map, or Verify
+  const [mobilePortalView, setMobilePortalView] = useState<'couples' | 'staff_map' | 'verify'>(
+    'couples'
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1252,17 +1258,61 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         </div>
 
+        {/* Native Mobile Segmented Switcher (< lg only) */}
+        <div
+          role="tablist"
+          aria-label="Choose portal view"
+          className="lg:hidden grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white/90 border border-slate-200/90 shadow-xs"
+        >
+          {(
+            [
+              { id: 'couples' as const, label: 'Couples', Icon: Smartphone },
+              { id: 'staff_map' as const, label: 'Staff Sign In', Icon: MapPin },
+              ...(onVerifyCertificate
+                ? [{ id: 'verify' as const, label: 'Verify Cert', Icon: ShieldCheck }]
+                : []),
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = mobilePortalView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobilePortalView(id)}
+                className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Two-Column Split: Applicant Portal First + Iloilo Staff Login Map */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* First Column (Top on Mobile, Left on Desktop): Applicant Portal + Verify Certificate */}
           <aside
             onClick={(e) => e.stopPropagation()}
-            className="lg:col-span-4 flex flex-col gap-4 min-w-0"
+            className={`lg:col-span-4 flex-col gap-4 min-w-0 ${
+              mobilePortalView === 'staff_map' ? 'hidden lg:flex' : 'flex'
+            }`}
           >
-            {applicantPhoneIntakeCard}
+            <div className={mobilePortalView === 'verify' ? 'hidden lg:block' : 'block'}>
+              {applicantPhoneIntakeCard}
+            </div>
 
             {onVerifyCertificate && (
-              <section className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5">
+              <section
+                className={`bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5 ${
+                  mobilePortalView === 'couples' ? 'hidden lg:block' : 'block'
+                }`}
+              >
                 <div className="space-y-1">
                   <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -1285,7 +1335,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <button
                     type="submit"
                     disabled={!verifyCodeInput.trim()}
-                    className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 text-xs font-semibold rounded-lg transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    className="w-full min-h-[44px] py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 text-xs font-semibold rounded-lg transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
                   >
                     Verify Authenticity
                   </button>
@@ -1295,7 +1345,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </aside>
 
           {/* Second Column: Interactive Iloilo District Map (Staff & LGU Login) */}
-          <div ref={mapWrapRef} className="lg:col-span-8 relative min-w-0">
+          <div
+            ref={mapWrapRef}
+            className={`lg:col-span-8 relative min-w-0 ${
+              mobilePortalView === 'staff_map' ? 'block' : 'hidden lg:block'
+            }`}
+          >
             <IloiloDistrictMap
               municipalities={municipalities}
               users={users}

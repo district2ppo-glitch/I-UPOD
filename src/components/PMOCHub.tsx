@@ -247,6 +247,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   };
 
   // Column & Counselor Deck filters
+  const [mobileHubLane, setMobileHubLane] = useState<'queue' | 'schedules' | 'print'>('queue');
   const [col1Search, setCol1Search] = useState('');
   const [col2Search, setCol2Search] = useState('');
   const [col3TrackFilter, setCol3TrackFilter] = useState<PrintTrackFilter>('all');
@@ -1435,12 +1436,60 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         </div>
       </section>
 
+      {/* Native Mobile 3-Lane Switcher (< lg) so phone users switch cleanly between Queue, Schedules, and Print */}
+      <div
+        role="tablist"
+        aria-label="PMOC Hub pipeline lanes"
+        className="no-print lg:hidden grid grid-cols-3 gap-1 p-1 bg-white border border-slate-200 rounded-2xl shadow-2xs"
+      >
+        {(
+          [
+            { id: 'queue' as const, label: '1. Queue', count: part2UnscheduledAll.length },
+            {
+              id: 'schedules' as const,
+              label: '2. Schedules',
+              count: scopedSessions.filter((s) => s.status !== 'Cancelled').length,
+            },
+            { id: 'print' as const, label: '3. Print', count: readyToPrintAll.length },
+          ] as const
+        ).map((lane) => {
+          const active = mobileHubLane === lane.id;
+          return (
+            <button
+              key={lane.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setMobileHubLane(lane.id)}
+              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                active
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span className="truncate">{lane.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular ${
+                  active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {lane.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* 3-COLUMN DRAG-AND-DROP HUB BOARD */}
       <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* ============================================================
             COLUMN 1: PART 2 COMPLETED COUPLES (DRAGGABLE CARDS)
            ============================================================ */}
-        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+        <section
+          className={`lg:col-span-4 bg-white border border-slate-200 rounded-xl flex-col overflow-hidden ${
+            mobileHubLane === 'queue' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -1564,7 +1613,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                   void handleAssignCoupleToSession(target, cp.id);
                                 }
                               }}
-                              className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
+                              className="w-full min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] border border-slate-200 rounded-xl sm:rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
                             >
                               <option value="">
                                 {isBusy
@@ -1594,7 +1643,11 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         {/* ============================================================
             COLUMN 2: AVAILABLE SCHEDULES (DROP TARGETS + FLIP CARDS)
            ============================================================ */}
-        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+        <section
+          className={`lg:col-span-4 bg-white border border-slate-200 rounded-xl flex-col overflow-hidden ${
+            mobileHubLane === 'schedules' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -1956,7 +2009,11 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         {/* ============================================================
             COLUMN 3: READY TO PRINT CERTIFICATES
            ============================================================ */}
-        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden">
+        <section
+          className={`lg:col-span-4 bg-white border border-slate-200 rounded-xl flex-col overflow-hidden ${
+            mobileHubLane === 'print' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="px-4 py-3.5 border-b border-slate-200 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>

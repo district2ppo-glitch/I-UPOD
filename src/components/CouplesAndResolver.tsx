@@ -872,8 +872,167 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <>
+            {/* Mobile Native Couple Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {activeIntakeCouples.map((cp) => {
+                const muni = municipalities.find((m) => m.id === cp.municipalityId);
+                const form = getFormForCouple(cp);
+                const check = evaluatePartnerDiscrepancies(form.fields, cp.intake);
+                const p2Count = form.fields.filter(
+                  (f) => getFieldStage(f) === 'part2_office_exam'
+                ).length;
+                const p2GroomDone = Boolean(cp.intake.part2GroomSubmittedAt);
+                const p2BrideDone = Boolean(cp.intake.part2BrideSubmittedAt);
+                const openCoupleModal = () => {
+                  const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
+                  const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
+                  setModalTab(
+                    !canOperateCp
+                      ? 'part1_sync'
+                      : canSeePart2 && (p2GroomDone || p2BrideDone)
+                      ? 'part2_counselor'
+                      : check.unresolvedCount > 0
+                      ? 'part1_sync'
+                      : 'qr_checkin'
+                  );
+                  setPaperParty(null);
+                  setCounselorNoteDraft(cp.intake.counselorNotes || '');
+                  setSelectedCoupleId(cp.id);
+                };
+
+                return (
+                  <div key={cp.id} className="p-4 space-y-3 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono-tabular text-xs font-extrabold text-slate-900">
+                            {cp.registrationNo}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            · {muni ? muni.name : 'Municipality'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-slate-900 mt-0.5 leading-snug">
+                          {cp.groomLabel} &amp; {cp.brideLabel}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 border ${
+                          check.unresolvedCount > 0
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : cp.intake.part2Unlocked
+                            ? 'bg-sky-50 border-sky-200 text-sky-900'
+                            : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {cp.status}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Part 1 Phone Sync
+                        </span>
+                        <p className="text-slate-700">
+                          G: <strong>{cp.intake.groomSubmittedAt ? 'Done' : 'Pending'}</strong> · B:{' '}
+                          <strong>{cp.intake.brideSubmittedAt ? 'Done' : 'Pending'}</strong>
+                        </p>
+                        {check.unresolvedCount > 0 ? (
+                          <span className="text-rose-700 font-bold inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>
+                              {check.unresolvedCount} mismatch
+                              {check.unresolvedCount === 1 ? '' : 'es'}
+                            </span>
+                          </span>
+                        ) : cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt ? (
+                          <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Matched</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Awaiting Part 1</span>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Part 2 In-Office
+                        </span>
+                        {p2Count === 0 ? (
+                          <span className="text-slate-400">No Part 2</span>
+                        ) : p2GroomDone && p2BrideDone ? (
+                          <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Both Sealed</span>
+                          </span>
+                        ) : cp.intake.part2Unlocked ? (
+                          <>
+                            <span className="text-sky-800 font-bold block">PINs Active</span>
+                            <span className="font-mono-tabular text-[11px] text-slate-700 block">
+                              G: {p2GroomDone ? 'Sealed' : cp.intake.part2GroomPin || '—'} · B:{' '}
+                              {p2BrideDone ? 'Sealed' : cp.intake.part2BridePin || '—'}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-slate-500 inline-flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-slate-400" />
+                            <span>Office Locked</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={openCoupleModal}
+                        className="flex-1 min-h-[42px] px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-4 h-4" />
+                        <span>
+                          {canOperateCouplesInMuni(cp.municipalityId)
+                            ? 'Open QR / Check-In & PINs'
+                            : 'Inspect Couple'}
+                        </span>
+                      </button>
+
+                      {canEncoderWriteInMuni(cp.municipalityId) && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCertificate(cp)}
+                          aria-label="Certificate Preview"
+                          className="w-11 h-[42px] border border-slate-200 hover:bg-slate-100 rounded-xl text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <Award className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {canEncoderWriteInMuni(cp.municipalityId) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm(`Delete couple case ${cp.registrationNo}?`)) {
+                              deleteCoupleCase(cp.id);
+                            }
+                          }}
+                          aria-label="Delete couple case"
+                          className="w-11 h-[42px] border border-slate-200 hover:bg-rose-50 text-slate-500 hover:text-rose-600 rounded-xl flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table (md+) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
                   <th className="py-3 px-4">Couple Code</th>
@@ -1033,6 +1192,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 
@@ -1192,10 +1352,10 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         const p2BrideDone = Boolean(selectedCouple.intake.part2BrideSubmittedAt);
 
         return (
-          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl overflow-hidden">
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl overflow-hidden pb-safe sm:pb-0">
               {/* Modal Header */}
-              <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 text-xs text-slate-500">
                     <span className="font-mono-tabular font-bold text-slate-900">

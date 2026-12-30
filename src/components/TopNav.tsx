@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
-import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
+import { APP_THEMES, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
 import { isCouplePart2Completed, isMandatoryCounselingCouple } from '../utils/certificateLayout';
 import {
@@ -264,87 +264,8 @@ export function useVisibleNavItems(): DockNavItem[] {
     }));
 }
 
-interface MobileFluidTabBarProps {
-  items: DockNavItem[];
-  activeId: AppTab;
-  onSelect: (id: AppTab) => void;
-  theme: AppThemePreset;
-}
-
-const MobileFluidTabBar: React.FC<MobileFluidTabBarProps> = ({
-  items,
-  activeId,
-  onSelect,
-  theme,
-}) => {
-  const venomGradient = `linear-gradient(135deg, ${theme.fluidFrom} 0%, ${theme.fluidTo} 72%, #090d16 100%)`;
-
-  return (
-    <div
-      className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl border w-full"
-      style={{
-        backgroundColor: theme.trackBg,
-        borderColor: theme.borderStrong,
-      }}
-    >
-      {items.map((item) => {
-        const active = activeId === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelect(item.id)}
-            aria-current={active ? 'page' : undefined}
-            title={item.badgeTitle || item.label}
-            className={`font-friendly-display rounded-full px-3 py-1 text-xs whitespace-nowrap transition-colors duration-200 cursor-pointer inline-flex items-center gap-1.5 ${
-              active
-                ? 'text-white font-semibold'
-                : 'text-slate-600 hover:text-slate-900 font-medium'
-            }`}
-            style={
-              active
-                ? {
-                    background: venomGradient,
-                    boxShadow: `0 4px 12px -2px ${theme.fluidGlow}`,
-                  }
-                : undefined
-            }
-          >
-            <span>{item.label}</span>
-            {item.badgeNote ? (
-              <span className="relative px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-none inline-flex items-center gap-1">
-                {item.badgeUrgent && (
-                  <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-45 pointer-events-none" />
-                )}
-                <span className="relative z-10">{item.badgeNote}</span>
-                {typeof item.badgeCount === 'number' && item.badgeCount > 1 && (
-                  <span className="relative z-10 px-1 rounded bg-white/20 font-mono-tabular">
-                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
-                  </span>
-                )}
-              </span>
-            ) : (
-              typeof item.badgeCount === 'number' &&
-              item.badgeCount > 0 && (
-                <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center">
-                  {item.badgeUrgent && (
-                    <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-60 pointer-events-none" />
-                  )}
-                  <span className="relative z-10">
-                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
-                  </span>
-                </span>
-              )
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-};
-
 export const TopNav: React.FC<TopNavProps> = ({
-  currentTab,
+  currentTab: _currentTab,
   onSelectTab,
   navItems,
   hideLogoForTransition = false,
@@ -425,7 +346,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   return (
     <header
-      className="no-print border-b sticky top-0 z-40 transition-colors duration-300"
+      className="no-print border-b sticky top-0 z-40 transition-colors duration-300 pt-safe"
       style={{
         backgroundColor: activeTheme.headerBg,
         borderBottomColor: activeTheme.borderStrong,
@@ -439,13 +360,13 @@ export const TopNav: React.FC<TopNavProps> = ({
         }}
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Official Brand Logo */}
         <button
           type="button"
           data-iupod-header-logo="dashboard"
           onClick={() => onSelectTab(navItems[0]?.id || 'couples')}
-          className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none hover:opacity-90 transition-opacity"
+          className="flex items-center gap-2 sm:gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none hover:opacity-90 transition-opacity"
           style={hideLogoForTransition ? { opacity: 0 } : undefined}
           aria-label="i-UPOD — Iloilo Unified PMOC Online Database"
         >
@@ -454,14 +375,23 @@ export const TopNav: React.FC<TopNavProps> = ({
               src={superAdminIconUrl}
               alt="I-UPOD"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
             />
           )}
-          <IupodOfficialLogo
-            variant="full"
-            darkSurface={activeTheme.isDark}
-            className="h-9 sm:h-10 w-auto"
-          />
+          <span className="sm:hidden">
+            <IupodOfficialLogo
+              variant="compact"
+              darkSurface={activeTheme.isDark}
+              className="h-7 w-auto"
+            />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <IupodOfficialLogo
+              variant="full"
+              darkSurface={activeTheme.isDark}
+              className="h-9 sm:h-10 w-auto"
+            />
+          </span>
         </button>
 
         {/* Right Controls: Sandbox Switcher, Scope Filter, Personal Theme Switcher, User & Sign Out */}
@@ -536,7 +466,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             <select
               value={activeMunicipalityId}
               onChange={(e) => setActiveMunicipalityId(e.target.value)}
-              className="text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 max-w-[190px] truncate"
+              className="hidden md:block text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 max-w-[190px] truncate"
               aria-label="Switch Active Municipality"
             >
               {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
@@ -626,12 +556,20 @@ export const TopNav: React.FC<TopNavProps> = ({
             </button>
 
             {userMenuOpen && (
-              <div
-                role="menu"
-                className={`absolute right-0 mt-2 bg-white border border-slate-300 rounded-2xl shadow-2xl z-50 overflow-hidden transition-all ${
-                  themePanelExpanded ? 'w-[340px] sm:w-[410px]' : 'w-[290px] sm:w-[320px]'
-                }`}
-              >
+              <>
+                <div
+                  className="sm:hidden fixed inset-0 bg-slate-950/45 backdrop-blur-[1px] z-40"
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    setThemePanelExpanded(false);
+                  }}
+                />
+                <div
+                  role="menu"
+                  className={`fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-[74px] sm:bottom-auto sm:right-0 sm:mt-2 bg-white border border-slate-300 rounded-2xl shadow-2xl z-50 overflow-hidden transition-all max-h-[75vh] overflow-y-auto ${
+                    themePanelExpanded ? 'sm:w-[410px]' : 'sm:w-[320px]'
+                  }`}
+                >
                 {/* Staff Identity Card with Future Photo Slot */}
                 <div className="p-3.5 bg-slate-50/90 border-b border-slate-200 flex items-center gap-3">
                   <div className="relative w-11 h-11 rounded-full shrink-0 flex items-center justify-center overflow-hidden border-2 border-white shadow">
@@ -881,27 +819,51 @@ export const TopNav: React.FC<TopNavProps> = ({
                       setThemePanelExpanded(false);
                       logout();
                     }}
-                    className="w-full px-3 py-2 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 flex items-center justify-center gap-1.5 cursor-pointer transition"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Sign Out</span>
                   </button>
                 </div>
               </div>
+              </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Mobile Tab Bar (wraps cleanly so Encoder tabs never clip) */}
-      <div className="md:hidden border-t border-slate-200 px-3 py-2">
-        <MobileFluidTabBar
-          items={navItems}
-          activeId={currentTab}
-          onSelect={onSelectTab}
-          theme={activeTheme}
-        />
-      </div>
+      {/* Mobile Compact Scope Bar (only shown on < md when switching municipalities or showing LGU name) */}
+      {(isSuperAdmin ||
+        isProvinceManager ||
+        isEffectiveDistrictSupervisor ||
+        visibleMunicipalities.length > 1) &&
+      visibleMunicipalities.length > 0 ? (
+        <div className="md:hidden border-t border-slate-200/80 px-3 py-1.5 flex items-center gap-2">
+          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide shrink-0">
+            Scope
+          </span>
+          <select
+            value={activeMunicipalityId}
+            onChange={(e) => setActiveMunicipalityId(e.target.value)}
+            className="flex-1 min-w-0 text-xs font-semibold border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white text-slate-800 truncate"
+            aria-label="Switch Active Municipality (Mobile)"
+          >
+            {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
+              <option value="all">
+                {isEffectiveDistrictSupervisor && assignedDistrict
+                  ? `All in ${assignedDistrict}`
+                  : 'All Assigned LGUs'}
+              </option>
+            )}
+            {visibleMunicipalities.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+                {isMunicipalityInSandbox(m.id) ? ' [Sandbox]' : ' [Live]'}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
     </header>
   );
 };

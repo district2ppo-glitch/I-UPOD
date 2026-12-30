@@ -3,6 +3,7 @@ import { AnimatePresence, usePresence, useReducedMotion } from 'motion/react';
 import { IUPODProvider, useIUPOD } from './context/IUPODContext';
 import { TopNav, AppTab, useVisibleNavItems } from './components/TopNav';
 import { LeftDockNav } from './components/LeftDockNav';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { WorkspaceFactsNewsBanner } from './components/WorkspaceFactsNewsBanner';
 import { StaffProfileCompletionModal } from './components/StaffProfileCompletionModal';
 import { IupodOfficialLogo } from './components/IupodOfficialLogo';
@@ -1225,7 +1226,7 @@ function MainShell() {
           theme={activeTheme}
         />
 
-        <main className="flex-1 min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 overflow-x-clip">
+        <main className="flex-1 min-w-0 max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 pb-24 md:py-6 overflow-x-clip">
           {encoderAccreditationAlerts.length > 0 &&
             currentTab !== 'counselors' &&
             dismissedAccredAlertSig !== accredAlertSignature && (
@@ -1431,7 +1432,7 @@ function MainShell() {
         </main>
       </div>
 
-      <footer className="no-print border-t py-5 text-xs transition-colors duration-300">
+      <footer className="no-print hidden md:block border-t py-5 text-xs transition-colors duration-300">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <IupodOfficialLogo
@@ -1446,6 +1447,13 @@ function MainShell() {
           <span>Province of Iloilo · Multi-Municipality Platform</span>
         </div>
       </footer>
+
+      <MobileBottomNav
+        items={navItems}
+        activeId={currentTab}
+        onSelect={handleSelectTab}
+        theme={activeTheme}
+      />
     </div>
   );
 
