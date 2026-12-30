@@ -944,13 +944,14 @@ input[type='radio'] {
   -webkit-backdrop-filter: blur(18px) saturate(180%);
 }
 
-/* Lift any frosted card or toolbar containing an active dropdown, popover, or expanded trigger so menus never hide behind sibling glass cards */
-.iupod-themed-shell[data-glass="true"] .bg-white.rounded-xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
-.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
-.iupod-themed-shell[data-glass="true"] .bg-white.rounded-3xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
-.iupod-glass-portal .bg-white.rounded-xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
-.iupod-glass-portal .bg-white.rounded-2xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]),
-.iupod-glass-portal .bg-white.rounded-3xl:has([role="menu"], [role="listbox"], [aria-expanded="true"]) {
+/* Lift any static frosted card containing an active dropdown, popover, or expanded trigger so menus never hide behind sibling glass cards.
+   Strictly excludes fixed/absolute popovers and menus themselves so their positioning is never overridden! */
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-2xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-themed-shell[data-glass="true"] .bg-white.rounded-3xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-2xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]),
+.iupod-glass-portal .bg-white.rounded-3xl:not([role="menu"]):not([role="listbox"]):not(.fixed):not(.absolute):has([role="menu"], [role="listbox"], [aria-expanded="true"]) {
   position: relative;
   z-index: 35;
 }
@@ -961,6 +962,12 @@ input[type='radio'] {
 .iupod-glass-portal [role="menu"],
 .iupod-glass-portal [role="listbox"] {
   z-index: 70;
+}
+
+/* Portaled top-level floating menus rendered into document.body (never clipped or hidden behind UI) */
+.iupod-portal-shell {
+  background: transparent !important;
+  background-image: none !important;
 }
 
 .iupod-themed-shell[data-glass="true"] footer.no-print {

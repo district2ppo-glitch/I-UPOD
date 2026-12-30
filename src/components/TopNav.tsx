@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useIUPOD } from '../context/IUPODContext';
-import { APP_THEMES, ThemeCategory } from '../data/themes';
+import { APP_THEMES, AppThemePreset, ThemeCategory } from '../data/themes';
 import { isSafeImageUrl } from '../utils/pmocUtils';
 import { isCouplePart2Completed, isMandatoryCounselingCouple } from '../utils/certificateLayout';
 import {
@@ -54,6 +55,44 @@ interface TopNavProps {
   hideLogoForTransition?: boolean;
   onOpenProfileModal?: () => void;
   onOpenPaperGlider?: () => void;
+}
+
+function hexToRgbaSafe(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function buildPortalThemeVars(theme: AppThemePreset): React.CSSProperties {
+  const isDark = Boolean(theme.isDark);
+  return {
+    '--theme-page-bg': theme.pageBg,
+    '--theme-surface': theme.surfaceBg,
+    '--theme-surface-alt': theme.surfaceAltBg,
+    '--theme-surface-hover': theme.surfaceHoverBg,
+    '--theme-border': theme.borderColor,
+    '--theme-border-strong': theme.borderStrong,
+    '--theme-text-primary': theme.textPrimary,
+    '--theme-text-secondary': theme.textSecondary,
+    '--theme-text-muted': theme.textMuted,
+    '--theme-accent': theme.accent,
+    '--theme-accent-hover': theme.accentHover,
+    '--theme-accent-soft': theme.accentSoft,
+    '--theme-accent-border': theme.accentBorder,
+    '--theme-accent-text': theme.accentText,
+    '--glass-surface': hexToRgbaSafe(theme.surfaceBg, isDark ? 0.84 : 0.86),
+    '--glass-surface-strong': hexToRgbaSafe(theme.surfaceBg, isDark ? 0.90 : 0.92),
+    '--glass-nested-surface': hexToRgbaSafe(theme.surfaceBg, isDark ? 0.72 : 0.78),
+    '--glass-surface-alt': hexToRgbaSafe(theme.surfaceAltBg, isDark ? 0.68 : 0.72),
+    '--glass-border': isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.7)',
+    '--glass-border-strong': isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.84)',
+    '--glass-modal-shadow': isDark
+      ? '0 24px 60px -14px rgba(2, 6, 23, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.15)'
+      : '0 24px 56px -14px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.88)',
+  } as React.CSSProperties;
 }
 
 const ROLE_SHORT_LABELS: Record<string, string> = {
@@ -355,19 +394,54 @@ export const TopNav: React.FC<TopNavProps> = ({
   };
   const [themeCat, setThemeCat] = useState<'all' | ThemeCategory>('all');
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const portalMenuRef = useRef<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<{
+    top: number;
+    right: number;
+    maxHeight: number;
+  }>({ top: 64, right: 16, maxHeight: 540 });
+
+  const portalThemeVars = useMemo(() => buildPortalThemeVars(activeTheme), [activeTheme]);
+
+  // Measure the top-right User Account button exact screen coordinates so the portaled menu
+  // ALWAYS opens cleanly right below the button on both Desktop and Mobile, clamped inside viewport.
+  useLayoutEffect(() => {
+    if (!userMenuOpen) return;
+    const updateAnchor = () => {
+      const triggerEl = userMenuRef.current;
+      if (!triggerEl) return;
+      const rect = triggerEl.getBoundingClientRect();
+      const top = Math.max(8, Math.round(rect.bottom + 8));
+      const right = Math.max(12, Math.round(window.innerWidth - rect.right));
+      const maxHeight = Math.max(240, Math.round(window.innerHeight - top - 16));
+      setMenuAnchor({ top, right, maxHeight });
+    };
+    updateAnchor();
+    window.addEventListener('resize', updateAnchor);
+    window.addEventListener('scroll', updateAnchor, true);
+    return () => {
+      window.removeEventListener('resize', updateAnchor);
+      window.removeEventListener('scroll', updateAnchor, true);
+    };
+  }, [userMenuOpen, themePanelExpanded, wallpaperPanelExpanded]);
 
   useEffect(() => {
     if (!userMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const insideTrigger = userMenuRef.current?.contains(target) ?? false;
+      const insidePortal = portalMenuRef.current?.contains(target) ?? false;
+      if (!insideTrigger && !insidePortal) {
         setUserMenuOpen(false);
         setThemePanelExpanded(false);
+        setWallpaperPanelExpanded(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUserMenuOpen(false);
         setThemePanelExpanded(false);
+        setWallpaperPanelExpanded(false);
       }
     };
     window.addEventListener('mousedown', onPointerDown);
@@ -608,22 +682,29 @@ export const TopNav: React.FC<TopNavProps> = ({
               />
             </button>
 
-            {userMenuOpen && (
-              <>
+            {userMenuOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
                 <div
-                  className="sm:hidden fixed inset-0 bg-slate-950/45 backdrop-blur-[1px] z-[65]"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    setThemePanelExpanded(false);
-                    setWallpaperPanelExpanded(false);
-                  }}
-                />
-                <div
-                  role="menu"
-                  className={`fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-[74px] sm:bottom-auto sm:right-0 sm:mt-2 bg-white border border-slate-300 rounded-2xl shadow-2xl z-[70] overflow-hidden transition-all max-h-[75vh] overflow-y-auto ${
-                    themePanelExpanded || wallpaperPanelExpanded ? 'sm:w-[410px]' : 'sm:w-[320px]'
-                  }`}
+                  className="iupod-themed-shell iupod-portal-shell no-print"
+                  data-theme-dark={activeTheme.isDark ? 'true' : 'false'}
+                  data-glass={glassEnabled ? 'true' : 'false'}
+                  style={portalThemeVars}
                 >
+                  <div
+                    ref={portalMenuRef}
+                    role="menu"
+                    style={{
+                      position: 'fixed',
+                      top: `${menuAnchor.top}px`,
+                      right: `${menuAnchor.right}px`,
+                      maxHeight: `${menuAnchor.maxHeight}px`,
+                      zIndex: 9999,
+                    }}
+                    className={`w-[min(calc(100vw-24px),340px)] bg-white border border-slate-300 rounded-2xl shadow-2xl overflow-y-auto transition-[width] duration-150 ${
+                      themePanelExpanded || wallpaperPanelExpanded ? 'sm:w-[410px]' : 'sm:w-[328px]'
+                    }`}
+                  >
                 {/* Staff Identity Card with Future Photo Slot */}
                 <div className="p-3.5 bg-slate-50/90 border-b border-slate-200 flex items-center gap-3">
                   <div className="relative w-11 h-11 rounded-full shrink-0 flex items-center justify-center overflow-hidden border-2 border-white shadow">
@@ -1065,6 +1146,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                     onClick={() => {
                       setUserMenuOpen(false);
                       setThemePanelExpanded(false);
+                      setWallpaperPanelExpanded(false);
                       logout();
                     }}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 flex items-center justify-center gap-1.5 cursor-pointer transition"
@@ -1073,9 +1155,10 @@ export const TopNav: React.FC<TopNavProps> = ({
                     <span>Sign Out</span>
                   </button>
                 </div>
-              </div>
-              </>
-            )}
+                  </div>
+                </div>,
+                document.body
+              )}
           </div>
         </div>
       </div>
