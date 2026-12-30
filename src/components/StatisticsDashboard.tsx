@@ -14,6 +14,7 @@ import {
   isPmcCertifiedCouple,
   isPmoCertifiedCouple,
 } from '../utils/dashboardPrivacyUtils';
+import { classifyAddressUrbanRural } from '../utils/urbanRuralUtils';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { CoupleCrosstabAnalyticsCard } from './CoupleCrosstabAnalyticsCard';
 import { MunicipalityBarangayHeatmapCard } from './MunicipalityBarangayHeatmapCard';
@@ -471,6 +472,11 @@ export const StatisticsDashboard: React.FC = () => {
     let age21to25 = 0;
     let age26Plus = 0;
 
+    let urbanMale = 0;
+    let urbanFemale = 0;
+    let ruralMale = 0;
+    let ruralFemale = 0;
+
     for (const cp of scopedCouples) {
       if (cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt) part1Complete++;
       const muniForm =
@@ -518,6 +524,32 @@ export const StatisticsDashboard: React.FC = () => {
         else if (age <= 25) age21to25++;
         else age26Plus++;
       }
+
+      const addrFields = muniForm.fields.filter(
+        (f) =>
+          (f.stage || 'part1_pre_intake') === 'part1_pre_intake' &&
+          f.type === 'address_ph_foreign'
+      );
+      const curAddrField =
+        addrFields.find((f) => /current|present/i.test(f.label || '')) || addrFields[0];
+      if (curAddrField) {
+        const gBag = cp.intake.groomAnswers || {};
+        const bBag = cp.intake.brideAnswers || {};
+        const gMeta =
+          gBag.__addressMeta && typeof gBag.__addressMeta === 'object'
+            ? gBag.__addressMeta[curAddrField.id]
+            : undefined;
+        const bMeta =
+          bBag.__addressMeta && typeof bBag.__addressMeta === 'object'
+            ? bBag.__addressMeta[curAddrField.id]
+            : undefined;
+        const gClass = classifyAddressUrbanRural(gBag[curAddrField.id], gMeta, municipalities);
+        const bClass = classifyAddressUrbanRural(bBag[curAddrField.id], bMeta, municipalities);
+        if (gClass === 'Urban') urbanMale++;
+        else if (gClass === 'Rural') ruralMale++;
+        if (bClass === 'Urban') urbanFemale++;
+        else if (bClass === 'Rural') ruralFemale++;
+      }
     }
 
     const totalCouples = scopedCouples.length;
@@ -527,6 +559,9 @@ export const StatisticsDashboard: React.FC = () => {
     const completionRate =
       totalCouples > 0 ? Math.round((pmcCertifiedCouples / totalCouples) * 100) : 0;
     const ageRecordedCount = ageUnder18 + age18to20 + age21to25 + age26Plus;
+    const urbanTotal = urbanMale + urbanFemale;
+    const ruralTotal = ruralMale + ruralFemale;
+    const urbanRuralRecordedCount = urbanTotal + ruralTotal;
 
     return {
       totalCouples,
@@ -544,8 +579,15 @@ export const StatisticsDashboard: React.FC = () => {
       age21to25,
       age26Plus,
       ageRecordedCount,
+      urbanMale,
+      urbanFemale,
+      urbanTotal,
+      ruralMale,
+      ruralFemale,
+      ruralTotal,
+      urbanRuralRecordedCount,
     };
-  }, [scopedCouples, scopedPmcCouples, forms, activeForm]);
+  }, [scopedCouples, scopedPmcCouples, forms, activeForm, municipalities]);
 
   // Dynamic PMO & PMC Certification Trend (automatically adapts window & granularity to available records)
   const trendChartModel = useMemo(() => {
@@ -1402,6 +1444,75 @@ export const StatisticsDashboard: React.FC = () => {
                           centerLabel="Partners"
                           data={ageBracketDonutData}
                         />
+                      </div>
+                    )}
+
+                    {/* Automatic Urban vs. Rural Residence Classification (from Current Address) */}
+                    {summary.urbanRuralRecordedCount > 0 && (
+                      <div className="pt-3.5 border-t border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <Building2 className="w-3.5 h-3.5 text-sky-600" />
+                            <span>Residence Classification (Urban vs. Rural)</span>
+                          </h3>
+                          <span className="text-[11px] text-slate-500 font-mono-tabular">
+                            {summary.urbanRuralRecordedCount} applicants
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5 text-xs">
+                          <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-sky-900">Urban</span>
+                              <span className="font-mono-tabular text-[11px] font-bold text-sky-700">
+                                {Math.round(
+                                  (summary.urbanTotal / summary.urbanRuralRecordedCount) * 100
+                                )}
+                                %
+                              </span>
+                            </div>
+                            <p className="text-lg font-extrabold font-mono-tabular text-sky-950 mt-0.5">
+                              {summary.urbanTotal.toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-sky-800 font-mono-tabular">
+                              M: {summary.urbanMale} · F: {summary.urbanFemale}
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-emerald-900">Rural</span>
+                              <span className="font-mono-tabular text-[11px] font-bold text-emerald-700">
+                                {Math.round(
+                                  (summary.ruralTotal / summary.urbanRuralRecordedCount) * 100
+                                )}
+                                %
+                              </span>
+                            </div>
+                            <p className="text-lg font-extrabold font-mono-tabular text-emerald-950 mt-0.5">
+                              {summary.ruralTotal.toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-emerald-800 font-mono-tabular">
+                              M: {summary.ruralMale} · F: {summary.ruralFemale}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full overflow-hidden bg-emerald-100 flex">
+                          <div
+                            className="h-full bg-sky-600 transition-all duration-300"
+                            style={{
+                              width: `${Math.round(
+                                (summary.urbanTotal / summary.urbanRuralRecordedCount) * 100
+                              )}%`,
+                            }}
+                          />
+                          <div
+                            className="h-full bg-emerald-600 transition-all duration-300"
+                            style={{
+                              width: `${Math.round(
+                                (summary.ruralTotal / summary.urbanRuralRecordedCount) * 100
+                              )}%`,
+                            }}
+                          />
+                        </div>
                       </div>
                     )}
                   </>

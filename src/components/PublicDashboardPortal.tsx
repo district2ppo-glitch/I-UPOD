@@ -609,6 +609,68 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                     ))}
                   </div>
                 </div>
+
+                {/* Automatic Urban vs. Rural Residence Classification */}
+                {data.urbanRural &&
+                  data.urbanRural.urban.total + data.urbanRural.rural.total > 0 && (() => {
+                    const urTotal =
+                      data.urbanRural.urban.total + data.urbanRural.rural.total;
+                    const urbanPct = Math.round((data.urbanRural.urban.total / urTotal) * 100);
+                    const ruralPct = 100 - urbanPct;
+                    return (
+                      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-2xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h2 className="text-sm font-bold text-slate-900">
+                              Residence Classification (Urban vs. Rural)
+                            </h2>
+                            <p className="text-[11px] text-slate-500">
+                              Auto-classified from Current Address (Male / Female totals)
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-mono-tabular text-slate-500">
+                            {urTotal.toLocaleString()} applicants
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3 text-xs">
+                          <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200">
+                            <div className="flex items-center justify-between font-bold text-sky-900">
+                              <span>Urban</span>
+                              <span className="font-mono-tabular">{urbanPct}%</span>
+                            </div>
+                            <p className="text-2xl font-extrabold font-mono-tabular text-sky-950 mt-0.5">
+                              {data.urbanRural.urban.total.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-sky-800 font-mono-tabular">
+                              Groom: {data.urbanRural.urban.groom} · Bride: {data.urbanRural.urban.bride}
+                            </p>
+                          </div>
+                          <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                            <div className="flex items-center justify-between font-bold text-emerald-900">
+                              <span>Rural</span>
+                              <span className="font-mono-tabular">{ruralPct}%</span>
+                            </div>
+                            <p className="text-2xl font-extrabold font-mono-tabular text-emerald-950 mt-0.5">
+                              {data.urbanRural.rural.total.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-emerald-800 font-mono-tabular">
+                              Groom: {data.urbanRural.rural.groom} · Bride: {data.urbanRural.rural.bride}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full overflow-hidden bg-slate-100 flex">
+                          <div
+                            className="h-full bg-sky-600 transition-all"
+                            style={{ width: `${urbanPct}%` }}
+                          />
+                          <div
+                            className="h-full bg-emerald-600 transition-all"
+                            style={{ width: `${ruralPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
 

@@ -13,6 +13,7 @@ export type CertificateVerificationStatus =
   | 'valid'
   | 'expired'
   | 'revoked'
+  | 'superseded'
   | 'sandbox'
   | 'hash_mismatch'
   | 'not_found';
@@ -23,6 +24,7 @@ export interface CertificateVerificationResult {
   providedHash?: string;
   couple: CoupleRecord | null;
   certificate: IssuedCertificate | null;
+  replacedByCertificate?: IssuedCertificate | null;
   municipality: Municipality | null;
   session: PMOCSession | null;
   leadCounselor: Counselor | null;
@@ -231,6 +233,7 @@ export function verifyCertificateRecord(params: {
 
   let matchedCouple: CoupleRecord | null = null;
   let matchedCert: IssuedCertificate | null = null;
+  let replacedByCert: IssuedCertificate | null = null;
 
   for (const c of params.couples) {
     const candidates: IssuedCertificate[] = [];
@@ -247,14 +250,40 @@ export function verifyCertificateRecord(params: {
       candidates.push(c.certificate);
     }
 
-    const found = candidates.find(
+    const foundActive = candidates.find(
       (cert) =>
         cert.controlNumber.trim().toUpperCase() === cleanQuery ||
         cert.verificationHash.trim().toUpperCase() === cleanQuery
     );
-    if (found) {
+    if (foundActive) {
       matchedCouple = c;
-      matchedCert = found;
+      matchedCert = foundActive;
+      replacedByCert = null;
+      break;
+    }
+
+    // Also search archived/superseded previous versions so old paper QR codes clearly show SUPERSEDED
+    let foundOld: IssuedCertificate | null = null;
+    let parentActive: IssuedCertificate | null = null;
+    for (const activeCert of candidates) {
+      const prevList = Array.isArray(activeCert.previousCertificates)
+        ? activeCert.previousCertificates
+        : [];
+      const hit = prevList.find(
+        (oldCert) =>
+          oldCert.controlNumber.trim().toUpperCase() === cleanQuery ||
+          oldCert.verificationHash.trim().toUpperCase() === cleanQuery
+      );
+      if (hit) {
+        foundOld = hit;
+        parentActive = activeCert;
+        break;
+      }
+    }
+    if (foundOld) {
+      matchedCouple = c;
+      matchedCert = foundOld;
+      replacedByCert = parentActive;
       break;
     }
   }
@@ -338,6 +367,26 @@ export function verifyCertificateRecord(params: {
     };
   }
 
+  if (replacedByCert || cert.supersededAt) {
+    const evalResult = evaluateCertificateValidity(cert, municipality, params.now);
+    return {
+      status: 'superseded',
+      query: cleanQuery,
+      providedHash: cleanHash,
+      couple: matchedCouple,
+      certificate: cert,
+      replacedByCertificate: replacedByCert,
+      municipality,
+      session,
+      leadCounselor,
+      signatories,
+      validityDays: evalResult.validityDays,
+      expiresAt: evalResult.expiresAt,
+      daysRemaining: null,
+      daysExpired: null,
+    };
+  }
+
   const evalResult = evaluateCertificateValidity(cert, municipality, params.now);
 
   return {
@@ -346,6 +395,7 @@ export function verifyCertificateRecord(params: {
     providedHash: cleanHash,
     couple: matchedCouple,
     certificate: cert,
+    replacedByCertificate: null,
     municipality,
     session,
     leadCounselor,

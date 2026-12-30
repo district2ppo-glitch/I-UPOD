@@ -1953,7 +1953,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                         if (piiLocked) {
                           return (
                             <span
-                              title="Personal info (Name, Birthdate, Contact, Facebook, Email, Address) is automatically blocked from Staff & Public Dashboards."
+                              title="Personal info (Name, Birthdate, Contact, Facebook, Email, free-text address) is automatically blocked from Staff & Public Dashboards. Structured Address questions (Barangay/Municipality & Province/Country) are safely allowed."
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 select-none"
                             >
                               <Shield className="w-3 h-3 shrink-0" />

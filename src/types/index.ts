@@ -132,6 +132,8 @@ export interface MunicipalityApplicantGuide {
   sessionWhatToBring: string;
   /** Super Admin toggle: when true (default), at least 1 partner must currently reside in this municipality */
   requireAtLeastOneResident?: boolean;
+  /** Per-barangay Urban/Rural overrides configured by Super Admin or Municipal Encoder (exact PSA/MPDC list) */
+  urbanRuralOverrides?: Record<string, 'Urban' | 'Rural'>;
 }
 
 export interface Municipality {
@@ -566,6 +568,12 @@ export interface ReleasedCertificateSnapshot {
   isSandboxCert?: boolean;
 }
 
+export interface CertificateFieldChange {
+  field: string;
+  before: string;
+  after: string;
+}
+
 export interface IssuedCertificate {
   certificateType?: CertificateType;
   controlNumber: string;
@@ -583,6 +591,18 @@ export interface IssuedCertificate {
   printedBy?: string;
   printedSnapshot?: ReleasedCertificateSnapshot; // Immutable visual format snapshot frozen at print time
   isSandbox?: boolean;
+  // Post-issuance Encoder amendment & version stack metadata
+  versionNumber?: number; // 1 for original, 2+ for amended/reissued copies
+  amendedFromControlNumber?: string;
+  amendmentReason?: string;
+  amendedBy?: string;
+  amendedAt?: string;
+  amendedFields?: CertificateFieldChange[];
+  supersededAt?: string;
+  supersededBy?: string;
+  supersededReason?: string;
+  supersededByControlNumber?: string;
+  previousCertificates?: IssuedCertificate[]; // Superseded older versions stacked underneath the active certificate
 }
 
 export interface CoupleRecord {
@@ -689,6 +709,10 @@ export interface PublicDashboardPayload {
     couples: number;
     certificates: number;
   }>;
+  urbanRural?: {
+    urban: { groom: number; bride: number; total: number };
+    rural: { groom: number; bride: number; total: number };
+  };
   ageBrackets: Array<{
     label: string;
     groom: number;

@@ -137,7 +137,10 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
       : null;
 
   const showOfficialDetails =
-    result.status === 'valid' || result.status === 'expired' || result.status === 'revoked';
+    result.status === 'valid' ||
+    result.status === 'expired' ||
+    result.status === 'revoked' ||
+    result.status === 'superseded';
 
   const qrHashConfirmed = Boolean(
     activeHash &&
@@ -253,9 +256,28 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
                 <div className="flex items-start gap-3">
                   <ShieldCheck className="w-6 h-6 text-emerald-700 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <h1 className="text-base sm:text-lg font-bold text-emerald-950">
-                      Authentic &amp; Valid {getCertificateTypeLabel(result.certificate)}
+                    <h1 className="text-base sm:text-lg font-bold text-emerald-950 flex flex-wrap items-center gap-2">
+                      <span>Authentic &amp; Valid {getCertificateTypeLabel(result.certificate)}</span>
+                      {(result.certificate?.versionNumber || 1) > 1 && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold uppercase tracking-wider">
+                          Amended Copy v{result.certificate?.versionNumber}
+                        </span>
+                      )}
                     </h1>
+                    {result.certificate?.amendedFromControlNumber && (
+                      <p className="text-[11px] text-emerald-900 font-medium">
+                        Replaces superseded certificate{' '}
+                        <span className="font-mono-tabular font-bold">
+                          {result.certificate.amendedFromControlNumber}
+                        </span>
+                        {result.certificate.amendedAt
+                          ? ` · Amended ${formatVerificationDate(result.certificate.amendedAt)}`
+                          : ''}
+                        {result.certificate.amendmentReason
+                          ? ` (${result.certificate.amendmentReason})`
+                          : ''}
+                      </p>
+                    )}
                     <p className="text-xs text-emerald-800">
                       {result.expiresAt ? (
                         <>
@@ -348,6 +370,70 @@ export const CertificateVerificationPortal: React.FC<CertificateVerificationPort
                   <div className="text-xs text-rose-900 pt-2 border-t border-rose-200/80">
                     <span className="font-semibold">Recorded Revocation Reason:</span>{' '}
                     {result.certificate.revokedReason}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {result.status === 'superseded' && (
+              <div className="bg-amber-50 border-b-2 border-amber-300 px-5 sm:px-7 py-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <ShieldAlert className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <span className="inline-block px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase tracking-wider">
+                        Superseded · Replaced Copy
+                      </span>
+                      <h1 className="text-base sm:text-lg font-extrabold text-amber-950">
+                        Old Certificate Superseded — Do Not Accept This Printout
+                      </h1>
+                      <p className="text-xs text-amber-950 leading-relaxed">
+                        <strong>Notice to Local Civil Registrar (LCR):</strong> This earlier certificate copy was officially replaced on{' '}
+                        <strong className="font-mono-tabular">
+                          {formatVerificationDateTime(result.certificate?.supersededAt)}
+                        </strong>
+                        {result.certificate?.supersededBy
+                          ? ` by ${result.certificate.supersededBy}`
+                          : ''}
+                        . Please ask the couple to present their latest amended certificate.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-mono-tabular text-amber-900 sm:text-right shrink-0">
+                    Checked {formatVerificationDateTime(checkedAt)}
+                  </div>
+                </div>
+
+                {result.certificate?.supersededReason && (
+                  <div className="text-xs text-amber-950 pt-2 border-t border-amber-200/80">
+                    <span className="font-semibold">Recorded Correction Reason:</span>{' '}
+                    {result.certificate.supersededReason}
+                  </div>
+                )}
+
+                {result.replacedByCertificate && (
+                  <div className="pt-2 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-950">
+                      Latest Valid Control Number:{' '}
+                      <strong className="font-mono-tabular text-slate-950">
+                        {result.replacedByCertificate.controlNumber}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const latestCtrl = result.replacedByCertificate!.controlNumber;
+                        const latestHash = result.replacedByCertificate!.verificationHash;
+                        setSearchInput(latestCtrl);
+                        setActiveQuery(latestCtrl);
+                        setActiveHash(latestHash);
+                        setCheckedAt(new Date().toISOString());
+                        onQueryChange?.(latestCtrl, latestHash);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Verify Latest Valid Certificate →
+                    </button>
                   </div>
                 )}
               </div>

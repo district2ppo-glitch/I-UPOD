@@ -19,6 +19,7 @@ import {
   resolveReportGroupedBucket,
 } from './reportGrouping';
 import { normalizeLguKey, parseAddressFromValue } from '../data/phAddressData';
+import { classifyAddressUrbanRural } from './urbanRuralUtils';
 import { parseOccupationFromValue } from '../data/occupationData';
 import { parseReligionFromValue } from '../data/religionData';
 import { formatDateMmDdYyyy } from './dateFormat';
@@ -724,6 +725,7 @@ function buildPart1ConsolidatedAnalytics(params: {
   part1Crosstabs: Part1CrosstabTable[];
 } {
   const { qualifiedCouples, sessions, sessionById, muniById, formFields, forms } = params;
+  const allMunicipalities = Array.from(muniById.values());
 
   const formByMuniId = new Map<string, FormTemplate>();
   for (const f of forms || []) {
@@ -808,6 +810,9 @@ function buildPart1ConsolidatedAnalytics(params: {
       true
     );
   }
+
+  const urbanRuralAcc = new CrosstabAccumulator();
+  urbanRuralAcc.seed(['Urban', 'Rural'], true);
 
   const planAddrAcc = new CrosstabAccumulator();
   if (planAddrUseFormBuilder) {
@@ -1050,7 +1055,7 @@ function buildPart1ConsolidatedAnalytics(params: {
         natAcc.add(party, 'Foreign National', 1);
       }
 
-      // 8. Current Residential Address
+      // 8. Current Residential Address + Automatic Urban vs. Rural Classification
       const curAddrRaw = getAnswerString(bag, fMap.currentAddress);
       if (fMap.currentAddress?.reportGrouping?.enabled && curAddrRaw) {
         const bucket = resolveReportGroupedBucket(curAddrRaw, fMap.currentAddress, bag, muniName);
@@ -1058,6 +1063,17 @@ function buildPart1ConsolidatedAnalytics(params: {
       } else {
         const std = classifyAddressStandard(curAddrRaw, fMap.currentAddress, bag, muniName);
         curAddrAcc.add(party, std.label, std.orderIndex);
+      }
+
+      const curAddrMeta =
+        fMap.currentAddress && bag.__addressMeta && typeof bag.__addressMeta === 'object'
+          ? bag.__addressMeta[fMap.currentAddress.id]
+          : undefined;
+      const urbanRuralClass = classifyAddressUrbanRural(curAddrRaw, curAddrMeta, allMunicipalities);
+      if (urbanRuralClass === 'Urban') {
+        urbanRuralAcc.add(party, 'Urban', 0);
+      } else if (urbanRuralClass === 'Rural') {
+        urbanRuralAcc.add(party, 'Rural', 1);
       }
 
       // 9. Address After Marriage
@@ -1377,6 +1393,12 @@ function buildPart1ConsolidatedAnalytics(params: {
         ? 'Grouped using Form Builder address scope rules'
         : 'Residency classification relative to host municipality',
       curAddrUseFormBuilder ? 'form_builder' : 'standard_popcom'
+    ),
+    urbanRuralAcc.build(
+      'urban_rural',
+      '8B. Place of Residence — Urban vs. Rural (Male vs. Female)',
+      'Auto-classified from Current Address (PSA defaults + LGU barangay overrides; Cities & Abroad = Urban, Other Provinces = Rural)',
+      'standard_popcom'
     ),
     planAddrAcc.build(
       'planned_address',

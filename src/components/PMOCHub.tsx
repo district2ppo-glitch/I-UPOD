@@ -45,6 +45,7 @@ import {
   resolveSessionTeamCounselors,
 } from './DistrictScheduleCalendar';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
 import {
   AlertCircle,
@@ -130,6 +131,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     visibleMunicipalities,
     activeMunicipalityId,
     isSuperAdmin,
+    isMunicipalEncoder,
     isViewOnly,
     isMunicipalAssistant,
     isEffectiveDistrictSupervisor,
@@ -151,6 +153,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     removeCounselorFromSession,
     updateCoupleAttendance,
     updateCoupleCoreDetails,
+    amendAndReissueCoupleCertificates,
     issueCoupleCertificate,
     markCertificatePrinted,
     refreshAll,
@@ -897,6 +900,10 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   } | null>(null);
   const [editDetailsBusy, setEditDetailsBusy] = useState(false);
   const [editDetailsError, setEditDetailsError] = useState<string | null>(null);
+  const [correctReissueTarget, setCorrectReissueTarget] = useState<{
+    couple: CoupleRecord;
+    session: PMOCSession | null;
+  } | null>(null);
 
   // 1-Click Reschedule Couple modal state
   const [rescheduleTarget, setRescheduleTarget] = useState<{
@@ -2803,6 +2810,9 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                   {pmoCert?.printedAt && (
                                     <span className="font-sans font-semibold text-emerald-700">
                                       {' · '}PMO Released
+                                      {(pmoCert.versionNumber || 1) > 1
+                                        ? ` (v${pmoCert.versionNumber})`
+                                        : ''}
                                     </span>
                                   )}
                                   {(cp.intake.rescheduleHistory?.length || 0) > 0 && (
@@ -2893,6 +2903,26 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                           <span>Edit Info</span>
                                         </button>
                                       )}
+
+                                      {anyCertPrinted &&
+                                        isMunicipalEncoder &&
+                                        canOperateAsEncoderInMunicipality(cp.municipalityId) && (
+                                          <button
+                                            type="button"
+                                            disabled={isBusyAtt}
+                                            onClick={() =>
+                                              setCorrectReissueTarget({
+                                                couple: cp,
+                                                session: flippedSession,
+                                              })
+                                            }
+                                            className="px-2.5 py-2 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                            title="Encoder-only: Correct applicant Name, Birthday or Address and reissue new certificate on top of the old one"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5 text-amber-700" />
+                                            <span>Correct &amp; Reissue</span>
+                                          </button>
+                                        )}
 
                                       {pmoLockedBySchedule && !pmoChecked ? (
                                         <span
@@ -3972,6 +4002,42 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               </div>
             </form>
           </div>
+        );
+      })()}
+
+      {/* Encoder-Only Post-Issuance Correction & Reissue Modal (from PMOC Hub) */}
+      {correctReissueTarget && (() => {
+        const cp = correctReissueTarget.couple;
+        const muni = muniById.get(cp.municipalityId) || null;
+        const matchedForm =
+          forms.find((f) => f.municipalityId === cp.municipalityId) ||
+          forms.find((f) => f.municipalityId === 'all') ||
+          activeForm;
+
+        return (
+          <CorrectReissueCertificateModal
+            couple={cp}
+            session={correctReissueTarget.session}
+            municipality={muni}
+            formFields={matchedForm?.fields || []}
+            onClose={() => setCorrectReissueTarget(null)}
+            onSubmit={(payload) => amendAndReissueCoupleCertificates(cp.id, payload)}
+            onSuccess={({ couple: updatedCp, reissuedTypes, mandatoryPmcTriggered }) => {
+              const trackSummary =
+                reissuedTypes.length === 2
+                  ? 'both PMO & PMC Certificates'
+                  : reissuedTypes[0] === 'counseling'
+                  ? 'PMC Certificate'
+                  : 'PMO Certificate';
+              setHubNotice({
+                type: 'ok',
+                text: mandatoryPmcTriggered
+                  ? `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel}. Corrected age on schedule date is ≤25 — couple was automatically added to Afternoon Counseling (PMC) below!`
+                  : `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel}. The previous copy is archived as SUPERSEDED below the new copy in Certificates Released.`,
+                showReleasedLink: true,
+              });
+            }}
+          />
         );
       })()}
 

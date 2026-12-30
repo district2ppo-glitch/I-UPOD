@@ -8,6 +8,7 @@ import {
   CalendarNoteRecord,
   CalendarNoteScopeType,
   CertificateDesign,
+  CertificateFieldChange,
   CertificateLayoutTemplate,
   CertificateSignatorySnapshot,
   CertificateType,
@@ -39,8 +40,12 @@ import {
 } from '../types';
 import {
   countAccreditedCounselors,
+  getEffectiveCertificateLayout,
   getMinimumCounselorCount,
+  resolveCoupleCertificateData,
+  resolveInitialCertificateSignatories,
 } from '../utils/certificateLayout';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
   DEFAULT_CERTIFICATE_DESIGN,
   DEFAULT_RECOMMENDED_SANDBOX_DAYS,
@@ -130,6 +135,7 @@ import {
   userDirectlyAssignedToMunicipality,
 } from '../utils/staffScopeUtils';
 import {
+  buildCertificateVerificationUrl,
   computeCertificateExpiryIso,
   normalizeValidityDays,
 } from '../utils/certificateVerification';
@@ -615,6 +621,25 @@ interface IUPODContextValue {
     certType: CertificateType,
     snapshot: ReleasedCertificateSnapshot
   ) => Promise<{ success: boolean; couple?: CoupleRecord; error?: string }>;
+  amendAndReissueCoupleCertificates: (
+    coupleId: string,
+    payload: {
+      groomName: string;
+      brideName: string;
+      groomBirthDate: string;
+      brideBirthDate: string;
+      groomAddress: string;
+      brideAddress: string;
+      reason: string;
+    }
+  ) => Promise<{
+    success: boolean;
+    couple?: CoupleRecord;
+    reissuedTypes?: CertificateType[];
+    mandatoryPmcTriggered?: boolean;
+    changedFields?: CertificateFieldChange[];
+    error?: string;
+  }>;
 }
 
 const IUPODContext = createContext<IUPODContextValue | undefined>(undefined);
@@ -5675,6 +5700,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true, couple: updated };
   };
 
+
   const updateCoupleCertificateCustomization = async (
     coupleId: string,
     certType: CertificateType,
@@ -5746,6 +5772,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true, couple: updated };
   };
 
+
   const revokeCoupleCertificate = async (
     coupleId: string,
     reason: string,
@@ -5799,6 +5826,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true, couple: updated };
   };
 
+
   const reinstateCoupleCertificate = async (
     coupleId: string,
     certType: CertificateType = 'orientation'
@@ -5841,6 +5869,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAllCouples((prev) => prev.map((c) => (c.id === coupleId ? updated : c)));
     return { success: true, couple: updated };
   };
+
 
   const markCertificatePrinted = async (
     coupleId: string,
@@ -5891,6 +5920,483 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (error) return { success: false, error };
     setAllCouples((prev) => prev.map((c) => (c.id === coupleId ? updated : c)));
     return { success: true, couple: updated };
+  };
+
+  /**
+   * Post-issuance Certificate Correction & Reissue (Strictly Municipal Encoder ONLY).
+   * - Updates Groom & Bride Name, Birthday (recomputing age strictly on PMOC schedule date),
+   *   and Address across ALL applicant records (labels, Part 1 answers, reports, Q&A).
+   * - Archives the prior active PMO & PMC certificate(s) as SUPERSEDED inside `previousCertificates`
+   *   with frozen visual snapshots, mandatory reason, encoder name, and timestamp.
+   * - Issues fresh amended certificate(s) with `-R1`/`-R2` control numbers and new QR verification hashes
+   *   stacked right on top of the old certificate(s).
+   * - If a birthday correction drops either partner's schedule-date age to <=25 (and they have no PMC cert yet),
+   *   automatically queues them for Mandatory Afternoon PMC and updates the session track.
+   */
+  const amendAndReissueCoupleCertificates = async (
+    coupleId: string,
+    payload: {
+      groomName: string;
+      brideName: string;
+      groomBirthDate: string;
+      brideBirthDate: string;
+      groomAddress: string;
+      brideAddress: string;
+      reason: string;
+    }
+  ): Promise<{
+    success: boolean;
+    couple?: CoupleRecord;
+    reissuedTypes?: CertificateType[];
+    mandatoryPmcTriggered?: boolean;
+    changedFields?: CertificateFieldChange[];
+    error?: string;
+  }> => {
+    // Strictly Municipal Encoder ONLY (even Super Admin / Assistant / Supervisor cannot perform this)
+    if (!currentUser || currentUser.role !== 'municipal_encoder') {
+      return {
+        success: false,
+        error:
+          'Strictly Restricted: Only the assigned Municipal Encoder can perform post-issuance certificate corrections and reissues.',
+      };
+    }
+
+    const couple = allCouples.find((c) => c.id === coupleId);
+    if (!couple) return { success: false, error: 'Couple record not found.' };
+    if (!canOperateAsEncoderInMunicipality(couple.municipalityId)) {
+      return {
+        success: false,
+        error: 'You can only correct and reissue certificates for couples in your assigned municipality.',
+      };
+    }
+
+    const cleanReason = payload.reason.trim();
+    if (cleanReason.length < 5) {
+      return {
+        success: false,
+        error: 'Please state a clear Correction Reason (at least 5 characters) before reissuing.',
+      };
+    }
+
+    const cleanGroomName = payload.groomName.trim();
+    const cleanBrideName = payload.brideName.trim();
+    if (!cleanGroomName || !cleanBrideName) {
+      return { success: false, error: 'Both Groom Name and Bride Name are required.' };
+    }
+
+    const cleanGroomDob = payload.groomBirthDate.trim();
+    const cleanBrideDob = payload.brideBirthDate.trim();
+    if (cleanGroomDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanGroomDob)) {
+      return { success: false, error: 'Groom Birthday must be a valid date.' };
+    }
+    if (cleanBrideDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanBrideDob)) {
+      return { success: false, error: 'Bride Birthday must be a valid date.' };
+    }
+
+    const cleanGroomAddress = payload.groomAddress.trim();
+    const cleanBrideAddress = payload.brideAddress.trim();
+
+    const activePmo =
+      couple.orientationCertificate && !couple.orientationCertificate.revokedAt
+        ? couple.orientationCertificate
+        : couple.certificate &&
+          !couple.certificate.revokedAt &&
+          couple.certificate.certificateType !== 'counseling'
+        ? couple.certificate
+        : undefined;
+    const activePmc =
+      couple.counselingCertificate && !couple.counselingCertificate.revokedAt
+        ? couple.counselingCertificate
+        : couple.certificate &&
+          !couple.certificate.revokedAt &&
+          couple.certificate.certificateType === 'counseling'
+        ? couple.certificate
+        : undefined;
+
+    if (!activePmo && !activePmc) {
+      return {
+        success: false,
+        error: 'No active issued certificate was found to amend and reissue for this couple.',
+      };
+    }
+
+    const muni = municipalities.find((m) => m.id === couple.municipalityId) || null;
+    const assignedSession =
+      allSessions.find((s) => s.id === couple.scheduledSessionId) ||
+      allSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
+      null;
+    const muniForm =
+      forms.find((f) => f.municipalityId === couple.municipalityId) ||
+      forms.find((f) => f.municipalityId === 'all') ||
+      activeForm;
+    const formFields = muniForm?.fields || [];
+    const design = muni?.certificateDesign || DEFAULT_CERTIFICATE_DESIGN;
+    const muniCounselors = counselors.filter((c) => c.municipalityId === couple.municipalityId);
+
+    // Resolve BEFORE values for clean audit diff
+    const beforeData = resolveCoupleCertificateData({
+      couple,
+      formFields,
+      municipality: muni,
+      design,
+      certType: activePmo ? 'orientation' : 'counseling',
+      session: assignedSession,
+      issuedCert: activePmo || activePmc || null,
+      signatories: [],
+      isSandboxCert: Boolean(couple.isSandbox),
+    });
+
+    const changedFields: CertificateFieldChange[] = [];
+    const normStr = (v?: string) => (v || '').trim();
+    if (normStr(beforeData.groomName) !== cleanGroomName) {
+      changedFields.push({
+        field: 'Groom Name',
+        before: normStr(beforeData.groomName) || '—',
+        after: cleanGroomName,
+      });
+    }
+    if (normStr(beforeData.brideName) !== cleanBrideName) {
+      changedFields.push({
+        field: 'Bride Name',
+        before: normStr(beforeData.brideName) || '—',
+        after: cleanBrideName,
+      });
+    }
+    if (cleanGroomDob && normStr(beforeData.groomBirthDate) !== cleanGroomDob) {
+      changedFields.push({
+        field: 'Groom Birthday',
+        before: beforeData.groomBirthDate ? formatDateMmDdYyyy(beforeData.groomBirthDate) : '—',
+        after: formatDateMmDdYyyy(cleanGroomDob),
+      });
+    }
+    if (cleanBrideDob && normStr(beforeData.brideBirthDate) !== cleanBrideDob) {
+      changedFields.push({
+        field: 'Bride Birthday',
+        before: beforeData.brideBirthDate ? formatDateMmDdYyyy(beforeData.brideBirthDate) : '—',
+        after: formatDateMmDdYyyy(cleanBrideDob),
+      });
+    }
+    if (cleanGroomAddress && normStr(beforeData.groomAddress) !== cleanGroomAddress) {
+      changedFields.push({
+        field: 'Groom Address',
+        before: normStr(beforeData.groomAddress) || '—',
+        after: cleanGroomAddress,
+      });
+    }
+    if (cleanBrideAddress && normStr(beforeData.brideAddress) !== cleanBrideAddress) {
+      changedFields.push({
+        field: 'Bride Address',
+        before: normStr(beforeData.brideAddress) || '—',
+        after: cleanBrideAddress,
+      });
+    }
+
+    if (changedFields.length === 0) {
+      return {
+        success: false,
+        error: 'Please edit at least one field (Name, Birthday, or Address) before reissuing.',
+      };
+    }
+
+    // Recompute ages strictly based on the PMOC schedule date
+    const refDateIso =
+      assignedSession?.date && /^\d{4}-\d{2}-\d{2}$/.test(assignedSession.date)
+        ? assignedSession.date
+        : null;
+    const ageRefDate = refDateIso ? new Date(`${refDateIso}T12:00:00+08:00`) : new Date();
+    const computedGroomAge = cleanGroomDob ? calculateAgeOnDate(cleanGroomDob, ageRefDate) : null;
+    const computedBrideAge = cleanBrideDob ? calculateAgeOnDate(cleanBrideDob, ageRefDate) : null;
+
+    const part1Fields = formFields.filter((f) => getFieldStage(f) === 'part1_pre_intake');
+    const birthFieldIds = part1Fields
+      .filter(
+        (f) =>
+          f.type === 'date_birthdate_auto_age' ||
+          /birth\s*date|date\s+of\s+birth|\bdob\b/i.test(f.label || '')
+      )
+      .map((f) => f.id);
+
+    const addressFields = part1Fields
+      .filter(
+        (f) =>
+          (f.type === 'address_ph_foreign' || /\baddress\b|\bresidence\b/i.test(f.label || '')) &&
+          !/planned|after\s*marriage|future/i.test(f.label || '')
+      )
+      .sort((a, b) => {
+        const score = (f: FormQuestionField) => {
+          const lbl = (f.label || '').toLowerCase();
+          if (lbl.includes('current') || lbl.includes('residential') || lbl.includes('present')) return 0;
+          if (f.type === 'address_ph_foreign') return 1;
+          return 2;
+        };
+        return score(a) - score(b);
+      });
+    const primaryAddressFieldId = addressFields[0]?.id;
+
+    const fullNameFieldIds = part1Fields
+      .filter(
+        (f) =>
+          f.type === 'text' &&
+          /\b(full\s*name|complete\s*name|your\s*name|applicant\s*name)\b/i.test(f.label || '') &&
+          !/mother|father|parent|emergency|guardian|counselor|facebook|fb/i.test(f.label || '')
+      )
+      .map((f) => f.id);
+
+    const nextGroomAnswers: Record<string, any> = { ...(couple.intake.groomAnswers || {}) };
+    const nextBrideAnswers: Record<string, any> = { ...(couple.intake.brideAnswers || {}) };
+
+    if (cleanGroomDob) {
+      nextGroomAnswers.__birthDate = cleanGroomDob;
+      for (const fid of birthFieldIds) nextGroomAnswers[fid] = cleanGroomDob;
+      for (const key of Object.keys(nextGroomAnswers)) {
+        if (
+          /birth|dob|bday/i.test(key) &&
+          typeof nextGroomAnswers[key] === 'string' &&
+          /^\d{4}-\d{2}-\d{2}/.test(nextGroomAnswers[key].trim())
+        ) {
+          nextGroomAnswers[key] = cleanGroomDob;
+        }
+      }
+    }
+    if (cleanBrideDob) {
+      nextBrideAnswers.__birthDate = cleanBrideDob;
+      for (const fid of birthFieldIds) nextBrideAnswers[fid] = cleanBrideDob;
+      for (const key of Object.keys(nextBrideAnswers)) {
+        if (
+          /birth|dob|bday/i.test(key) &&
+          typeof nextBrideAnswers[key] === 'string' &&
+          /^\d{4}-\d{2}-\d{2}/.test(nextBrideAnswers[key].trim())
+        ) {
+          nextBrideAnswers[key] = cleanBrideDob;
+        }
+      }
+    }
+    if (cleanGroomAddress) {
+      if (primaryAddressFieldId) nextGroomAnswers[primaryAddressFieldId] = cleanGroomAddress;
+      else nextGroomAnswers.__currentAddress = cleanGroomAddress;
+    }
+    if (cleanBrideAddress) {
+      if (primaryAddressFieldId) nextBrideAnswers[primaryAddressFieldId] = cleanBrideAddress;
+      else nextBrideAnswers.__currentAddress = cleanBrideAddress;
+    }
+    for (const fid of fullNameFieldIds) {
+      nextGroomAnswers[fid] = cleanGroomName;
+      nextBrideAnswers[fid] = cleanBrideName;
+    }
+
+    const finalGroomAge = computedGroomAge !== null ? computedGroomAge : couple.groomAge;
+    const finalBrideAge = computedBrideAge !== null ? computedBrideAge : couple.brideAge;
+    const isNowMandatoryPmc =
+      (typeof finalGroomAge === 'number' && finalGroomAge <= 25) ||
+      (typeof finalBrideAge === 'number' && finalBrideAge <= 25);
+    const mandatoryPmcTriggered = Boolean(isNowMandatoryPmc && !activePmc);
+
+    const prevAtt = couple.intake.sessionAttendance;
+    const nextSessionAttendance: CoupleSessionAttendance | undefined = mandatoryPmcTriggered
+      ? {
+          orientationAttended: Boolean(prevAtt?.orientationAttended ?? true),
+          orientationAttendedAt: prevAtt?.orientationAttendedAt,
+          orientationVerifiedBy: prevAtt?.orientationVerifiedBy,
+          counselingAssigned: true,
+          counselingAttended: Boolean(prevAtt?.counselingAttended),
+          counselingAttendedAt: prevAtt?.counselingAttendedAt,
+          counselingVerifiedBy: prevAtt?.counselingVerifiedBy,
+          attendanceNotes: prevAtt?.attendanceNotes,
+        }
+      : prevAtt;
+
+    const nowIso = new Date().toISOString();
+    const baseUpdatedCouple: CoupleRecord = {
+      ...couple,
+      groomLabel: cleanGroomName,
+      brideLabel: cleanBrideName,
+      groomAge: finalGroomAge,
+      brideAge: finalBrideAge,
+      intake: {
+        ...couple.intake,
+        groomName: cleanGroomName,
+        brideName: cleanBrideName,
+        groomAnswers: nextGroomAnswers,
+        brideAnswers: nextBrideAnswers,
+        sessionAttendance: nextSessionAttendance,
+      },
+      updatedAt: nowIso,
+    };
+
+    const buildSnapshotForCert = (
+      targetCouple: CoupleRecord,
+      certType: CertificateType,
+      cert: IssuedCertificate
+    ): ReleasedCertificateSnapshot => {
+      const layout =
+        cert.customLayoutOverride || getEffectiveCertificateLayout(design, certType, muni?.name);
+      const signatories = resolveInitialCertificateSignatories({
+        certType,
+        session: assignedSession,
+        municipalityCounselors: muniCounselors,
+        allCounselors: counselors,
+        issuedCert: cert,
+      });
+      const isSandboxCert = Boolean(
+        cert.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      );
+      const coupleData = resolveCoupleCertificateData({
+        couple: targetCouple,
+        formFields,
+        municipality: muni,
+        design,
+        certType,
+        session: assignedSession,
+        issuedCert: cert,
+        signatories,
+        isSandboxCert,
+      });
+      return {
+        layout,
+        logoUrls: [
+          muni?.logoUrl || undefined,
+          design.additionalLogoUrls?.[0] || undefined,
+          design.additionalLogoUrls?.[1] || undefined,
+        ],
+        municipalityName: muni?.name || 'Iloilo',
+        municipalityProvince: muni?.province || 'Iloilo',
+        municipalityDistrict: muni?.district || '',
+        municipalityLogoUrl: muni?.logoUrl,
+        coupleData,
+        signatories,
+        verificationUrl: buildCertificateVerificationUrl({
+          controlNumber: cert.controlNumber,
+          verificationHash: cert.verificationHash,
+        }),
+        isSandboxCert,
+      };
+    };
+
+    const buildAmendedCert = (
+      existing: IssuedCertificate,
+      certType: CertificateType
+    ): IssuedCertificate => {
+      const prevVersion = existing.versionNumber || 1;
+      const nextVersion = prevVersion + 1;
+      const baseControl = existing.controlNumber.replace(/-R\d+$/i, '');
+      const newControlNumber = `${baseControl}-R${nextVersion - 1}`;
+      const isSandboxCert = Boolean(
+        existing.isSandbox || existing.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      );
+      const randomToken = `${Math.random().toString(36).substring(2, 6)}${Math.random()
+        .toString(36)
+        .substring(2, 6)}`
+        .toUpperCase()
+        .slice(0, 8);
+      const newVerificationHash = isSandboxCert ? `SBX-${randomToken}` : randomToken;
+
+      // Freeze the prior version's snapshot BEFORE discarding nested previousCertificates
+      const { previousCertificates: priorStack = [], ...existingFlat } = existing;
+      const frozenOldSnapshot =
+        existingFlat.printedSnapshot || buildSnapshotForCert(couple, certType, existingFlat);
+
+      const archivedOldCert: IssuedCertificate = {
+        ...existingFlat,
+        certificateType: certType,
+        versionNumber: prevVersion,
+        printedSnapshot: frozenOldSnapshot,
+        supersededAt: nowIso,
+        supersededBy: currentUser.name,
+        supersededReason: cleanReason,
+        supersededByControlNumber: newControlNumber,
+      };
+
+      const validityDays =
+        existing.validityDays !== undefined
+          ? normalizeValidityDays(existing.validityDays)
+          : normalizeValidityDays(muni?.certificateDesign?.validityDays);
+      const expiresAt =
+        existing.expiresAt !== undefined
+          ? existing.expiresAt
+          : computeCertificateExpiryIso(existing.issuedAt || nowIso, validityDays);
+
+      const nextCertDraft: IssuedCertificate = {
+        certificateType: certType,
+        controlNumber: newControlNumber,
+        issuedAt: nowIso,
+        issuedBy: currentUser.name,
+        verificationHash: newVerificationHash,
+        validityDays,
+        expiresAt,
+        signatoriesSnapshot: existing.signatoriesSnapshot,
+        customLayoutOverride: existing.customLayoutOverride,
+        isSandbox: isSandboxCert,
+        versionNumber: nextVersion,
+        amendedFromControlNumber: existing.controlNumber,
+        amendmentReason: cleanReason,
+        amendedBy: currentUser.name,
+        amendedAt: nowIso,
+        amendedFields: changedFields,
+        printedAt: existing.printedAt ? nowIso : undefined,
+        printedBy: existing.printedAt ? currentUser.name : undefined,
+        previousCertificates: [archivedOldCert, ...priorStack],
+      };
+
+      const freshSnapshot = buildSnapshotForCert(baseUpdatedCouple, certType, nextCertDraft);
+      return {
+        ...nextCertDraft,
+        printedSnapshot: existing.printedAt ? freshSnapshot : undefined,
+      };
+    };
+
+    const reissuedTypes: CertificateType[] = [];
+    let nextOrientationCert = couple.orientationCertificate;
+    let nextCounselingCert = couple.counselingCertificate;
+
+    if (activePmo) {
+      nextOrientationCert = buildAmendedCert(activePmo, 'orientation');
+      reissuedTypes.push('orientation');
+    }
+    if (activePmc) {
+      nextCounselingCert = buildAmendedCert(activePmc, 'counseling');
+      reissuedTypes.push('counseling');
+    }
+
+    const updatedCouple: CoupleRecord = {
+      ...baseUpdatedCouple,
+      status: 'Certificate Issued',
+      certificate: nextOrientationCert || nextCounselingCert || couple.certificate,
+      orientationCertificate: nextOrientationCert,
+      counselingCertificate: nextCounselingCert,
+    };
+
+    const { error } = await upsertCoupleRemote(updatedCouple);
+    if (error) return { success: false, error };
+
+    const nextCouplesList = allCouples.map((c) => (c.id === coupleId ? updatedCouple : c));
+    setAllCouples(nextCouplesList);
+
+    // Recompute assigned session track automatically if birthday edit triggered Mandatory PMC (<=25)
+    if (assignedSession) {
+      const nextTrack = resolveAutoSessionTrack(
+        assignedSession.date,
+        assignedSession.enrolledCoupleIds,
+        nextCouplesList
+      );
+      if (nextTrack !== assignedSession.track) {
+        const updatedSession: PMOCSession = {
+          ...assignedSession,
+          track: nextTrack,
+        };
+        await upsertSessionRemote(updatedSession);
+        setAllSessions((prev) =>
+          prev.map((s) => (s.id === updatedSession.id ? updatedSession : s))
+        );
+      }
+    }
+
+    return {
+      success: true,
+      couple: updatedCouple,
+      reissuedTypes,
+      mandatoryPmcTriggered,
+      changedFields,
+    };
   };
 
   const applySandboxConfigLocally = (cfg: SandboxConfig) => {
@@ -6548,6 +7054,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         revokeCoupleCertificate,
         reinstateCoupleCertificate,
         markCertificatePrinted,
+        amendAndReissueCoupleCertificates,
         consolidatedReportTemplate,
         saveConsolidatedReportTemplate: async (template: ConsolidatedReportTemplate) => {
           if (currentUser?.role !== 'super_admin') {

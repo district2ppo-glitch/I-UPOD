@@ -3,6 +3,7 @@ import {
   getBarangaysByMunicipality,
   getMunicipalitiesByProvince,
 } from '@aivangogh/ph-address';
+import { extractSafeForeignCountry } from '../utils/urbanRuralUtils';
 
 export const ILOILO_PROVINCE_PSGC = '0603000000';
 
@@ -352,8 +353,8 @@ export function getAddressAnalyticsLabels(
   }
 
   if (parsed.locationKind === 'foreign' || parsed.residency === 'foreign') {
-    const txt = (parsed.foreignAddress || '').trim();
-    const label = txt ? `Foreign: ${txt}` : 'Foreign / Abroad';
+    const country = extractSafeForeignCountry(parsed.foreignAddress);
+    const label = country === 'Foreign / Abroad' ? 'Foreign / Abroad' : `${country} (Abroad)`;
     return {
       municipalityLabel: label,
       barangayLabel: label,
@@ -387,7 +388,12 @@ export function getAddressAnalyticsLabels(
     };
   }
 
-  const prov = (parsed.provinceOrCity || '').trim() || 'Other PH';
+  const rawProv = (parsed.provinceOrCity || '').trim();
+  const provParts = rawProv
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p && !/^philippines$/i.test(p));
+  const prov = provParts[provParts.length - 1] || rawProv || 'Other PH Province';
   return {
     municipalityLabel: prov,
     barangayLabel: prov,

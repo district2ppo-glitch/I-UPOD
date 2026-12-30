@@ -155,6 +155,11 @@ function mapMunicipalityFromRow(row: any): Municipality {
             typeof _applicantGuide.requireAtLeastOneResident === 'boolean'
               ? _applicantGuide.requireAtLeastOneResident
               : true,
+          urbanRuralOverrides:
+            _applicantGuide.urbanRuralOverrides &&
+            typeof _applicantGuide.urbanRuralOverrides === 'object'
+              ? _applicantGuide.urbanRuralOverrides
+              : undefined,
         }
       : defaults;
 

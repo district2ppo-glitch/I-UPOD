@@ -24,11 +24,18 @@ import {
   resolveInitialCertificateSignatories,
 } from '../utils/certificateLayout';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import {
+  AlertTriangle,
+  ArrowRight,
   Calendar,
+  CheckCircle2,
   FileBadge2,
   FlaskConical,
+  History,
+  Layers,
   Maximize2,
+  Pencil,
   Printer,
   QrCode,
   Search,
@@ -105,11 +112,14 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     visibleMunicipalities,
     activeMunicipalityId,
     isSuperAdmin,
+    isMunicipalEncoder,
+    canOperateAsEncoderInMunicipality,
     couples,
     sessions,
     counselors,
     forms,
     activeForm,
+    amendAndReissueCoupleCertificates,
   } = useIUPOD();
 
   const prefersReducedMotion = useReducedMotion();
@@ -119,6 +129,11 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [enlargedEntryId, setEnlargedEntryId] = useState<string | null>(null);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
+  const [correctingEntry, setCorrectingEntry] = useState<ReleasedCertificateEntry | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<{
+    type: 'ok' | 'warn';
+    text: string;
+  } | null>(null);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
@@ -307,15 +322,22 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     };
   }, [allReleasedEntries, availableMonths]);
 
-  // Generate QR data URLs for visible released certificates
+  // Generate QR data URLs for visible released certificates AND their superseded version stacks
   useEffect(() => {
-    const urlsNeeded = Array.from(
-      new Set(
-        filteredEntries
-          .map((e) => e.snapshot.verificationUrl)
-          .filter((url) => Boolean(url) && !qrMap[url])
-      )
-    );
+    const rawUrls: string[] = [];
+    for (const e of filteredEntries) {
+      if (e.snapshot.verificationUrl) rawUrls.push(e.snapshot.verificationUrl);
+      for (const oldCert of e.cert.previousCertificates || []) {
+        const oldUrl =
+          oldCert.printedSnapshot?.verificationUrl ||
+          buildCertificateVerificationUrl({
+            controlNumber: oldCert.controlNumber,
+            verificationHash: oldCert.verificationHash,
+          });
+        if (oldUrl) rawUrls.push(oldUrl);
+      }
+    }
+    const urlsNeeded = Array.from(new Set(rawUrls.filter((url) => Boolean(url) && !qrMap[url])));
     if (urlsNeeded.length === 0) return;
 
     let cancelled = false;
@@ -369,6 +391,34 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Archive Amendment / Reissue Feedback Banner */}
+      {archiveNotice && (
+        <div
+          className={`no-print rounded-xl border px-4 py-3 text-xs flex items-center justify-between gap-3 ${
+            archiveNotice.type === 'warn'
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {archiveNotice.type === 'warn' ? (
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            )}
+            <span className="font-semibold leading-snug">{archiveNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setArchiveNotice(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Header & KPI Strip */}
       <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -489,14 +539,22 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             const paperSpec =
               PAPER_SIZE_SPECS[entry.snapshot.layout.paperSize] || PAPER_SIZE_SPECS.a4;
             const qrUrl = qrMap[entry.snapshot.verificationUrl] || '';
+            const prevCount = entry.cert.previousCertificates?.length || 0;
+            const versionNum = entry.cert.versionNumber || prevCount + 1;
 
             return (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => setEnlargedEntryId(entry.id)}
-                className="group bg-white border border-slate-200 hover:border-slate-400 rounded-xl overflow-hidden text-left transition cursor-pointer flex flex-col focus:outline-none focus:ring-2 focus:ring-slate-900/20"
-              >
+              <div key={entry.id} className="relative flex flex-col">
+                {prevCount > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute -bottom-1.5 inset-x-2 h-full rounded-xl bg-amber-50 border border-amber-300/80 shadow-2xs pointer-events-none"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEnlargedEntryId(entry.id)}
+                  className="relative group bg-white border border-slate-200 hover:border-slate-400 rounded-xl overflow-hidden text-left transition cursor-pointer flex flex-col flex-1 focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+                >
                 {/* Miniature Actual Certificate Face */}
                 <div className="relative bg-slate-100/90 border-b border-slate-200 p-3 w-full aspect-[4/3] flex items-center justify-center overflow-hidden">
                   <div className="w-full h-full flex items-center justify-center pointer-events-none">
@@ -517,11 +575,20 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                     />
                   </div>
 
+                  {prevCount > 0 && (
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-sm">
+                      <Layers className="w-3 h-3" />
+                      <span>
+                        Amended v{versionNum} · {prevCount + 1} stacked
+                      </span>
+                    </span>
+                  )}
+
                   {/* Hover / Mobile Tap Enlarge Cue */}
                   <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/15 transition-colors flex items-end justify-end p-2.5">
                     <span className="opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity bg-slate-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 shadow-sm">
                       <Maximize2 className="w-3 h-3" />
-                      <span>View Certificate</span>
+                      <span>{prevCount > 0 ? 'View Stacked Versions' : 'View Certificate'}</span>
                     </span>
                   </div>
                 </div>
@@ -560,7 +627,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                     </span>
                   </div>
                 </div>
-              </button>
+                </button>
+              </div>
             );
           })}
         </div>
@@ -620,13 +688,30 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {isMunicipalEncoder &&
+                    canOperateAsEncoderInMunicipality(enlargedEntry.couple.municipalityId) && (
+                      <button
+                        type="button"
+                        onClick={() => setCorrectingEntry(enlargedEntry)}
+                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-2xs"
+                        title="Encoder-only: Correct applicant Name, Birthday or Address and reissue new certificate on top of the old one"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Correct &amp; Reissue</span>
+                      </button>
+                    )}
+
                   <button
                     type="button"
                     onClick={() => window.print()}
                     className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>Reprint Official Copy</span>
+                    <span>
+                      {(enlargedEntry.cert.previousCertificates?.length || 0) > 0
+                        ? 'Print Latest Amended Copy'
+                        : 'Reprint Official Copy'}
+                    </span>
                   </button>
 
                   {onOpenVerifyCertificate && (
@@ -667,8 +752,49 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                 </div>
               )}
 
-              {/* Full-Scale Frozen Certificate Face */}
-              <div className="flex-1 overflow-auto p-4 bg-slate-100">
+              {/* Full-Scale Active Certificate on TOP + Superseded Previous Versions Stacked Underneath */}
+              <div className="flex-1 overflow-auto p-4 bg-slate-100 space-y-6">
+                {(enlargedEntry.cert.previousCertificates?.length || 0) > 0 && (
+                  <div className="no-print rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                        <span>
+                          ACTIVE AMENDED CERTIFICATE · v
+                          {enlargedEntry.cert.versionNumber ||
+                            (enlargedEntry.cert.previousCertificates?.length || 0) + 1}{' '}
+                          (Current Official Copy on Top)
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-mono-tabular font-semibold text-emerald-800">
+                        Amended {formatVerificationDate(enlargedEntry.cert.amendedAt)}
+                        {enlargedEntry.cert.amendedBy ? ` by ${enlargedEntry.cert.amendedBy}` : ''}
+                      </span>
+                    </div>
+                    {enlargedEntry.cert.amendmentReason && (
+                      <p className="text-xs text-emerald-900">
+                        <strong>Reason for Correction:</strong> {enlargedEntry.cert.amendmentReason}
+                      </p>
+                    )}
+                    {enlargedEntry.cert.amendedFields &&
+                      enlargedEntry.cert.amendedFields.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {enlargedEntry.cert.amendedFields.map((ch, idx) => (
+                            <span
+                              key={`${ch.field}-${idx}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-[11px] text-slate-700"
+                            >
+                              <strong className="text-slate-900">{ch.field}:</strong>
+                              <span className="line-through text-rose-700">{ch.before}</span>
+                              <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span className="font-semibold text-emerald-800">{ch.after}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
+
                 <CertificateCanvasEditor
                   layout={enlargedEntry.snapshot.layout}
                   municipality={enlargedEntry.snapshotMunicipality}
@@ -683,11 +809,166 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                   onSelectBlock={() => {}}
                   onUpdateBlock={() => {}}
                 />
+
+                {/* SUPERSEDED PREVIOUS CERTIFICATE(S) STACKED DIRECTLY UNDERNEATH (never printed) */}
+                {(enlargedEntry.cert.previousCertificates?.length || 0) > 0 && (
+                  <div className="no-print space-y-4 pt-4 border-t-2 border-dashed border-slate-300">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase tracking-wide">
+                      <History className="w-4 h-4 text-amber-700" />
+                      <span>
+                        Superseded Previous Certificate(s) · Archived Below Current Copy (
+                        {enlargedEntry.cert.previousCertificates!.length})
+                      </span>
+                    </div>
+
+                    {enlargedEntry.cert.previousCertificates!.map((oldCert, oldIdx) => {
+                      const oldSnap =
+                        oldCert.printedSnapshot ||
+                        buildFallbackSnapshot(
+                          enlargedEntry.couple,
+                          enlargedEntry.certType,
+                          oldCert
+                        );
+                      const oldMuni = buildSnapshotMunicipality(
+                        enlargedEntry.couple.municipalityId,
+                        oldSnap
+                      );
+                      const oldQr = qrMap[oldSnap.verificationUrl] || '';
+                      const oldVersion =
+                        oldCert.versionNumber ||
+                        enlargedEntry.cert.previousCertificates!.length - oldIdx;
+
+                      return (
+                        <div
+                          key={`${oldCert.controlNumber}-${oldIdx}`}
+                          className="rounded-2xl border-2 border-amber-300 bg-white overflow-hidden shadow-xs"
+                        >
+                          <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase tracking-wider">
+                                  SUPERSEDED · v{oldVersion}
+                                </span>
+                                <span className="font-mono-tabular font-bold text-slate-900">
+                                  {oldCert.controlNumber}
+                                </span>
+                                {oldCert.supersededByControlNumber && (
+                                  <span className="text-[11px] text-slate-600">
+                                    → Replaced by{' '}
+                                    <strong className="font-mono-tabular text-slate-900">
+                                      {oldCert.supersededByControlNumber}
+                                    </strong>
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-amber-950">
+                                <strong>Reason:</strong> {oldCert.supersededReason || 'Amended by Encoder'}
+                                {oldCert.supersededAt
+                                  ? ` · Superseded ${formatVerificationDate(oldCert.supersededAt)}`
+                                  : ''}
+                                {oldCert.supersededBy ? ` by ${oldCert.supersededBy}` : ''}
+                              </p>
+                            </div>
+
+                            {onOpenVerifyCertificate && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ctrl = oldCert.controlNumber;
+                                  const h = oldCert.verificationHash;
+                                  setEnlargedEntryId(null);
+                                  onOpenVerifyCertificate(ctrl, h);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                                <span>Check Superseded QR</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="relative p-4 bg-slate-100/80 opacity-85">
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden"
+                            >
+                              <span className="text-4xl sm:text-6xl font-black tracking-[0.22em] text-rose-600/20 -rotate-18 border-4 border-rose-600/20 px-6 py-2 rounded-xl select-none">
+                                SUPERSEDED
+                              </span>
+                            </div>
+                            <CertificateCanvasEditor
+                              layout={oldSnap.layout}
+                              municipality={oldMuni}
+                              logoUrls={oldSnap.logoUrls}
+                              coupleData={oldSnap.coupleData}
+                              signatories={oldSnap.signatories}
+                              issuedCert={oldCert}
+                              footerQrDataUrl={oldQr}
+                              isSandboxCert={Boolean(oldSnap.isSandboxCert)}
+                              readOnly={true}
+                              selectedBlockId={null}
+                              onSelectBlock={() => {}}
+                              onUpdateBlock={() => {}}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Encoder-Only Post-Issuance Correction & Reissue Modal */}
+      {correctingEntry && (() => {
+        const cp = correctingEntry.couple;
+        const muni = muniById.get(cp.municipalityId) || null;
+        const cpSession =
+          (cp.scheduledSessionId ? sessions.find((s) => s.id === cp.scheduledSessionId) : null) ||
+          sessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) ||
+          null;
+        const matchedForm =
+          forms.find((f) => f.municipalityId === cp.municipalityId) ||
+          forms.find((f) => f.municipalityId === 'all') ||
+          activeForm;
+
+        return (
+          <CorrectReissueCertificateModal
+            couple={cp}
+            session={cpSession}
+            municipality={muni}
+            formFields={matchedForm?.fields || []}
+            onClose={() => setCorrectingEntry(null)}
+            onSubmit={(payload) => amendAndReissueCoupleCertificates(cp.id, payload)}
+            onSuccess={({ couple: updatedCp, reissuedTypes, mandatoryPmcTriggered }) => {
+              const newCert =
+                correctingEntry.certType === 'counseling'
+                  ? updatedCp.counselingCertificate
+                  : updatedCp.orientationCertificate || updatedCp.certificate;
+              if (newCert) {
+                setEnlargedEntryId(
+                  `${updatedCp.id}-${correctingEntry.certType}-${newCert.controlNumber}`
+                );
+              }
+              const trackSummary =
+                reissuedTypes.length === 2
+                  ? 'both PMO & PMC Certificates'
+                  : reissuedTypes[0] === 'counseling'
+                  ? 'PMC Certificate'
+                  : 'PMO Certificate';
+              setArchiveNotice({
+                type: mandatoryPmcTriggered ? 'warn' : 'ok',
+                text: mandatoryPmcTriggered
+                  ? `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel} (${newCert?.controlNumber || ''}). WARNING: Corrected age on schedule date is ≤25 — couple was automatically queued for Mandatory Afternoon PMC in PMOC Hub!`
+                  : `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel} (${newCert?.controlNumber || ''}). The previous copy is archived as SUPERSEDED below the new copy.`,
+              });
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

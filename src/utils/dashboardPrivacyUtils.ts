@@ -17,6 +17,10 @@ import {
   getMatrixConfig,
   parseMatrixAnswerValue,
 } from './pmocUtils.js';
+import {
+  classifyAddressUrbanRural,
+  sanitizeAddressForDashboard,
+} from './urbanRuralUtils.js';
 
 /**
  * Returns the active (non-revoked) PMO (Orientation) certificate for a couple, if issued.
@@ -106,10 +110,13 @@ export function isSensitivePiiQuestion(
   if (!field) return true;
   if (
     field.type === 'phone_ph' ||
-    field.type === 'address_ph_foreign' ||
     field.type === 'date_birthdate_auto_age'
   ) {
     return true;
+  }
+  // Structured `address_ph_foreign` only collects Barangay/Municipality (or Province/Country) with zero street/house info
+  if (field.type === 'address_ph_foreign') {
+    return false;
   }
   const label = (field.label || '').trim();
   if (!label) return false;
@@ -128,7 +135,7 @@ export function isSensitivePiiQuestion(
  * - Protected PII fields are ALWAYS excluded (false).
  * - Explicit Form Builder checkbox (`includeInDashboard`) is strictly respected.
  * - For legacy fields where `includeInDashboard` has not been set yet:
- *   categorical/choice/scale/matrix/occupation/religion fields default to true;
+ *   categorical/choice/scale/matrix/occupation/religion/structured-address fields default to true;
  *   free-text/date/number fields default to false for privacy safety.
  */
 export function isQuestionIncludedInDashboard(
@@ -146,7 +153,8 @@ export function isQuestionIncludedInDashboard(
     field.type === 'scale_1_5' ||
     field.type === 'likert_matrix' ||
     field.type === 'occupation_sector' ||
-    field.type === 'religion_group'
+    field.type === 'religion_group' ||
+    field.type === 'address_ph_foreign'
   );
 }
 
@@ -303,6 +311,20 @@ export function buildPublicDashboardPayload(params: {
 
   const ageCounts = AGE_BRACKETS.map((b) => ({ label: b.label, groom: 0, bride: 0 }));
 
+  // Automatic Urban vs. Rural classification from Current Address (strictly 2 rows: Urban vs. Rural)
+  const part1AddressFields = (form?.fields || []).filter(
+    (f) => getFieldStage(f) === 'part1_pre_intake' && f.type === 'address_ph_foreign'
+  );
+  const currentAddressField =
+    part1AddressFields.find((f) => /current|present/i.test(f.label || '')) ||
+    part1AddressFields[0];
+  const urbanRural = {
+    urban: { groom: 0, bride: 0, total: 0 },
+    rural: { groom: 0, bride: 0, total: 0 },
+  };
+  const selectedMuniNameForAddr =
+    municipalityFilter !== 'all' ? muniMap.get(municipalityFilter)?.name || null : null;
+
   // Monthly trend uses the selected Year (or current year if 'all') and selected District/Muni scope
   const trendYear = yearFilter !== 'all' ? Number(yearFilter) : currentYear;
   const monthlyTrend = MONTH_SHORT_LABELS.map((label, idx) => ({
@@ -371,6 +393,35 @@ export function buildPublicDashboardPayload(params: {
       (typeof ages.brideAge === 'number' && ages.brideAge <= 25)
     ) {
       youthCouplesCount += 1;
+    }
+
+    if (currentAddressField) {
+      const gBag = cp.intake.groomAnswers || {};
+      const bBag = cp.intake.brideAnswers || {};
+      const gMeta =
+        gBag.__addressMeta && typeof gBag.__addressMeta === 'object'
+          ? gBag.__addressMeta[currentAddressField.id]
+          : undefined;
+      const bMeta =
+        bBag.__addressMeta && typeof bBag.__addressMeta === 'object'
+          ? bBag.__addressMeta[currentAddressField.id]
+          : undefined;
+      const gClass = classifyAddressUrbanRural(gBag[currentAddressField.id], gMeta, municipalities);
+      const bClass = classifyAddressUrbanRural(bBag[currentAddressField.id], bMeta, municipalities);
+      if (gClass === 'Urban') {
+        urbanRural.urban.groom += 1;
+        urbanRural.urban.total += 1;
+      } else if (gClass === 'Rural') {
+        urbanRural.rural.groom += 1;
+        urbanRural.rural.total += 1;
+      }
+      if (bClass === 'Urban') {
+        urbanRural.urban.bride += 1;
+        urbanRural.urban.total += 1;
+      } else if (bClass === 'Rural') {
+        urbanRural.rural.bride += 1;
+        urbanRural.rural.total += 1;
+      }
     }
   }
 
@@ -567,8 +618,36 @@ export function buildPublicDashboardPayload(params: {
           ? cp.intake.part2BrideAnswers || {}
           : cp.intake.brideAnswers || {};
 
-      const gLabels = extractAnswerLabels(gBag[field.id]);
-      const bLabels = extractAnswerLabels(bBag[field.id]);
+      const gLabels =
+        field.type === 'address_ph_foreign'
+          ? (() => {
+              const gMeta =
+                gBag.__addressMeta && typeof gBag.__addressMeta === 'object'
+                  ? gBag.__addressMeta[field.id]
+                  : undefined;
+              const safe = sanitizeAddressForDashboard(
+                gBag[field.id],
+                gMeta,
+                selectedMuniNameForAddr
+              );
+              return safe ? [safe] : [];
+            })()
+          : extractAnswerLabels(gBag[field.id]);
+      const bLabels =
+        field.type === 'address_ph_foreign'
+          ? (() => {
+              const bMeta =
+                bBag.__addressMeta && typeof bBag.__addressMeta === 'object'
+                  ? bBag.__addressMeta[field.id]
+                  : undefined;
+              const safe = sanitizeAddressForDashboard(
+                bBag[field.id],
+                bMeta,
+                selectedMuniNameForAddr
+              );
+              return safe ? [safe] : [];
+            })()
+          : extractAnswerLabels(bBag[field.id]);
 
       if (gLabels.length > 0) {
         groomResponses += 1;
@@ -657,6 +736,7 @@ export function buildPublicDashboardPayload(params: {
       part2CompletedCouples,
     },
     monthlyTrend,
+    urbanRural,
     ageBrackets: ageCounts,
     districtStats: Array.from(districtStatMap.values()).sort((a, b) =>
       a.district.localeCompare(b.district)

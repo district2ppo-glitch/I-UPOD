@@ -33,6 +33,7 @@ export const REPORT_TABLE_SOURCES: ReportTableSourceOption[] = [
   { id: 'crosstab:religion', kind: 'crosstab_table', label: '6. Religion / Faith (Male vs. Female)', category: 'Part 1 Crosstabs' },
   { id: 'crosstab:nationality', kind: 'crosstab_table', label: '7. Nationality (Male vs. Female)', category: 'Part 1 Crosstabs' },
   { id: 'crosstab:current_address', kind: 'crosstab_table', label: '8. Current Residence (Male vs. Female)', category: 'Part 1 Crosstabs' },
+  { id: 'crosstab:urban_rural', kind: 'crosstab_table', label: '8B. Place of Residence — Urban vs. Rural (Male vs. Female)', category: 'Part 1 Crosstabs' },
   { id: 'crosstab:planned_address', kind: 'crosstab_table', label: '9. Planned Address After Marriage', category: 'Part 1 Crosstabs' },
   { id: 'crosstab:desired_children', kind: 'crosstab_table', label: '10. Desired Number of Children', category: 'Part 1 Crosstabs' },
   { id: 'crosstab:fp_current_method', kind: 'crosstab_table', label: '11. FP Current Method Used', category: 'Part 1 Crosstabs' },
@@ -109,6 +110,12 @@ export const REPORT_MERGE_TOKENS: ReportTokenDescriptor[] = [
   { token: '{{civil_divorced_total}}', label: 'Civil Status: Divorced/Annulled (Total)', category: 'Crosstab Cells', isNumeric: true },
   { token: '{{income_no_income_total}}', label: 'Income: No Income (Total)', category: 'Crosstab Cells', isNumeric: true },
   { token: '{{income_below_5k_total}}', label: 'Income: Below ₱5,000 (Total)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{urban_male}}', label: 'Residence: Urban (Male)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{urban_female}}', label: 'Residence: Urban (Female)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{urban_total}}', label: 'Residence: Urban (Total)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{rural_male}}', label: 'Residence: Rural (Male)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{rural_female}}', label: 'Residence: Rural (Female)', category: 'Crosstab Cells', isNumeric: true },
+  { token: '{{rural_total}}', label: 'Residence: Rural (Total)', category: 'Crosstab Cells', isNumeric: true },
 ];
 
 function slugifyTokenKey(raw: string): string {
@@ -219,6 +226,16 @@ export function buildReportTokenContext(
   numbers.income_below_5k_male = incBelow5k?.male ?? 0;
   numbers.income_below_5k_female = incBelow5k?.female ?? 0;
   numbers.income_below_5k_total = incBelow5k?.total ?? 0;
+
+  const urTbl = report.part1Crosstabs.find((t) => t.id === 'urban_rural');
+  const uRow = urTbl?.rows.find((r) => /^urban$/i.test(r.label));
+  const rRow = urTbl?.rows.find((r) => /^rural$/i.test(r.label));
+  numbers.urban_male = uRow?.male ?? 0;
+  numbers.urban_female = uRow?.female ?? 0;
+  numbers.urban_total = uRow?.total ?? 0;
+  numbers.rural_male = rRow?.male ?? 0;
+  numbers.rural_female = rRow?.female ?? 0;
+  numbers.rural_total = rRow?.total ?? 0;
 
   const dateRange = `${formatDateMmDdYyyy(report.startDateIso)} to ${formatDateMmDdYyyy(
     report.endDateIso
