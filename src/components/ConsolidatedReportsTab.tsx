@@ -231,6 +231,17 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
             <span>
               {isSuperAdmin ? 'Custom Reports & Format Builder' : 'Custom Reports'}
             </span>
+            {(customReportLibrary?.reports?.length || 0) > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${
+                  activeSection === 'custom_builder'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-indigo-100 text-indigo-800'
+                }`}
+              >
+                {customReportLibrary?.reports.length}
+              </span>
+            )}
           </button>
           {isSuperAdmin && (
             <button

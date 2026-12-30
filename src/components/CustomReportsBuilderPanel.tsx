@@ -127,9 +127,28 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
 
   useEffect(() => {
     if (savedLibrary && !dirty) {
-      setLibrary(normalizeCustomReportLibraryConfig(savedLibrary));
+      const normalized = normalizeCustomReportLibraryConfig(savedLibrary);
+      setLibrary(normalized);
+      setSelectedReportId((prev) =>
+        normalized.reports.some((r) => r.id === prev)
+          ? prev
+          : normalized.reports[0]?.id || ''
+      );
     }
   }, [savedLibrary, dirty]);
+
+  useEffect(() => {
+    const handleAfterPrint = () => {
+      document.body.classList.remove('printing-report-template');
+      document.body.classList.remove('printing-official-doc-inline');
+    };
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      document.body.classList.remove('printing-report-template');
+      document.body.classList.remove('printing-official-doc-inline');
+    };
+  }, []);
 
   const [selectedReportId, setSelectedReportId] = useState<string>(
     () => library.reports[0]?.id || ''
@@ -533,7 +552,7 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
     }
   };
 
-  const handleDuplicateReport = () => {
+  const handleDuplicateReport = async () => {
     const nowIso = new Date().toISOString();
     const copyId = `custom_rpt_${Date.now()}`;
     const cloned: CustomReportTemplateRecord = {
@@ -547,30 +566,67 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
         updatedAt: nowIso,
       },
     };
-    setDirty(true);
-    setLibrary((prev) => ({
-      ...prev,
+    const nextLib: CustomReportLibraryConfig = {
+      ...library,
       updatedAt: nowIso,
-      reports: [...prev.reports, cloned],
-    }));
+      reports: [...library.reports, cloned],
+    };
+    setLibrary(nextLib);
     setSelectedReportId(copyId);
     setActivePageIndex(0);
     setSelectedBlockId(null);
     setMode('edit');
+
+    setSaving(true);
+    setFeedback(null);
+    const res = await onSaveLibrary(nextLib);
+    setSaving(false);
+    if (!res.success) {
+      setDirty(true);
+      setFeedback({
+        type: 'err',
+        text: `Duplicated locally, but cloud save failed: ${res.error || 'Click Save Formats.'}`,
+      });
+    } else {
+      setDirty(false);
+      setFeedback({
+        type: 'ok',
+        text: `Duplicated & saved "${cloned.template.name}" globally!`,
+      });
+    }
   };
 
-  const handleDeleteReport = () => {
+  const handleDeleteReport = async () => {
     if (library.reports.length <= 1) return;
+    const removedTitle = activeRecord.template.name;
     const remaining = library.reports.filter((r) => r.id !== activeRecord.id);
-    setDirty(true);
-    setLibrary((prev) => ({
-      ...prev,
+    const nextLib: CustomReportLibraryConfig = {
+      ...library,
       updatedAt: new Date().toISOString(),
       reports: remaining,
-    }));
+    };
+    setLibrary(nextLib);
     setSelectedReportId(remaining[0].id);
     setActivePageIndex(0);
     setSelectedBlockId(null);
+
+    setSaving(true);
+    setFeedback(null);
+    const res = await onSaveLibrary(nextLib);
+    setSaving(false);
+    if (!res.success) {
+      setDirty(true);
+      setFeedback({
+        type: 'err',
+        text: `Removed "${removedTitle}" locally, but cloud save failed: ${res.error || 'Click Save Formats.'}`,
+      });
+    } else {
+      setDirty(false);
+      setFeedback({
+        type: 'ok',
+        text: `Deleted "${removedTitle}" and synced remaining ${remaining.length} custom report${remaining.length === 1 ? '' : 's'}.`,
+      });
+    }
   };
 
   const handleSaveAll = async () => {
@@ -674,7 +730,9 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
               type="button"
               onClick={() => {
                 setMode('preview');
-                window.setTimeout(() => window.print(), 120);
+                document.body.classList.add('printing-report-template');
+                document.body.classList.add('printing-official-doc-inline');
+                window.setTimeout(() => window.print(), 140);
               }}
               className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >

@@ -683,6 +683,15 @@
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }
+  body.printing-report-template .report-print-root {
+    background: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+  }
   body.printing-report-template .report-template-pages-stack {
     overflow: visible !important;
     padding: 0 !important;

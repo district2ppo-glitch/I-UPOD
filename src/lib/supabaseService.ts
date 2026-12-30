@@ -614,6 +614,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
           bannerNoticesConfig: res.data.bannerNoticesConfig,
           calendarNotesConfig: res.data.calendarNotesConfig,
           reportTemplate: res.data.reportTemplate ?? null,
+          customReportLibrary: res.data.customReportLibrary ?? null,
         },
       };
     }
