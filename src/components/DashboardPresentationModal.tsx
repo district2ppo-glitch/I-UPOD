@@ -32,6 +32,9 @@ interface DashboardPresentationModalProps {
   periodLabel: string;
   summary: {
     totalCouples: number;
+    pmoCertifiedPeople: number;
+    pmcCertifiedCouples: number;
+    pmcCertifiedPeople: number;
     part1Complete: number;
     part2Sealed: number;
     scheduled: number;
@@ -115,8 +118,8 @@ export const DashboardPresentationModal: React.FC<DashboardPresentationModalProp
     const list: SlideDef[] = [];
     list.push({
       id: 'pipeline',
-      title: 'Executive Summary & PMOC Workflow Pipeline',
-      subtitle: `End-to-end couple progression across ${scopeTitle}`,
+      title: 'Executive Summary · PMO & PMC Certificates Issued',
+      subtitle: `Confirmed PMO-certified couples & PMC-certified individuals across ${scopeTitle}`,
       Icon: BarChart3,
     });
     if (trendModel.points.length > 0) {
@@ -285,28 +288,28 @@ export const DashboardPresentationModal: React.FC<DashboardPresentationModalProp
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     {[
                       {
-                        label: 'Registered Couples',
+                        label: 'PMO Certified Couples',
                         value: summary.totalCouples,
-                        tone: 'border-blue-200 bg-blue-50/60 text-blue-950',
-                        sub: `${summary.part1Complete} Part 1 matched`,
-                      },
-                      {
-                        label: 'Part 2 Sealed',
-                        value: summary.part2Sealed,
                         tone: 'border-teal-200 bg-teal-50/60 text-teal-950',
-                        sub: 'In-office verified',
+                        sub: 'Confirmed PMO cert issued',
                       },
                       {
-                        label: 'Certificates Issued',
-                        value: summary.certificates,
+                        label: 'PMO Certified People',
+                        value: summary.pmoCertifiedPeople,
+                        tone: 'border-blue-200 bg-blue-50/60 text-blue-950',
+                        sub: '2 individuals per couple',
+                      },
+                      {
+                        label: 'PMC Certified People',
+                        value: summary.pmcCertifiedPeople,
                         tone: 'border-amber-200 bg-amber-50/60 text-amber-950',
-                        sub: `${summary.scheduled} scheduled`,
+                        sub: `${summary.pmcCertifiedCouples} ${summary.pmcCertifiedCouples === 1 ? 'couple' : 'couples'} issued PMC cert`,
                       },
                       {
-                        label: 'Certification Rate',
+                        label: 'PMC Share',
                         value: `${summary.completionRate}%`,
                         tone: 'border-emerald-200 bg-emerald-50/60 text-emerald-950',
-                        sub: 'Of registered couples',
+                        sub: 'Of PMO-certified couples',
                       },
                     ].map((kpi) => (
                       <div
@@ -338,19 +341,19 @@ export const DashboardPresentationModal: React.FC<DashboardPresentationModalProp
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-950 font-bold font-mono-tabular">
-                      Total Registered: {trendModel.totalRegistered}
+                      PMO Certified Couples: {trendModel.totalRegistered}
                     </span>
                     {trendModel.hasCertifiedData && (
                       <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-bold font-mono-tabular">
-                        Total Certified: {trendModel.totalCertified}
+                        PMC Certified People: {trendModel.totalCertified}
                       </span>
                     )}
                   </div>
                   <div className="rounded-2xl border border-slate-200 p-5 bg-white">
                     <PunchyTrendLineChart
                       data={trendModel.points}
-                      seriesALabel="Couples Registered"
-                      seriesBLabel="Certificates Issued"
+                      seriesALabel="PMO Certified Couples"
+                      seriesBLabel="PMC Certified People"
                       seriesAColor="#0F766E"
                       seriesBColor="#D97706"
                       showSeriesB={trendModel.hasCertifiedData}

@@ -385,6 +385,7 @@ function mapSessionFromRow(row: any): PMOCSession {
   const coCounselorIds: string[] = [];
   let pendingTransfer: PMOCSession['pendingTransfer'] = undefined;
   let pendingApproval: PMOCSession['pendingApproval'] = undefined;
+  let counselingStartTime: string | undefined = undefined;
 
   for (const entry of rawCoList) {
     if (entry.startsWith('pmo:')) {
@@ -393,6 +394,9 @@ function mapSessionFromRow(row: any): PMOCSession {
     } else if (entry.startsWith('pmc:')) {
       const id = entry.slice(4).trim();
       if (id && !counselingCounselorIds.includes(id)) counselingCounselorIds.push(id);
+    } else if (entry.startsWith('pmct:')) {
+      const t = entry.slice(5).trim();
+      if (t) counselingStartTime = t;
     } else if (entry.startsWith('xfer:')) {
       try {
         const parsed = JSON.parse(entry.slice(5));
@@ -462,6 +466,7 @@ function mapSessionFromRow(row: any): PMOCSession {
     date: row.date || '',
     startTime: row.start_time || '08:00',
     endTime: row.end_time || '12:00',
+    counselingStartTime,
     venue: row.venue || '',
     track: row.track || 'Standard Orientation (25+)',
     leadCounselorId: leadId || orientationCounselorIds[0] || counselingCounselorIds[0] || '',
@@ -1869,11 +1874,16 @@ export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: str
             id !== primaryLead &&
             !id.startsWith('pmo:') &&
             !id.startsWith('pmc:') &&
+            !id.startsWith('pmct:') &&
             !id.startsWith('xfer:') &&
             !id.startsWith('pend:')
         )
     )
   );
+  const encodedPmcTime =
+    s.counselingStartTime && s.counselingStartTime.trim()
+      ? [`pmct:${s.counselingStartTime.trim()}`]
+      : [];
   const encodedTransfer =
     s.pendingTransfer && /^\d{4}-\d{2}-\d{2}$/.test(s.pendingTransfer.targetDate)
       ? [
@@ -1898,6 +1908,7 @@ export async function upsertSessionRemote(s: PMOCSession): Promise<{ error?: str
     ...plainCo,
     ...cleanOrient.map((id) => `pmo:${id}`),
     ...cleanCounsel.map((id) => `pmc:${id}`),
+    ...encodedPmcTime,
     ...encodedTransfer,
     ...encodedApproval,
   ];

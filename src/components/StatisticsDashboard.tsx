@@ -8,6 +8,12 @@ import {
 } from './IloiloDistrictMap';
 import { ILOILO_MAP_LGUS, IloiloMapLgu } from '../data/iloiloMapPaths';
 import { calculateAge, evaluatePartnerDiscrepancies } from '../utils/pmocUtils';
+import {
+  getPmcCertifiedDateIso,
+  getPmoCertifiedDateIso,
+  isPmcCertifiedCouple,
+  isPmoCertifiedCouple,
+} from '../utils/dashboardPrivacyUtils';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { CoupleCrosstabAnalyticsCard } from './CoupleCrosstabAnalyticsCard';
 import { MunicipalityBarangayHeatmapCard } from './MunicipalityBarangayHeatmapCard';
@@ -172,10 +178,34 @@ export const StatisticsDashboard: React.FC = () => {
   const [barangayHeatmapCountMode, setBarangayHeatmapCountMode] =
     useState<BarangayHeatCountMode>('partners');
 
+  // Strictly include ONLY confirmed couples who have been issued an active PMO certificate
+  const pmoCertifiedCouples = useMemo(
+    () => couples.filter(isPmoCertifiedCouple),
+    [couples]
+  );
+
+  const pmcCertifiedAllCouples = useMemo(
+    () => couples.filter(isPmcCertifiedCouple),
+    [couples]
+  );
+
+  const pmoCertifiedBenchmarkCouples = useMemo(
+    () => benchmarkCouples.filter(isPmoCertifiedCouple),
+    [benchmarkCouples]
+  );
+
   const availableYears = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
-    for (const cp of couples) {
-      const d = new Date(cp.createdAt);
+    for (const cp of pmoCertifiedCouples) {
+      const iso = getPmoCertifiedDateIso(cp);
+      if (!iso) continue;
+      const d = new Date(iso);
+      if (!Number.isNaN(d.getTime())) years.add(d.getFullYear());
+    }
+    for (const cp of pmcCertifiedAllCouples) {
+      const iso = getPmcCertifiedDateIso(cp);
+      if (!iso) continue;
+      const d = new Date(iso);
       if (!Number.isNaN(d.getTime())) years.add(d.getFullYear());
     }
     for (const sess of sessions) {
@@ -183,11 +213,22 @@ export const StatisticsDashboard: React.FC = () => {
       if (Number.isFinite(yr) && yr >= 2020) years.add(yr);
     }
     return Array.from(years).sort((a, b) => b - a);
-  }, [couples, sessions]);
+  }, [pmoCertifiedCouples, pmcCertifiedAllCouples, sessions]);
 
   const periodCouples = useMemo(
-    () => couples.filter((cp) => matchesSelectedPeriod(cp.createdAt, selectedYear, selectedMonth)),
-    [couples, selectedYear, selectedMonth]
+    () =>
+      pmoCertifiedCouples.filter((cp) =>
+        matchesSelectedPeriod(getPmoCertifiedDateIso(cp), selectedYear, selectedMonth)
+      ),
+    [pmoCertifiedCouples, selectedYear, selectedMonth]
+  );
+
+  const periodPmcCouples = useMemo(
+    () =>
+      pmcCertifiedAllCouples.filter((cp) =>
+        matchesSelectedPeriod(getPmcCertifiedDateIso(cp), selectedYear, selectedMonth)
+      ),
+    [pmcCertifiedAllCouples, selectedYear, selectedMonth]
   );
 
   const periodSessions = useMemo(
@@ -197,10 +238,10 @@ export const StatisticsDashboard: React.FC = () => {
 
   const periodBenchmarkCouples = useMemo(
     () =>
-      benchmarkCouples.filter((cp) =>
-        matchesSelectedPeriod(cp.createdAt, selectedYear, selectedMonth)
+      pmoCertifiedBenchmarkCouples.filter((cp) =>
+        matchesSelectedPeriod(getPmoCertifiedDateIso(cp), selectedYear, selectedMonth)
       ),
-    [benchmarkCouples, selectedYear, selectedMonth]
+    [pmoCertifiedBenchmarkCouples, selectedYear, selectedMonth]
   );
 
   const periodBenchmarkSessions = useMemo(
@@ -264,7 +305,7 @@ export const StatisticsDashboard: React.FC = () => {
     return forms.find((f) => f.municipalityId === 'all') || activeForm;
   }, [selectedMunicipalityRecord, forms, activeForm]);
 
-  // Compute live statistics map for every provisioned municipality (used for hover tooltips & table)
+  // Compute live statistics map for every provisioned municipality (strictly PMO-certified couples + PMC people)
   const statsByMuniId = useMemo(() => {
     const result: Record<
       string,
@@ -275,6 +316,8 @@ export const StatisticsDashboard: React.FC = () => {
         part2BothSealed: number;
         scheduled: number;
         certificates: number;
+        pmcCertifiedCouples: number;
+        pmcCertifiedPeople: number;
         sessions: number;
         counselors: number;
       }
@@ -288,6 +331,8 @@ export const StatisticsDashboard: React.FC = () => {
         part2BothSealed: 0,
         scheduled: 0,
         certificates: 0,
+        pmcCertifiedCouples: 0,
+        pmcCertifiedPeople: 0,
         sessions: 0,
         counselors: 0,
       };
@@ -297,6 +342,7 @@ export const StatisticsDashboard: React.FC = () => {
       const bucket = result[cp.municipalityId];
       if (!bucket) continue;
       bucket.couples += 1;
+      bucket.certificates += 1;
       if (cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt) {
         bucket.part1Complete += 1;
       }
@@ -314,9 +360,13 @@ export const StatisticsDashboard: React.FC = () => {
       if (cp.status === 'Scheduled' || cp.scheduledSessionId) {
         bucket.scheduled += 1;
       }
-      if (cp.certificate || cp.status === 'Certificate Issued') {
-        bucket.certificates += 1;
-      }
+    }
+
+    for (const cp of periodPmcCouples) {
+      const bucket = result[cp.municipalityId];
+      if (!bucket) continue;
+      bucket.pmcCertifiedCouples += 1;
+      bucket.pmcCertifiedPeople += 2;
     }
 
     for (const sess of periodSessions) {
@@ -332,7 +382,7 @@ export const StatisticsDashboard: React.FC = () => {
     }
 
     return result;
-  }, [municipalities, periodCouples, periodSessions, counselors, forms, activeForm]);
+  }, [municipalities, periodCouples, periodPmcCouples, periodSessions, counselors, forms, activeForm]);
 
   // Determine municipalities included in current inspection scope
   const scopedMunicipalities = useMemo(() => {
@@ -372,6 +422,17 @@ export const StatisticsDashboard: React.FC = () => {
     }
     return periodCouples.filter((c) => scopedMuniIds.has(c.municipalityId));
   }, [periodCouples, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
+
+  const scopedPmcCouples = useMemo(() => {
+    if (
+      hasFullProvinceAccess &&
+      !activeLgu &&
+      effectiveDistrict === 'All Districts'
+    ) {
+      return periodPmcCouples;
+    }
+    return periodPmcCouples.filter((c) => scopedMuniIds.has(c.municipalityId));
+  }, [periodPmcCouples, scopedMuniIds, hasFullProvinceAccess, activeLgu, effectiveDistrict]);
 
   const scopedSessions = useMemo(() => {
     if (
@@ -420,7 +481,7 @@ export const StatisticsDashboard: React.FC = () => {
       if (diff.unresolvedCount > 0 || cp.status === 'Conflict Detected') conflicts++;
       if (cp.intake.part2GroomSubmittedAt && cp.intake.part2BrideSubmittedAt) part2Sealed++;
       if (cp.status === 'Scheduled' || cp.scheduledSessionId) scheduled++;
-      if (cp.certificate || cp.status === 'Certificate Issued') certificates++;
+      certificates++;
 
       const birthFieldIds = muniForm.fields
         .filter((f) => f.type === 'date_birthdate_auto_age')
@@ -460,12 +521,18 @@ export const StatisticsDashboard: React.FC = () => {
     }
 
     const totalCouples = scopedCouples.length;
+    const pmoCertifiedPeople = totalCouples * 2;
+    const pmcCertifiedCouples = scopedPmcCouples.length;
+    const pmcCertifiedPeople = pmcCertifiedCouples * 2;
     const completionRate =
-      totalCouples > 0 ? Math.round((certificates / totalCouples) * 100) : 0;
+      totalCouples > 0 ? Math.round((pmcCertifiedCouples / totalCouples) * 100) : 0;
     const ageRecordedCount = ageUnder18 + age18to20 + age21to25 + age26Plus;
 
     return {
       totalCouples,
+      pmoCertifiedPeople,
+      pmcCertifiedCouples,
+      pmcCertifiedPeople,
       part1Complete,
       conflicts,
       part2Sealed,
@@ -478,35 +545,38 @@ export const StatisticsDashboard: React.FC = () => {
       age26Plus,
       ageRecordedCount,
     };
-  }, [scopedCouples, forms, activeForm]);
+  }, [scopedCouples, scopedPmcCouples, forms, activeForm]);
 
-  // Dynamic Registration & Certification Trend (automatically adapts window & granularity to available records)
+  // Dynamic PMO & PMC Certification Trend (automatically adapts window & granularity to available records)
   const trendChartModel = useMemo(() => {
-    const regDates: Date[] = [];
-    const certDates: Date[] = [];
+    const pmoDates: Date[] = [];
+    const pmcDates: Date[] = [];
 
     for (const cp of scopedCouples) {
-      const regDate = new Date(cp.createdAt);
-      if (!Number.isNaN(regDate.getTime())) {
-        regDates.push(regDate);
+      const pmoIso = getPmoCertifiedDateIso(cp);
+      if (pmoIso) {
+        const pmoDate = new Date(pmoIso);
+        if (!Number.isNaN(pmoDate.getTime())) {
+          pmoDates.push(pmoDate);
+        }
       }
-      const certIso =
-        cp.certificate?.issuedAt ||
-        (cp.status === 'Certificate Issued' ? cp.updatedAt : undefined);
-      if (certIso) {
-        const certDate = new Date(certIso);
-        if (!Number.isNaN(certDate.getTime())) {
-          certDates.push(certDate);
+    }
+    for (const cp of scopedPmcCouples) {
+      const pmcIso = getPmcCertifiedDateIso(cp);
+      if (pmcIso) {
+        const pmcDate = new Date(pmcIso);
+        if (!Number.isNaN(pmcDate.getTime())) {
+          pmcDates.push(pmcDate);
         }
       }
     }
 
-    const allDates = [...regDates, ...certDates];
+    const allDates = [...pmoDates, ...pmcDates];
     if (allDates.length === 0) {
       return {
         points: [] as TrendPoint[],
-        title: 'Registration & Certification Trend',
-        subtitle: 'Activity across available record dates.',
+        title: 'PMO & PMC Certification Trend',
+        subtitle: 'Issued certificates across available dates.',
         totalRegistered: 0,
         totalCertified: 0,
         hasCertifiedData: false,
@@ -556,15 +626,15 @@ export const StatisticsDashboard: React.FC = () => {
         });
       }
 
-      for (const d of regDates) {
+      for (const d of pmoDates) {
         const t = d.getTime();
         const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
         if (bucket) bucket.seriesA += 1;
       }
-      for (const d of certDates) {
+      for (const d of pmcDates) {
         const t = d.getTime();
         const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
-        if (bucket) bucket.seriesB += 1;
+        if (bucket) bucket.seriesB += 2;
       }
 
       const rangeText =
@@ -574,11 +644,11 @@ export const StatisticsDashboard: React.FC = () => {
 
       return {
         points: buckets.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
-        title: stepDays === 1 ? 'Daily Registration Activity' : 'Registration Activity Trend',
-        subtitle: `Adjusted to available records (${rangeText}).`,
-        totalRegistered: regDates.length,
-        totalCertified: certDates.length,
-        hasCertifiedData: certDates.length > 0,
+        title: stepDays === 1 ? 'Daily PMO & PMC Certification Trend' : 'PMO & PMC Certification Trend',
+        subtitle: `PMO-certified couples & PMC-certified people (${rangeText}).`,
+        totalRegistered: pmoDates.length,
+        totalCertified: pmcDates.length * 2,
+        hasCertifiedData: pmcDates.length > 0,
       };
     }
 
@@ -606,20 +676,20 @@ export const StatisticsDashboard: React.FC = () => {
       });
     }
 
-    let countedReg = 0;
-    let countedCert = 0;
-    for (const d of regDates) {
+    let countedPmo = 0;
+    let countedPmcPeople = 0;
+    for (const d of pmoDates) {
       const idx = lookup.get(getMonthKey(d));
       if (idx !== undefined) {
         months[idx].seriesA += 1;
-        countedReg += 1;
+        countedPmo += 1;
       }
     }
-    for (const d of certDates) {
+    for (const d of pmcDates) {
       const idx = lookup.get(getMonthKey(d));
       if (idx !== undefined) {
-        months[idx].seriesB += 1;
-        countedCert += 1;
+        months[idx].seriesB += 2;
+        countedPmcPeople += 2;
       }
     }
 
@@ -628,61 +698,45 @@ export const StatisticsDashboard: React.FC = () => {
 
     return {
       points: months.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
-      title: 'Monthly Registration & Certification Trend',
-      subtitle: `Spans available records (${firstLabel} – ${lastLabel}).`,
-      totalRegistered: countedReg,
-      totalCertified: countedCert,
-      hasCertifiedData: countedCert > 0,
+      title: 'Monthly PMO & PMC Certification Trend',
+      subtitle: `PMO-certified couples & PMC-certified people (${firstLabel} – ${lastLabel}).`,
+      totalRegistered: countedPmo,
+      totalCertified: countedPmcPeople,
+      hasCertifiedData: countedPmcPeople > 0,
     };
-  }, [scopedCouples]);
+  }, [scopedCouples, scopedPmcCouples]);
 
-  // PMOC Pipeline Bar Chart Series (dynamically shows only stages with recorded counts)
+  // PMOC Certification Breakdown Bar Chart Series (PMO Certified Couples & People + PMC Certified Couples & People)
   const pipelineBarData = useMemo(() => {
-    if (summary.totalCouples === 0) return [];
-    const base = Math.max(1, summary.totalCouples);
-    const pct = (n: number) => `${Math.round((n / base) * 100)}%`;
+    if (summary.totalCouples === 0 && summary.pmcCertifiedPeople === 0) return [];
     const allStages = [
       {
-        label: 'Registered',
-        shortLabel: 'Registered',
+        label: 'PMO Certified Couples',
+        shortLabel: 'PMO Couples',
         value: summary.totalCouples,
+        color: 'var(--chart-c1, #0D9488)',
+        sublabel: 'Issued PMO Cert',
+      },
+      {
+        label: 'PMO Certified People',
+        shortLabel: 'PMO People',
+        value: summary.pmoCertifiedPeople,
         color: 'var(--chart-c2, #2563EB)',
-        sublabel: '100%',
+        sublabel: '2 per couple',
       },
       {
-        label: 'Part 1 Done',
-        shortLabel: 'Part 1',
-        value: summary.part1Complete,
-        color: 'var(--chart-c7, #10B981)',
-        sublabel: pct(summary.part1Complete),
-      },
-      {
-        label: 'Conflicts',
-        shortLabel: 'Conflicts',
-        value: summary.conflicts,
-        color: 'var(--chart-c4, #E11D48)',
-        sublabel: pct(summary.conflicts),
-      },
-      {
-        label: 'Part 2 Sealed',
-        shortLabel: 'Part 2',
-        value: summary.part2Sealed,
-        color: 'var(--chart-c8, #0891B2)',
-        sublabel: pct(summary.part2Sealed),
-      },
-      {
-        label: 'Scheduled',
-        shortLabel: 'Scheduled',
-        value: summary.scheduled,
+        label: 'PMC Certified Couples',
+        shortLabel: 'PMC Couples',
+        value: summary.pmcCertifiedCouples,
         color: 'var(--chart-c5, #7C3AED)',
-        sublabel: pct(summary.scheduled),
+        sublabel: 'Issued PMC Cert',
       },
       {
-        label: 'Certificates',
-        shortLabel: 'Certified',
-        value: summary.certificates,
+        label: 'PMC Certified People',
+        shortLabel: 'PMC People',
+        value: summary.pmcCertifiedPeople,
         color: 'var(--chart-c6, #F59E0B)',
-        sublabel: pct(summary.certificates),
+        sublabel: '2 per couple',
       },
     ];
     return allStages.filter((stage) => stage.value > 0);
@@ -729,6 +783,7 @@ export const StatisticsDashboard: React.FC = () => {
           district: m.district,
           couples: st?.couples || 0,
           certificates: st?.certificates || 0,
+          pmcPeople: st?.pmcCertifiedPeople || 0,
         };
       })
       .filter((r) => r.couples > 0)
@@ -741,7 +796,10 @@ export const StatisticsDashboard: React.FC = () => {
       primaryValue: r.couples,
       totalValue: r.couples,
       pct: total > 0 ? Math.round((r.couples / total) * 100) : 0,
-      metaText: r.certificates > 0 ? `${r.certificates} certified` : undefined,
+      metaText:
+        r.pmcPeople > 0
+          ? `${r.couples} PMO couples · ${r.pmcPeople} PMC people`
+          : `${r.couples} PMO certified`,
       color: PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length],
     }));
   }, [scopedMunicipalities, statsByMuniId]);
@@ -757,14 +815,20 @@ export const StatisticsDashboard: React.FC = () => {
           part2BothSealed: 0,
           scheduled: 0,
           certificates: 0,
+          pmcCertifiedCouples: 0,
+          pmcCertifiedPeople: 0,
           sessions: 0,
           counselors: 0,
         };
-        const hasAnyData = st.couples > 0 || st.sessions > 0 || st.counselors > 0;
+        const hasAnyData =
+          st.couples > 0 || st.pmcCertifiedPeople > 0 || st.sessions > 0 || st.counselors > 0;
         return { muni: m, stats: st, hasAnyData };
       })
       .sort((a, b) => {
         if (b.stats.couples !== a.stats.couples) return b.stats.couples - a.stats.couples;
+        if (b.stats.pmcCertifiedPeople !== a.stats.pmcCertifiedPeople) {
+          return b.stats.pmcCertifiedPeople - a.stats.pmcCertifiedPeople;
+        }
         if (b.stats.sessions !== a.stats.sessions) return b.stats.sessions - a.stats.sessions;
         if (b.stats.counselors !== a.stats.counselors) return b.stats.counselors - a.stats.counselors;
         return a.muni.name.localeCompare(b.muni.name);
@@ -780,12 +844,12 @@ export const StatisticsDashboard: React.FC = () => {
       withDataCount: withDataRows.length,
       hasHiddenEmptyRows,
       rows: displayedRows,
-      showPart1: displayedRows.some((r) => r.stats.part1Complete > 0),
-      showConflicts: displayedRows.some((r) => r.stats.conflicts > 0),
-      showPart2: displayedRows.some((r) => r.stats.part2BothSealed > 0),
+      showPart1: false,
+      showConflicts: false,
+      showPart2: false,
       showSessions: displayedRows.some((r) => r.stats.sessions > 0),
       showCounselors: displayedRows.some((r) => r.stats.counselors > 0),
-      showCertificates: displayedRows.some((r) => r.stats.certificates > 0),
+      showCertificates: displayedRows.some((r) => r.stats.pmcCertifiedPeople > 0),
     };
   }, [scopedMunicipalities, statsByMuniId, showEmptyMunicipalitiesInTable]);
 
@@ -1073,7 +1137,9 @@ export const StatisticsDashboard: React.FC = () => {
 
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px]">
             <span>Showing: {periodLabel}</span>
-            <span className="text-sky-600 font-mono-tabular">({scopedCouples.length} couples)</span>
+            <span className="text-sky-700 font-mono-tabular">
+              ({scopedCouples.length} PMO-certified {scopedCouples.length === 1 ? 'couple' : 'couples'} · {summary.pmcCertifiedPeople} PMC people)
+            </span>
           </span>
 
           {(selectedYear !== 'all' || selectedMonth !== 'all') && (
@@ -1159,7 +1225,7 @@ export const StatisticsDashboard: React.FC = () => {
           <div className="xl:col-span-7 chart-print-card">
             <MunicipalityBarangayHeatmapCard
               municipality={lockedSingleMuni}
-              couples={couples}
+              couples={pmoCertifiedCouples}
               formFields={scopedActiveForm.fields}
               selectedYear={barangayHeatmapYear}
               onSelectYear={setBarangayHeatmapYear}
@@ -1186,7 +1252,7 @@ export const StatisticsDashboard: React.FC = () => {
               sizeVariant="stats"
               twoStepMapMode={true}
               enableBarangayOverlay={true}
-              barangayHeatmapCouples={couples}
+              barangayHeatmapCouples={pmoCertifiedCouples}
               barangayHeatmapFields={scopedActiveForm.fields}
               barangayHeatmapYear={barangayHeatmapYear}
               barangayHeatmapCountMode={barangayHeatmapCountMode}
@@ -1220,11 +1286,12 @@ export const StatisticsDashboard: React.FC = () => {
               </div>
             ) : (
               <>
-                {summary.totalCouples === 0 ? (
+                {summary.totalCouples === 0 && summary.pmcCertifiedPeople === 0 ? (
                   <div className="space-y-3">
                     <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
-                      No couples have been registered in <strong className="text-slate-800">{scopeTitle}</strong> yet.
-                      Pipeline, trend, age, and question charts will appear here automatically as soon as records arrive.
+                      No confirmed couples with an issued <strong className="text-slate-800">PMO Certificate</strong> are recorded in{' '}
+                      <strong className="text-slate-800">{scopeTitle}</strong> for {periodLabel}.
+                      Dashboard statistics strictly count confirmed PMO-certified couples and PMC-certified individuals.
                     </div>
                     {(scopedCounselors.length > 0 || scopedSessions.length > 0) && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1255,80 +1322,39 @@ export const StatisticsDashboard: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    {/* Data-Adaptive Stat Tiles (only active/recorded stages shown) */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="flex items-center justify-between text-xs text-slate-600">
-                          <span>Couples</span>
-                          <Users className="w-3.5 h-3.5 text-blue-600" />
+                    {/* Confirmed PMO-Certified Couples & PMC-Certified People KPI Tiles */}
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Confirmed couples issued PMO Certificate only + PMC-certified people</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200">
+                        <div className="flex items-center justify-between text-xs font-semibold text-teal-900">
+                          <span>PMO Certified Couples</span>
+                          <Award className="w-4 h-4 text-teal-600" />
                         </div>
-                        <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
-                          {summary.totalCouples}
+                        <p className="text-2xl font-extrabold font-mono-tabular text-teal-950 mt-1">
+                          {summary.totalCouples.toLocaleString()}
+                        </p>
+                        <p className="text-[11px] font-medium text-teal-800 mt-0.5">
+                          {summary.pmoCertifiedPeople.toLocaleString()} people issued PMO Cert
                         </p>
                       </div>
 
-                      {summary.part1Complete > 0 && (
-                        <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
-                          <div className="flex items-center justify-between text-xs text-emerald-800">
-                            <span>Part 1 Done</span>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          </div>
-                          <p className="text-2xl font-extrabold font-mono-tabular text-emerald-900 mt-1">
-                            {summary.part1Complete}
-                          </p>
+                      <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                        <div className="flex items-center justify-between text-xs font-semibold text-amber-900">
+                          <span>PMC Certified People</span>
+                          <Users className="w-4 h-4 text-amber-600" />
                         </div>
-                      )}
-
-                      {summary.conflicts > 0 && (
-                        <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200">
-                          <div className="flex items-center justify-between text-xs text-rose-800">
-                            <span>Conflicts</span>
-                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                          </div>
-                          <p className="text-2xl font-extrabold font-mono-tabular text-rose-900 mt-1">
-                            {summary.conflicts}
-                          </p>
-                        </div>
-                      )}
-
-                      {summary.part2Sealed > 0 && (
-                        <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200">
-                          <div className="flex items-center justify-between text-xs text-sky-800">
-                            <span>Part 2 Sealed</span>
-                            <ShieldCheck className="w-3.5 h-3.5 text-cyan-600" />
-                          </div>
-                          <p className="text-2xl font-extrabold font-mono-tabular text-sky-900 mt-1">
-                            {summary.part2Sealed}
-                          </p>
-                        </div>
-                      )}
-
-                      {summary.scheduled > 0 && (
-                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                          <div className="flex items-center justify-between text-xs text-slate-600">
-                            <span>Scheduled</span>
-                            <Calendar className="w-3.5 h-3.5 text-violet-600" />
-                          </div>
-                          <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 mt-1">
-                            {summary.scheduled}
-                          </p>
-                        </div>
-                      )}
-
-                      {summary.certificates > 0 && (
-                        <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
-                          <div className="flex items-center justify-between text-xs text-amber-900">
-                            <span>Certificates</span>
-                            <Award className="w-3.5 h-3.5 text-amber-600" />
-                          </div>
-                          <p className="text-2xl font-extrabold font-mono-tabular text-amber-950 mt-1">
-                            {summary.certificates}
-                            <span className="text-xs font-semibold text-amber-700 ml-1">
-                              ({summary.completionRate}%)
-                            </span>
-                          </p>
-                        </div>
-                      )}
+                        <p className="text-2xl font-extrabold font-mono-tabular text-amber-950 mt-1">
+                          {summary.pmcCertifiedPeople.toLocaleString()}
+                        </p>
+                        <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                          {summary.pmcCertifiedCouples.toLocaleString()}{' '}
+                          {summary.pmcCertifiedCouples === 1 ? 'couple' : 'couples'} issued PMC Cert
+                        </p>
+                      </div>
                     </div>
 
                     {/* Operational Capacity Row (only show available counselors/sessions) */}
@@ -1393,7 +1419,7 @@ export const StatisticsDashboard: React.FC = () => {
             municipality={selectedMunicipalityRecord}
             lguPsgc={activeLgu.psgc}
             lguNameOverride={activeLgu.name}
-            couples={couples}
+            couples={pmoCertifiedCouples}
             formFields={scopedActiveForm.fields}
             selectedYear={barangayHeatmapYear}
             onSelectYear={setBarangayHeatmapYear}
@@ -1443,7 +1469,7 @@ export const StatisticsDashboard: React.FC = () => {
                   </p>
                 </div>
                 <div className="py-3.5 pr-3 border-t border-slate-200/80 space-y-0.5">
-                  <p className="text-[11px] text-slate-500">Couples Served</p>
+                  <p className="text-[11px] text-slate-500">PMO Certified Couples</p>
                   <p className="text-2xl font-bold text-slate-900 font-mono-tabular leading-tight">
                     {provincialSnapshot.couplesServed.toLocaleString()}
                   </p>
@@ -1597,31 +1623,29 @@ export const StatisticsDashboard: React.FC = () => {
                 : ''
             } gap-6`}
           >
-            {/* Pipeline Progress Bar Chart (only active stages) */}
+            {/* Certification Summary Bar Chart (PMO Certified Couples/People & PMC Certified Couples/People) */}
             {pipelineBarData.length > 0 && (
               <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-blue-600" />
-                      <span>PMOC Workflow Pipeline</span>
+                      <BarChart3 className="w-4 h-4 text-teal-600" />
+                      <span>PMO &amp; PMC Certificates Summary</span>
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Showing stages with recorded couple progress in {scopeTitle}.
+                      Confirmed PMO-certified couples &amp; PMC-certified individuals in {scopeTitle}.
                     </p>
                   </div>
-                  {summary.certificates > 0 && (
-                    <span className="font-mono-tabular text-xs font-bold text-slate-900 shrink-0">
-                      {summary.completionRate}% certified
-                    </span>
-                  )}
+                  <span className="font-mono-tabular text-xs font-bold text-amber-800 shrink-0">
+                    {summary.pmcCertifiedPeople} PMC people
+                  </span>
                 </div>
 
                 <PunchyVerticalBarChart data={pipelineBarData} height={225} />
               </div>
             )}
 
-            {/* Dynamic-Range Registration & Certification Trend Line Chart */}
+            {/* Dynamic-Range PMO & PMC Certification Trend Line Chart */}
             {trendChartModel.points.length > 0 && (
               <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
@@ -1633,17 +1657,17 @@ export const StatisticsDashboard: React.FC = () => {
                     <p className="text-xs text-slate-500 mt-0.5">{trendChartModel.subtitle}</p>
                   </div>
                   <span className="font-mono-tabular text-xs font-semibold text-slate-600 shrink-0">
-                    {trendChartModel.totalRegistered} reg
+                    {trendChartModel.totalRegistered} PMO couples
                     {trendChartModel.hasCertifiedData
-                      ? ` · ${trendChartModel.totalCertified} cert`
+                      ? ` · ${trendChartModel.totalCertified} PMC people`
                       : ''}
                   </span>
                 </div>
 
                 <PunchyTrendLineChart
                   data={trendChartModel.points}
-                  seriesALabel="Couples Registered"
-                  seriesBLabel="Certificates Issued"
+                  seriesALabel="PMO Certified Couples"
+                  seriesBLabel="PMC Certified People"
                   seriesAColor="var(--chart-c1, #0D9488)"
                   seriesBColor="var(--chart-c3, #F97316)"
                   showSeriesB={trendChartModel.hasCertifiedData}
@@ -1713,24 +1737,15 @@ export const StatisticsDashboard: React.FC = () => {
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                     <th className="py-3 px-4">Municipality</th>
                     <th className="py-3 px-4">District</th>
-                    <th className="py-3 px-4 text-right">Couples</th>
-                    {municipalityTableModel.showPart1 && (
-                      <th className="py-3 px-4 text-right">Part 1 Done</th>
-                    )}
-                    {municipalityTableModel.showConflicts && (
-                      <th className="py-3 px-4 text-right">Conflicts</th>
-                    )}
-                    {municipalityTableModel.showPart2 && (
-                      <th className="py-3 px-4 text-right">Part 2 Sealed</th>
+                    <th className="py-3 px-4 text-right">PMO Couples</th>
+                    {municipalityTableModel.showCertificates && (
+                      <th className="py-3 px-4 text-right">PMC People</th>
                     )}
                     {municipalityTableModel.showSessions && (
                       <th className="py-3 px-4 text-right">Sessions</th>
                     )}
                     {municipalityTableModel.showCounselors && (
                       <th className="py-3 px-4 text-right">Counselors</th>
-                    )}
-                    {municipalityTableModel.showCertificates && (
-                      <th className="py-3 px-4 text-right">Certificates</th>
                     )}
                   </tr>
                 </thead>
@@ -1752,22 +1767,12 @@ export const StatisticsDashboard: React.FC = () => {
                       >
                         <td className="py-3 px-4 font-bold text-slate-900">{m.name}</td>
                         <td className="py-3 px-4 text-slate-600">{m.district}</td>
-                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-slate-900">
+                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-teal-800">
                           {st.couples}
                         </td>
-                        {municipalityTableModel.showPart1 && (
-                          <td className="py-3 px-4 text-right font-mono-tabular text-emerald-700 font-semibold">
-                            {st.part1Complete}
-                          </td>
-                        )}
-                        {municipalityTableModel.showConflicts && (
-                          <td className="py-3 px-4 text-right font-mono-tabular text-rose-700 font-semibold">
-                            {st.conflicts}
-                          </td>
-                        )}
-                        {municipalityTableModel.showPart2 && (
-                          <td className="py-3 px-4 text-right font-mono-tabular text-sky-700 font-semibold">
-                            {st.part2BothSealed}
+                        {municipalityTableModel.showCertificates && (
+                          <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
+                            {st.pmcCertifiedPeople}
                           </td>
                         )}
                         {municipalityTableModel.showSessions && (
@@ -1778,11 +1783,6 @@ export const StatisticsDashboard: React.FC = () => {
                         {municipalityTableModel.showCounselors && (
                           <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
                             {st.counselors}
-                          </td>
-                        )}
-                        {municipalityTableModel.showCertificates && (
-                          <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
-                            {st.certificates}
                           </td>
                         )}
                       </tr>

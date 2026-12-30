@@ -101,8 +101,10 @@ import {
 } from '../utils/credentialVaultUtils';
 import type { AlmanacRepositoryPayload } from '../data/pmocCalendarFacts';
 import {
+  calculateAgeOnDate,
   evaluatePartnerDiscrepancies,
   generateSecurePin,
+  getFieldStage,
   hashPassword,
   verifyPassword,
 } from '../utils/pmocUtils';
@@ -567,7 +569,20 @@ interface IUPODContextValue {
       counselingAssigned?: boolean;
       counselingAttended?: boolean;
       attendanceNotes?: string;
+      sandboxSimulateTime?: boolean;
       superAdminOverride?: boolean;
+    }
+  ) => Promise<{ success: boolean; couple?: CoupleRecord; error?: string }>;
+  updateCoupleCoreDetails: (
+    coupleId: string,
+    payload: {
+      groomName: string;
+      brideName: string;
+      groomBirthDate: string;
+      brideBirthDate: string;
+      groomAddress: string;
+      brideAddress: string;
+      scheduleDateIso?: string;
     }
   ) => Promise<{ success: boolean; couple?: CoupleRecord; error?: string }>;
   issueCoupleCertificate: (
@@ -4457,6 +4472,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       date: cleanDate,
       startTime: input.startTime,
       endTime: input.endTime,
+      counselingStartTime: input.counselingStartTime?.trim() || existingSession?.counselingStartTime || '13:00',
       venue: input.venue.trim(),
       track: autoTrack,
       leadCounselorId: primaryLead,
@@ -5148,6 +5164,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       counselingAssigned?: boolean;
       counselingAttended?: boolean;
       attendanceNotes?: string;
+      sandboxSimulateTime?: boolean;
       superAdminOverride?: boolean;
     }
   ) => {
@@ -5169,24 +5186,37 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       counselingAttended: false,
     };
 
-    const togglingAttendanceCheck =
-      patch.orientationAttended !== undefined || patch.counselingAttended !== undefined;
+    const assignedSession =
+      allSessions.find((s) => s.id === couple.scheduledSessionId) ||
+      allSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
+      null;
+    const isSandboxSession = Boolean(
+      couple.isSandbox ||
+        assignedSession?.isSandbox ||
+        isMunicipalityInSandbox(couple.municipalityId)
+    );
 
-    if (togglingAttendanceCheck) {
-      const assignedSession =
-        allSessions.find((s) => s.id === couple.scheduledSessionId) ||
-        allSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
-        null;
-      const windowEval = evaluateSessionAttendanceWindow(assignedSession, {
-        isSandbox: Boolean(
-          couple.isSandbox ||
-            assignedSession?.isSandbox ||
-            isMunicipalityInSandbox(couple.municipalityId)
-        ),
+    if (patch.orientationAttended !== undefined) {
+      const pmoWindowEval = evaluateSessionAttendanceWindow(assignedSession, {
+        track: 'orientation',
+        isSandbox: isSandboxSession,
+        sandboxSimulateTime: Boolean(patch.sandboxSimulateTime),
         superAdminOverride: Boolean(isSuperAdmin && patch.superAdminOverride),
       });
-      if (!windowEval.allowed) {
-        return { success: false, error: windowEval.message };
+      if (!pmoWindowEval.allowed) {
+        return { success: false, error: pmoWindowEval.message };
+      }
+    }
+
+    if (patch.counselingAttended !== undefined) {
+      const pmcWindowEval = evaluateSessionAttendanceWindow(assignedSession, {
+        track: 'counseling',
+        isSandbox: isSandboxSession,
+        sandboxSimulateTime: Boolean(patch.sandboxSimulateTime),
+        superAdminOverride: Boolean(isSuperAdmin && patch.superAdminOverride),
+      });
+      if (!pmcWindowEval.allowed) {
+        return { success: false, error: pmcWindowEval.message };
       }
     }
 
@@ -5304,6 +5334,229 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const { error } = await upsertCoupleRemote(updated);
     if (error) return { success: false, error };
     setAllCouples((prevList) => prevList.map((c) => (c.id === coupleId ? updated : c)));
+    return { success: true, couple: updated };
+  };
+
+  const updateCoupleCoreDetails = async (
+    coupleId: string,
+    payload: {
+      groomName: string;
+      brideName: string;
+      groomBirthDate: string;
+      brideBirthDate: string;
+      groomAddress: string;
+      brideAddress: string;
+      scheduleDateIso?: string;
+    }
+  ): Promise<{ success: boolean; couple?: CoupleRecord; error?: string }> => {
+    if (isViewOnly) {
+      return {
+        success: false,
+        error: 'Only Municipal Encoder, Municipal Assistant, or Super Admin can edit applicant details.',
+      };
+    }
+    const couple = allCouples.find((c) => c.id === coupleId);
+    if (!couple) return { success: false, error: 'Couple not found.' };
+    const muni = municipalities.find((m) => m.id === couple.municipalityId) || null;
+    if (!isSuperAdmin && (!currentUser || !userCoversMunicipality(currentUser, muni))) {
+      return { success: false, error: 'You are not assigned to this couple’s municipality.' };
+    }
+
+    const pmoPrinted = Boolean(
+      couple.orientationCertificate &&
+        !couple.orientationCertificate.revokedAt &&
+        couple.orientationCertificate.printedAt
+    );
+    const pmcPrinted = Boolean(
+      couple.counselingCertificate &&
+        !couple.counselingCertificate.revokedAt &&
+        couple.counselingCertificate.printedAt
+    );
+    if (pmoPrinted || pmcPrinted) {
+      return {
+        success: false,
+        error:
+          'Applicant details are locked because an official certificate has already been printed. Revoke the certificate first if a correction is needed.',
+      };
+    }
+
+    const cleanGroomName = payload.groomName.trim();
+    const cleanBrideName = payload.brideName.trim();
+    if (!cleanGroomName || !cleanBrideName) {
+      return { success: false, error: 'Both Groom Name and Bride Name are required.' };
+    }
+
+    const cleanGroomDob = payload.groomBirthDate.trim();
+    const cleanBrideDob = payload.brideBirthDate.trim();
+    if (cleanGroomDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanGroomDob)) {
+      return { success: false, error: 'Groom Birthday must be a valid date.' };
+    }
+    if (cleanBrideDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanBrideDob)) {
+      return { success: false, error: 'Bride Birthday must be a valid date.' };
+    }
+
+    const cleanGroomAddress = payload.groomAddress.trim();
+    const cleanBrideAddress = payload.brideAddress.trim();
+
+    const assignedSession =
+      allSessions.find((s) => s.id === couple.scheduledSessionId) ||
+      allSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
+      null;
+    const refDateIso =
+      payload.scheduleDateIso && /^\d{4}-\d{2}-\d{2}$/.test(payload.scheduleDateIso)
+        ? payload.scheduleDateIso
+        : assignedSession?.date && /^\d{4}-\d{2}-\d{2}$/.test(assignedSession.date)
+        ? assignedSession.date
+        : null;
+    const ageRefDate = refDateIso ? new Date(`${refDateIso}T12:00:00+08:00`) : new Date();
+
+    const computedGroomAge = cleanGroomDob ? calculateAgeOnDate(cleanGroomDob, ageRefDate) : null;
+    const computedBrideAge = cleanBrideDob ? calculateAgeOnDate(cleanBrideDob, ageRefDate) : null;
+
+    const muniForm =
+      forms.find((f) => f.municipalityId === couple.municipalityId) ||
+      forms.find((f) => f.municipalityId === 'all') ||
+      activeForm;
+    const part1Fields = (muniForm?.fields || []).filter(
+      (f) => getFieldStage(f) === 'part1_pre_intake'
+    );
+
+    const birthFieldIds = part1Fields
+      .filter(
+        (f) =>
+          f.type === 'date_birthdate_auto_age' ||
+          /birth\s*date|date\s+of\s+birth|\bdob\b/i.test(f.label || '')
+      )
+      .map((f) => f.id);
+
+    const addressFields = part1Fields
+      .filter(
+        (f) =>
+          (f.type === 'address_ph_foreign' || /\baddress\b|\bresidence\b/i.test(f.label || '')) &&
+          !/planned|after\s*marriage|future/i.test(f.label || '')
+      )
+      .sort((a, b) => {
+        const score = (f: FormQuestionField) => {
+          const lbl = (f.label || '').toLowerCase();
+          if (lbl.includes('current') || lbl.includes('residential') || lbl.includes('present')) return 0;
+          if (f.type === 'address_ph_foreign') return 1;
+          return 2;
+        };
+        return score(a) - score(b);
+      });
+    const primaryAddressFieldId = addressFields[0]?.id;
+
+    const fullNameFieldIds = part1Fields
+      .filter(
+        (f) =>
+          f.type === 'text' &&
+          /\b(full\s*name|complete\s*name|your\s*name|applicant\s*name)\b/i.test(f.label || '') &&
+          !/mother|father|parent|emergency|guardian|counselor|facebook|fb/i.test(f.label || '')
+      )
+      .map((f) => f.id);
+
+    const nextGroomAnswers: Record<string, any> = {
+      ...(couple.intake.groomAnswers || {}),
+    };
+    const nextBrideAnswers: Record<string, any> = {
+      ...(couple.intake.brideAnswers || {}),
+    };
+
+    if (cleanGroomDob) {
+      nextGroomAnswers.__birthDate = cleanGroomDob;
+      for (const fid of birthFieldIds) {
+        nextGroomAnswers[fid] = cleanGroomDob;
+      }
+      // Also update any legacy birthdate key already present in groomAnswers
+      for (const key of Object.keys(nextGroomAnswers)) {
+        if (
+          /birth|dob|bday/i.test(key) &&
+          typeof nextGroomAnswers[key] === 'string' &&
+          /^\d{4}-\d{2}-\d{2}/.test(nextGroomAnswers[key].trim())
+        ) {
+          nextGroomAnswers[key] = cleanGroomDob;
+        }
+      }
+    }
+
+    if (cleanBrideDob) {
+      nextBrideAnswers.__birthDate = cleanBrideDob;
+      for (const fid of birthFieldIds) {
+        nextBrideAnswers[fid] = cleanBrideDob;
+      }
+      for (const key of Object.keys(nextBrideAnswers)) {
+        if (
+          /birth|dob|bday/i.test(key) &&
+          typeof nextBrideAnswers[key] === 'string' &&
+          /^\d{4}-\d{2}-\d{2}/.test(nextBrideAnswers[key].trim())
+        ) {
+          nextBrideAnswers[key] = cleanBrideDob;
+        }
+      }
+    }
+
+    if (cleanGroomAddress) {
+      if (primaryAddressFieldId) {
+        nextGroomAnswers[primaryAddressFieldId] = cleanGroomAddress;
+      } else {
+        nextGroomAnswers.__currentAddress = cleanGroomAddress;
+      }
+    }
+    if (cleanBrideAddress) {
+      if (primaryAddressFieldId) {
+        nextBrideAnswers[primaryAddressFieldId] = cleanBrideAddress;
+      } else {
+        nextBrideAnswers.__currentAddress = cleanBrideAddress;
+      }
+    }
+
+    for (const fid of fullNameFieldIds) {
+      nextGroomAnswers[fid] = cleanGroomName;
+      nextBrideAnswers[fid] = cleanBrideName;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: CoupleRecord = {
+      ...couple,
+      groomLabel: cleanGroomName,
+      brideLabel: cleanBrideName,
+      groomAge: computedGroomAge !== null ? computedGroomAge : couple.groomAge,
+      brideAge: computedBrideAge !== null ? computedBrideAge : couple.brideAge,
+      intake: {
+        ...couple.intake,
+        groomName: cleanGroomName,
+        brideName: cleanBrideName,
+        groomAnswers: nextGroomAnswers,
+        brideAnswers: nextBrideAnswers,
+      },
+      updatedAt: nowIso,
+    };
+
+    const { error } = await upsertCoupleRemote(updated);
+    if (error) return { success: false, error };
+
+    const nextCouplesList = allCouples.map((c) => (c.id === coupleId ? updated : c));
+    setAllCouples(nextCouplesList);
+
+    // Recompute assigned session track automatically if updated age on schedule date changed Mandatory PMC (<=25)
+    if (assignedSession) {
+      const nextTrack = resolveAutoSessionTrack(
+        assignedSession.date,
+        assignedSession.enrolledCoupleIds,
+        nextCouplesList
+      );
+      if (nextTrack !== assignedSession.track) {
+        const updatedSession: PMOCSession = {
+          ...assignedSession,
+          track: nextTrack,
+        };
+        await upsertSessionRemote(updatedSession);
+        setAllSessions((prev) =>
+          prev.map((s) => (s.id === updatedSession.id ? updatedSession : s))
+        );
+      }
+    }
+
     return { success: true, couple: updated };
   };
 
@@ -6289,6 +6542,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateCertificateDesign,
         updateMunicipalityApplicantGuide,
         updateCoupleAttendance,
+        updateCoupleCoreDetails,
         issueCoupleCertificate,
         updateCoupleCertificateCustomization,
         revokeCoupleCertificate,

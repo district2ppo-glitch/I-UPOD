@@ -224,7 +224,7 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
-                Official Anonymous Aggregate Statistics · Live Municipalities Only
+                Official Anonymous Aggregate Statistics · Confirmed Live PMO-Certified Couples Only
               </p>
             </div>
           </div>
@@ -309,7 +309,7 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                 <div className="flex items-center gap-2 text-emerald-900 font-semibold">
                   <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
-                    Privacy Protected: All counts are strictly anonymous aggregates from Live municipalities only. Names, contacts, addresses &amp; Part 2 groups under {PUBLIC_PART2_MIN_RESPONDENTS} respondents are never shown.
+                    Privacy Protected: Strictly anonymous aggregates of confirmed Live couples issued a PMO Certificate (+ PMC-certified individuals). Names, contacts, addresses &amp; Part 2 groups under {PUBLIC_PART2_MIN_RESPONDENTS} respondents are never shown.
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-400 font-mono-tabular">
@@ -400,29 +400,30 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
 
             {/* Executive KPI Row */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1 shadow-2xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Live Couples Served</span>
+              <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-1 shadow-2xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-teal-800">
+                  <span>PMO Certified Couples</span>
                   <HeartHandshake className="w-4 h-4 text-teal-600" />
                 </div>
                 <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-slate-900">
                   {data.kpis.totalCouples.toLocaleString()}
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  {data.kpis.part2CompletedCouples.toLocaleString()} completed Part 1 &amp; Part 2
+                  {(data.kpis.pmoCertifiedPeople ?? data.kpis.totalCouples * 2).toLocaleString()} people issued PMO Cert
                 </p>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1 shadow-2xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Completed PMOC</span>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <div className="bg-white border border-amber-200 rounded-2xl p-4 space-y-1 shadow-2xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-amber-900">
+                  <span>PMC Certified People</span>
+                  <CheckCircle2 className="w-4 h-4 text-amber-600" />
                 </div>
-                <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-emerald-700">
-                  {data.kpis.completedPmoc.toLocaleString()}
+                <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-amber-700">
+                  {(data.kpis.pmcCertifiedPeople ?? 0).toLocaleString()}
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  {data.kpis.certificatesIssued.toLocaleString()} official certificates issued
+                  {(data.kpis.pmcCertifiedCouples ?? 0).toLocaleString()}{' '}
+                  {(data.kpis.pmcCertifiedCouples ?? 0) === 1 ? 'couple' : 'couples'} issued PMC Cert
                 </p>
               </div>
 
@@ -451,7 +452,7 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                   </span>
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  {data.kpis.scheduledCouples.toLocaleString()} scheduled sessions
+                  LGUs with PMO-certified couples
                 </p>
               </div>
             </div>
@@ -522,15 +523,15 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                         Monthly PMOC Volume ({year === 'all' ? new Date().getFullYear() : year})
                       </h2>
                       <p className="text-[11px] text-slate-500">
-                        Registered Live couples vs. Official certificates released
+                        PMO-certified couples vs. PMC-certified couples released
                       </p>
                     </div>
                     <div className="flex items-center gap-3 text-[11px] font-semibold">
                       <span className="inline-flex items-center gap-1.5 text-slate-700">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-teal-600" /> Couples
+                        <span className="w-2.5 h-2.5 rounded-sm bg-teal-600" /> PMO Cert Couples
                       </span>
                       <span className="inline-flex items-center gap-1.5 text-slate-700">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" /> Certificates
+                        <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" /> PMC Cert Couples
                       </span>
                     </div>
                   </div>
@@ -543,12 +544,12 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                         <div key={m.month} className="flex flex-col items-center gap-1.5 h-full justify-end">
                           <div className="w-full flex items-end justify-center gap-0.5 flex-1">
                             <div
-                              title={`${m.label}: ${m.couples} couples`}
+                              title={`${m.label}: ${m.couples} PMO-certified couples (${m.couples * 2} people)`}
                               className="w-2.5 sm:w-3.5 rounded-t bg-teal-600 transition-all duration-300"
                               style={{ height: `${Math.max(m.couples > 0 ? 6 : 2, cPct)}%` }}
                             />
                             <div
-                              title={`${m.label}: ${m.certificates} certificates`}
+                              title={`${m.label}: ${m.certificates} PMC-certified couples (${m.certificates * 2} people)`}
                               className="w-2.5 sm:w-3.5 rounded-t bg-amber-500 transition-all duration-300"
                               style={{ height: `${Math.max(m.certificates > 0 ? 6 : 0, certPct)}%` }}
                             />

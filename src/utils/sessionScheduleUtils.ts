@@ -2,16 +2,18 @@ import { CoupleRecord, PMOCSession, SessionTrack } from '../types';
 import { isMandatoryCounselingCouple } from './certificateLayout';
 import { formatDateMmDdYyyy } from './dateFormat';
 
-export const ATTENDANCE_EARLY_CHECKIN_MINUTES = 30;
+export const ATTENDANCE_EARLY_CHECKIN_MINUTES = 0;
+export const DEFAULT_PMC_START_TIME = '13:00';
 
 export interface AttendanceWindowEvaluation {
   allowed: boolean;
   reason:
     | 'unlocked_live'
-    | 'sandbox_bypass'
+    | 'sandbox_simulated'
     | 'super_admin_override'
     | 'locked_before_schedule'
     | 'no_session';
+  track: 'orientation' | 'counseling';
   unlockAt: Date | null;
   unlockDateLabel: string;
   unlockTimeLabel: string;
@@ -20,7 +22,16 @@ export interface AttendanceWindowEvaluation {
 }
 
 /**
- * Parses a session date (YYYY-MM-DD) and startTime ("08:30", "8:30 AM", "13:00", etc.)
+ * Returns the effective Afternoon Counseling (PMC) start time for a session.
+ * Defaults to 13:00 (1:00 PM) when no custom counselingStartTime is stored.
+ */
+export function getEffectivePmcStartTime(session: PMOCSession | null | undefined): string {
+  const custom = session?.counselingStartTime?.trim();
+  return custom || DEFAULT_PMC_START_TIME;
+}
+
+/**
+ * Parses a session date (YYYY-MM-DD) and startTime ("08:30", "8:30 AM", "1:00 PM - 5:00 PM", "13:00", etc.)
  * into an exact Asia/Manila (+08:00) Date instant.
  */
 export function parseSessionStartDateTimeManila(
@@ -32,7 +43,7 @@ export function parseSessionStartDateTimeManila(
   let hours = 8;
   let minutes = 0;
 
-  const ampm = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  const ampm = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)\b/i);
   if (ampm) {
     hours = parseInt(ampm[1], 10);
     minutes = parseInt(ampm[2], 10);
@@ -51,6 +62,12 @@ export function parseSessionStartDateTimeManila(
   const mm = String(minutes).padStart(2, '0');
   const parsed = new Date(`${dateIso}T${hh}:${mm}:00+08:00`);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function formatTime12hLabel(timeStr?: string): string {
+  const dummy = parseSessionStartDateTimeManila('2026-01-01', timeStr);
+  if (!dummy) return timeStr || '8:00 AM';
+  return formatManilaTime12h(dummy);
 }
 
 function formatManilaTime12h(date: Date): string {
@@ -82,24 +99,32 @@ function formatCountdownToUnlock(msRemaining: number): string {
 }
 
 /**
- * Evaluates whether PMO / PMC attendance checkboxes may be toggled for a given session.
- * Rule:
- *  - Unlocks 30 minutes before the scheduled PMOC session start time (Asia/Manila) and stays open afterward.
- *  - Sandbox / Training sessions bypass the date/time lock so LGUs can practice anytime.
- *  - Super Admin may explicitly override the lock after confirmation.
+ * Evaluates whether PMO or PMC attendance checkboxes may be shown/toggled for a given session.
+ * Strict Exact-Time Rule (applies to BOTH Live and Sandbox):
+ *  - Morning PMO unlocks at the exact scheduled session startTime (Asia/Manila).
+ *  - Afternoon PMC unlocks at the exact scheduled counselingStartTime (default 1:00 PM Asia/Manila).
+ *  - Sandbox mode enforces the exact-time lock by default, and only unlocks early when staff explicitly
+ *    toggles "Simulate Session Time (Sandbox)" on the schedule card.
+ *  - Super Admin may explicitly override the lock in Live mode after 2-step confirmation.
  */
 export function evaluateSessionAttendanceWindow(
   session: PMOCSession | null | undefined,
   options?: {
+    track?: 'orientation' | 'counseling';
     isSandbox?: boolean;
+    sandboxSimulateTime?: boolean;
     superAdminOverride?: boolean;
     now?: Date;
   }
 ): AttendanceWindowEvaluation {
+  const track: 'orientation' | 'counseling' = options?.track || 'orientation';
+  const trackLabel = track === 'counseling' ? 'PMC (Afternoon Counseling)' : 'PMO (Morning Orientation)';
+
   if (!session || !session.date) {
     return {
       allowed: false,
       reason: 'no_session',
+      track,
       unlockAt: null,
       unlockDateLabel: '',
       unlockTimeLabel: '',
@@ -108,23 +133,28 @@ export function evaluateSessionAttendanceWindow(
     };
   }
 
-  const startDt = parseSessionStartDateTimeManila(session.date, session.startTime);
+  const effectiveTimeStr =
+    track === 'counseling' ? getEffectivePmcStartTime(session) : session.startTime;
+  const startDt = parseSessionStartDateTimeManila(session.date, effectiveTimeStr);
   const unlockAt = startDt
     ? new Date(startDt.getTime() - ATTENDANCE_EARLY_CHECKIN_MINUTES * 60 * 1000)
     : null;
   const unlockDateLabel = formatDateMmDdYyyy(session.date);
-  const unlockTimeLabel = unlockAt ? formatManilaTime12h(unlockAt) : session.startTime || '8:00 AM';
+  const unlockTimeLabel = unlockAt
+    ? formatManilaTime12h(unlockAt)
+    : formatTime12hLabel(effectiveTimeStr);
   const now = options?.now || new Date();
 
-  if (options?.isSandbox || session.isSandbox) {
+  if (options?.sandboxSimulateTime && (options?.isSandbox || session.isSandbox)) {
     return {
       allowed: true,
-      reason: 'sandbox_bypass',
+      reason: 'sandbox_simulated',
+      track,
       unlockAt,
       unlockDateLabel,
       unlockTimeLabel,
-      countdownLabel: 'Sandbox unlocked',
-      message: 'Sandbox / Training Mode — attendance date/time lock bypassed for practice.',
+      countdownLabel: 'Simulated open',
+      message: `Sandbox Session-Time Simulation active — ${trackLabel} attendance unlocked for testing.`,
     };
   }
 
@@ -132,11 +162,12 @@ export function evaluateSessionAttendanceWindow(
     return {
       allowed: true,
       reason: 'super_admin_override',
+      track,
       unlockAt,
       unlockDateLabel,
       unlockTimeLabel,
       countdownLabel: 'Override active',
-      message: `Super Admin early-unlock override active for ${session.sessionCode}.`,
+      message: `Super Admin early-unlock override active for ${session.sessionCode} (${trackLabel}).`,
     };
   }
 
@@ -144,11 +175,12 @@ export function evaluateSessionAttendanceWindow(
     return {
       allowed: true,
       reason: 'unlocked_live',
+      track,
       unlockAt,
       unlockDateLabel,
       unlockTimeLabel,
       countdownLabel: 'Now open',
-      message: `Attendance check-in open (scheduled ${unlockDateLabel} · ${session.startTime}).`,
+      message: `${trackLabel} attendance open (scheduled ${unlockDateLabel} · ${unlockTimeLabel}).`,
     };
   }
 
@@ -156,11 +188,12 @@ export function evaluateSessionAttendanceWindow(
   return {
     allowed: false,
     reason: 'locked_before_schedule',
+    track,
     unlockAt,
     unlockDateLabel,
     unlockTimeLabel,
     countdownLabel,
-    message: `Attendance unlocks on ${unlockDateLabel} at ${unlockTimeLabel} (30 min before ${session.startTime} start · ${countdownLabel}).`,
+    message: `${trackLabel} attendance unlocks at exact start time: ${unlockDateLabel} · ${unlockTimeLabel} (${countdownLabel}).`,
   };
 }
 

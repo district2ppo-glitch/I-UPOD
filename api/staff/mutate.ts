@@ -816,11 +816,16 @@ export async function POST(request: Request): Promise<Response> {
                 id !== primaryLead &&
                 !id.startsWith('pmo:') &&
                 !id.startsWith('pmc:') &&
+                !id.startsWith('pmct:') &&
                 !id.startsWith('xfer:') &&
                 !id.startsWith('pend:')
             )
         )
       );
+      const encodedPmcTime =
+        typeof s.counselingStartTime === 'string' && s.counselingStartTime.trim()
+          ? [`pmct:${s.counselingStartTime.trim()}`]
+          : [];
       const encodedTransfer =
         s.pendingTransfer && /^\d{4}-\d{2}-\d{2}$/.test(s.pendingTransfer.targetDate)
           ? [
@@ -857,6 +862,7 @@ export async function POST(request: Request): Promise<Response> {
             ...plainCo,
             ...cleanOrient.map((id) => `pmo:${id}`),
             ...cleanCounsel.map((id) => `pmc:${id}`),
+            ...encodedPmcTime,
             ...encodedTransfer,
             ...encodedApproval,
           ],

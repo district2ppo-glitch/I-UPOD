@@ -2,6 +2,7 @@ import type {
   CoupleRecord,
   FormQuestionField,
   FormTemplate,
+  IssuedCertificate,
   Municipality,
   PMOCSession,
   PublicDashboardConfig,
@@ -16,6 +17,54 @@ import {
   getMatrixConfig,
   parseMatrixAnswerValue,
 } from './pmocUtils.js';
+
+/**
+ * Returns the active (non-revoked) PMO (Orientation) certificate for a couple, if issued.
+ */
+export function getActivePmoCertificate(couple: CoupleRecord): IssuedCertificate | null {
+  const primary = couple.orientationCertificate;
+  if (primary && !primary.revokedAt) return primary;
+  const legacy = couple.certificate;
+  if (legacy && !legacy.revokedAt && legacy.certificateType !== 'counseling') {
+    return legacy;
+  }
+  return null;
+}
+
+/**
+ * Returns the active (non-revoked) PMC (Counseling) certificate for a couple, if issued.
+ */
+export function getActivePmcCertificate(couple: CoupleRecord): IssuedCertificate | null {
+  const primary = couple.counselingCertificate;
+  if (primary && !primary.revokedAt) return primary;
+  const legacy = couple.certificate;
+  if (legacy && !legacy.revokedAt && legacy.certificateType === 'counseling') {
+    return legacy;
+  }
+  return null;
+}
+
+export function isPmoCertifiedCouple(couple: CoupleRecord): boolean {
+  return Boolean(getActivePmoCertificate(couple));
+}
+
+export function isPmcCertifiedCouple(couple: CoupleRecord): boolean {
+  return Boolean(getActivePmcCertificate(couple));
+}
+
+/**
+ * Returns the canonical PMO certificate issuance timestamp for dashboard period filtering.
+ */
+export function getPmoCertifiedDateIso(couple: CoupleRecord): string | undefined {
+  return getActivePmoCertificate(couple)?.issuedAt || couple.createdAt;
+}
+
+/**
+ * Returns the canonical PMC certificate issuance timestamp for dashboard period filtering.
+ */
+export function getPmcCertifiedDateIso(couple: CoupleRecord): string | undefined {
+  return getActivePmcCertificate(couple)?.issuedAt || couple.createdAt;
+}
 
 function resolveQuickPartnerAges(cp: CoupleRecord): { groomAge: number | null; brideAge: number | null } {
   const gDob =
@@ -112,13 +161,8 @@ export function normalizePublicDashboardConfig(raw: any): PublicDashboardConfig 
 
 function getCoupleReferenceDate(cp: CoupleRecord): Date | null {
   const candidates = [
-    cp.orientationCertificate?.issuedAt,
-    cp.counselingCertificate?.issuedAt,
-    cp.certificate?.issuedAt,
-    cp.intake.part2GroomSubmittedAt,
-    cp.intake.part2BrideSubmittedAt,
-    cp.intake.groomSubmittedAt,
-    cp.intake.brideSubmittedAt,
+    getActivePmoCertificate(cp)?.issuedAt,
+    getActivePmcCertificate(cp)?.issuedAt,
     cp.createdAt,
   ];
   for (const iso of candidates) {
@@ -193,17 +237,25 @@ export function buildPublicDashboardPayload(params: {
   const districtFilter = (params.filters?.district || 'all').trim();
   const municipalityFilter = (params.filters?.municipalityId || 'all').trim();
 
-  // Strictly Live (non-Sandbox) couples only
-  const liveCouples = couples.filter((c) => !c.isSandbox);
+  // Strictly Live (non-Sandbox) couples who have been issued an active PMO certificate
+  const liveCouples = couples.filter((c) => !c.isSandbox && isPmoCertifiedCouple(c));
+  const livePmcCouples = couples.filter((c) => !c.isSandbox && isPmcCertifiedCouple(c));
   const muniMap = new Map(municipalities.map((m) => [m.id, m]));
 
-  // Available years from all live couples
+  // Available years from all live PMO/PMC certified couples
   const yearSet = new Set<number>();
   const currentYear = new Date().getFullYear();
   yearSet.add(currentYear);
   for (const cp of liveCouples) {
     const refDate = getCoupleReferenceDate(cp);
     if (refDate) yearSet.add(refDate.getFullYear());
+  }
+  for (const cp of livePmcCouples) {
+    const pmcIso = getPmcCertifiedDateIso(cp);
+    if (pmcIso) {
+      const d = new Date(pmcIso);
+      if (!Number.isNaN(d.getTime())) yearSet.add(d.getFullYear());
+    }
   }
   const availableYears = Array.from(yearSet).sort((a, b) => b - a);
 
@@ -224,9 +276,24 @@ export function buildPublicDashboardPayload(params: {
     return true;
   });
 
-  // KPI calculations
+  // Active PMC-certified couples in the same period & geographic scope (each couple = 2 people)
+  const scopedPmcCouples = livePmcCouples.filter((cp) => {
+    const muni = muniMap.get(cp.municipalityId);
+    if (municipalityFilter !== 'all' && cp.municipalityId !== municipalityFilter) return false;
+    if (districtFilter !== 'all' && muni?.district !== districtFilter) return false;
+    const pmcIso = getPmcCertifiedDateIso(cp);
+    if (!pmcIso) return yearFilter === 'all' && monthFilter === 'all';
+    const d = new Date(pmcIso);
+    if (Number.isNaN(d.getTime())) return yearFilter === 'all' && monthFilter === 'all';
+    if (yearFilter !== 'all' && String(d.getFullYear()) !== yearFilter) return false;
+    if (monthFilter !== 'all' && String(d.getMonth() + 1) !== monthFilter) return false;
+    return true;
+  });
+
+  // KPI calculations (strictly PMO-certified couples + PMC-certified people count)
   let completedPmoc = 0;
   let certificatesIssued = 0;
+  const pmcCertifiedCouples = scopedPmcCouples.length;
   let scheduledCouples = 0;
   let part2CompletedCouples = 0;
   let youthCouplesCount = 0;
@@ -254,31 +321,29 @@ export function buildPublicDashboardPayload(params: {
       const mIdx = refDate.getMonth();
       if (monthlyTrend[mIdx]) {
         monthlyTrend[mIdx].couples += 1;
-        const hasCert = Boolean(
-          (cp.orientationCertificate && !cp.orientationCertificate.revokedAt) ||
-            (cp.counselingCertificate && !cp.counselingCertificate.revokedAt) ||
-            (cp.certificate && !cp.certificate.revokedAt)
-        );
-        if (hasCert) monthlyTrend[mIdx].certificates += 1;
+      }
+    }
+  }
+  for (const cp of livePmcCouples) {
+    const muni = muniMap.get(cp.municipalityId);
+    if (municipalityFilter !== 'all' && cp.municipalityId !== municipalityFilter) continue;
+    if (districtFilter !== 'all' && muni?.district !== districtFilter) continue;
+    const pmcIso = getPmcCertifiedDateIso(cp);
+    if (pmcIso) {
+      const d = new Date(pmcIso);
+      if (!Number.isNaN(d.getTime()) && d.getFullYear() === trendYear) {
+        const mIdx = d.getMonth();
+        if (monthlyTrend[mIdx]) {
+          monthlyTrend[mIdx].certificates += 1;
+        }
       }
     }
   }
 
   for (const cp of scopedCouples) {
     activeMuniIds.add(cp.municipalityId);
-    const hasCert = Boolean(
-      (cp.orientationCertificate && !cp.orientationCertificate.revokedAt) ||
-        (cp.counselingCertificate && !cp.counselingCertificate.revokedAt) ||
-        (cp.certificate && !cp.certificate.revokedAt)
-    );
-    const attended = Boolean(
-      cp.intake.sessionAttendance?.orientationAttended ||
-        cp.intake.sessionAttendance?.counselingAttended
-    );
-    if (hasCert) certificatesIssued += 1;
-    if (hasCert || attended || cp.status === 'Completed' || cp.status === 'Certificate Issued') {
-      completedPmoc += 1;
-    }
+    certificatesIssued += 1;
+    completedPmoc += 1;
     if (cp.scheduledSessionId || cp.status === 'Scheduled') {
       scheduledCouples += 1;
     }
@@ -574,6 +639,9 @@ export function buildPublicDashboardPayload(params: {
     })),
     kpis: {
       totalCouples: scopedCouples.length,
+      pmoCertifiedPeople: scopedCouples.length * 2,
+      pmcCertifiedCouples,
+      pmcCertifiedPeople: pmcCertifiedCouples * 2,
       completedPmoc,
       certificatesIssued,
       scheduledCouples,

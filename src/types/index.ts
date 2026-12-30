@@ -196,6 +196,7 @@ export interface PMOCSession {
   date: string;
   startTime: string;
   endTime: string;
+  counselingStartTime?: string; // Afternoon PMC start time (e.g. '13:00'); defaults to 1:00 PM when omitted
   venue: string;
   track: SessionTrack;
   leadCounselorId: string;
@@ -668,6 +669,9 @@ export interface PublicDashboardPayload {
   }>;
   kpis: {
     totalCouples: number;
+    pmoCertifiedPeople: number;
+    pmcCertifiedCouples: number;
+    pmcCertifiedPeople: number;
     completedPmoc: number;
     certificatesIssued: number;
     scheduledCouples: number;

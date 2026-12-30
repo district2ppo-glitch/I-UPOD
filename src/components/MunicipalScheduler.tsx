@@ -82,6 +82,7 @@ export const MunicipalScheduler: React.FC = () => {
   const [date, setDate] = useState('');
   const [startTime, setStartTime] = useState('08:30');
   const [endTime, setEndTime] = useState('12:00');
+  const [counselingStartTime, setCounselingStartTime] = useState('13:00');
   const [venue, setVenue] = useState('');
   const [track, setTrack] = useState<SessionTrack>('Standard Orientation (25+)');
   const [orientationCounselorIds, setOrientationCounselorIds] = useState<string[]>([]);
@@ -301,6 +302,7 @@ export const MunicipalScheduler: React.FC = () => {
     setDate(prefillDate);
     setStartTime('08:30');
     setEndTime('12:00');
+    setCounselingStartTime('13:00');
     setVenue(m?.applicantGuide?.officeAddress || m?.hallAddress || '');
     setTrack('Standard Orientation (25+)');
     setOrientationCounselorIds([]);
@@ -334,6 +336,7 @@ export const MunicipalScheduler: React.FC = () => {
     setDate(sess.date);
     setStartTime(sess.startTime);
     setEndTime(sess.endTime);
+    setCounselingStartTime(sess.counselingStartTime || '13:00');
     setVenue(sess.venue);
     setTrack(sess.track);
     setOrientationCounselorIds(
@@ -390,6 +393,7 @@ export const MunicipalScheduler: React.FC = () => {
       date,
       startTime,
       endTime,
+      counselingStartTime: counselingStartTime.trim() || '13:00',
       venue: venue.trim(),
       track,
       leadCounselorId: primaryLead,
@@ -1126,9 +1130,9 @@ export const MunicipalScheduler: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Start Time</label>
+                <label className="block font-semibold text-slate-700 mb-1">PMO Start</label>
                 <input
                   type="time"
                   value={startTime}
@@ -1137,12 +1141,23 @@ export const MunicipalScheduler: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">End Time</label>
+                <label className="block font-semibold text-slate-700 mb-1">PMO End</label>
                 <input
                   type="time"
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
                   className="w-full p-2.5 border border-slate-300 rounded-lg font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-sky-900 mb-1" title="Exact time Afternoon Counseling (PMC) attendance unlocks">
+                  PMC Start
+                </label>
+                <input
+                  type="time"
+                  value={counselingStartTime}
+                  onChange={(e) => setCounselingStartTime(e.target.value)}
+                  className="w-full p-2.5 border border-sky-300 bg-sky-50/40 rounded-lg font-mono-tabular"
                 />
               </div>
             </div>

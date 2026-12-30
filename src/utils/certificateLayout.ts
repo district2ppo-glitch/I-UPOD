@@ -679,8 +679,17 @@ export function resolveCoupleCertificateData(params: {
     isSandboxCert,
   } = params;
 
-  // Age reference date: certificate issuance date when issued, otherwise today (issuance preview)
-  const ageRefDate = issuedCert?.issuedAt ? new Date(issuedCert.issuedAt) : new Date();
+  // Age reference date: strictly based on the PMOC schedule date when assigned; falls back to issuance date or today
+  const scheduleDateParsed =
+    session?.date && /^\d{4}-\d{2}-\d{2}$/.test(session.date)
+      ? new Date(`${session.date}T12:00:00+08:00`)
+      : null;
+  const ageRefDate =
+    scheduleDateParsed && !Number.isNaN(scheduleDateParsed.getTime())
+      ? scheduleDateParsed
+      : issuedCert?.issuedAt
+      ? new Date(issuedCert.issuedAt)
+      : new Date();
   const safeRefDate = Number.isNaN(ageRefDate.getTime()) ? new Date() : ageRefDate;
   const ageReferenceDateLabel = formatVerificationDate(safeRefDate.toISOString());
 

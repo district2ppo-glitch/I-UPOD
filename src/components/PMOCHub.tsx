@@ -20,8 +20,12 @@ import {
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
   evaluateSessionAttendanceWindow,
+  formatTime12hLabel,
+  getEffectivePmcStartTime,
   getLocalTodayIso,
 } from '../utils/sessionScheduleUtils';
+import { calculateAgeOnDate } from '../utils/pmocUtils';
+import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
   countAccreditedCounselors,
   getEffectiveCertificateLayout,
@@ -60,6 +64,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -109,7 +114,9 @@ function getActiveCertForTrack(
 
 function parseSessionDateRef(dateStr?: string): Date {
   if (!dateStr) return new Date();
-  const parsed = new Date(`${dateStr}T00:00:00`);
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())
+    ? new Date(`${dateStr.trim()}T12:00:00+08:00`)
+    : new Date(`${dateStr}T00:00:00`);
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
@@ -143,6 +150,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     assignCounselorToSession,
     removeCounselorFromSession,
     updateCoupleAttendance,
+    updateCoupleCoreDetails,
     issueCoupleCertificate,
     markCertificatePrinted,
     refreshAll,
@@ -870,10 +878,25 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     (cp) => !cp.intake.sessionAttendance?.orientationAttended
   ).length;
 
-  // Live clock tick (every 30s) while viewing a session so the 30-min-early attendance lock unlocks automatically
+  // Live clock tick (every 15s) while viewing a session so exact-time PMO & PMC locks unlock automatically
   const [attendanceClockMs, setAttendanceClockMs] = useState<number>(() => Date.now());
   const [superAdminOverrideSessions, setSuperAdminOverrideSessions] = useState<Record<string, boolean>>({});
+  const [sandboxSimulateSessions, setSandboxSimulateSessions] = useState<Record<string, boolean>>({});
   const [confirmingOverrideSessionId, setConfirmingOverrideSessionId] = useState<string | null>(null);
+
+  // Inline Edit Applicant Details (Name, Birthday, Address) modal state inside PMOC Hub
+  const [editDetailsTarget, setEditDetailsTarget] = useState<{
+    couple: CoupleRecord;
+    session: PMOCSession | null;
+    groomName: string;
+    brideName: string;
+    groomBirthDate: string;
+    brideBirthDate: string;
+    groomAddress: string;
+    brideAddress: string;
+  } | null>(null);
+  const [editDetailsBusy, setEditDetailsBusy] = useState(false);
+  const [editDetailsError, setEditDetailsError] = useState<string | null>(null);
 
   // 1-Click Reschedule Couple modal state
   const [rescheduleTarget, setRescheduleTarget] = useState<{
@@ -890,35 +913,119 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
       return;
     }
     setAttendanceClockMs(Date.now());
-    const id = window.setInterval(() => setAttendanceClockMs(Date.now()), 30000);
+    const id = window.setInterval(() => setAttendanceClockMs(Date.now()), 15000);
     return () => window.clearInterval(id);
   }, [flippedSessionId]);
+
+  const flippedIsSandboxSession = Boolean(
+    flippedSession &&
+      (flippedSession.isSandbox ||
+        isEffectiveSandboxMode ||
+        isMunicipalityInSandbox(flippedSession.municipalityId))
+  );
 
   const flippedHasSuperAdminOverride = Boolean(
     isSuperAdmin && flippedSession && superAdminOverrideSessions[flippedSession.id]
   );
 
+  const flippedHasSandboxSimulate = Boolean(
+    flippedIsSandboxSession && flippedSession && sandboxSimulateSessions[flippedSession.id]
+  );
+
   const flippedAttendanceWindow = useMemo(() => {
     if (!flippedSession) {
-      return evaluateSessionAttendanceWindow(null);
+      return evaluateSessionAttendanceWindow(null, { track: 'orientation' });
     }
-    const isSandboxSession = Boolean(
-      flippedSession.isSandbox ||
-        isEffectiveSandboxMode ||
-        isMunicipalityInSandbox(flippedSession.municipalityId)
-    );
     return evaluateSessionAttendanceWindow(flippedSession, {
-      isSandbox: isSandboxSession,
+      track: 'orientation',
+      isSandbox: flippedIsSandboxSession,
+      sandboxSimulateTime: flippedHasSandboxSimulate,
       superAdminOverride: flippedHasSuperAdminOverride,
       now: new Date(attendanceClockMs),
     });
   }, [
     flippedSession,
-    isEffectiveSandboxMode,
-    isMunicipalityInSandbox,
+    flippedIsSandboxSession,
+    flippedHasSandboxSimulate,
     flippedHasSuperAdminOverride,
     attendanceClockMs,
   ]);
+
+  const flippedPmcAttendanceWindow = useMemo(() => {
+    if (!flippedSession) {
+      return evaluateSessionAttendanceWindow(null, { track: 'counseling' });
+    }
+    return evaluateSessionAttendanceWindow(flippedSession, {
+      track: 'counseling',
+      isSandbox: flippedIsSandboxSession,
+      sandboxSimulateTime: flippedHasSandboxSimulate,
+      superAdminOverride: flippedHasSuperAdminOverride,
+      now: new Date(attendanceClockMs),
+    });
+  }, [
+    flippedSession,
+    flippedIsSandboxSession,
+    flippedHasSandboxSimulate,
+    flippedHasSuperAdminOverride,
+    attendanceClockMs,
+  ]);
+
+  const openEditApplicantDetailsModal = (cp: CoupleRecord, session: PMOCSession | null) => {
+    const muni = muniById.get(cp.municipalityId) || null;
+    const muniForm =
+      forms.find((f) => f.municipalityId === cp.municipalityId) ||
+      forms.find((f) => f.municipalityId === 'all') ||
+      activeForm;
+    const resolved = resolveCoupleCertificateData({
+      couple: cp,
+      formFields: muniForm?.fields || [],
+      municipality: muni,
+      design: muni?.certificateDesign || DEFAULT_CERTIFICATE_DESIGN,
+      certType: 'orientation',
+      session,
+      issuedCert: null,
+      signatories: [],
+      isSandboxCert: Boolean(cp.isSandbox),
+    });
+
+    setEditDetailsError(null);
+    setEditDetailsTarget({
+      couple: cp,
+      session,
+      groomName: cp.groomLabel || cp.intake.groomName || resolved.groomName || '',
+      brideName: cp.brideLabel || cp.intake.brideName || resolved.brideName || '',
+      groomBirthDate: resolved.groomBirthDate || '',
+      brideBirthDate: resolved.brideBirthDate || '',
+      groomAddress: resolved.groomAddress || '',
+      brideAddress: resolved.brideAddress || '',
+    });
+  };
+
+  const handleSaveApplicantCoreDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editDetailsTarget) return;
+    setEditDetailsBusy(true);
+    setEditDetailsError(null);
+    const res = await updateCoupleCoreDetails(editDetailsTarget.couple.id, {
+      groomName: editDetailsTarget.groomName,
+      brideName: editDetailsTarget.brideName,
+      groomBirthDate: editDetailsTarget.groomBirthDate,
+      brideBirthDate: editDetailsTarget.brideBirthDate,
+      groomAddress: editDetailsTarget.groomAddress,
+      brideAddress: editDetailsTarget.brideAddress,
+      scheduleDateIso: editDetailsTarget.session?.date,
+    });
+    setEditDetailsBusy(false);
+    if (!res.success) {
+      setEditDetailsError(res.error || 'Could not update applicant details.');
+      return;
+    }
+    setHubNotice({
+      type: 'ok',
+      text: `Updated Name, Birthday & Address for ${editDetailsTarget.groomName.trim()} & ${editDetailsTarget.brideName.trim()}. Age recomputed based on PMOC schedule date and synced across all records.`,
+    });
+    setEditDetailsTarget(null);
+  };
 
   const rescheduleCandidateSessions = useMemo(() => {
     if (!rescheduleTarget) return [];
@@ -990,6 +1097,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     for (const cp of unconfirmed) {
       const res = await updateCoupleAttendance(cp.id, {
         orientationAttended: true,
+        sandboxSimulateTime: flippedHasSandboxSimulate,
         superAdminOverride: flippedHasSuperAdminOverride,
       });
       if (res.success) {
@@ -1745,37 +1853,48 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           </p>
                         )}
 
-                        {/* Accessible Click-to-Assign fallback */}
-                        {canOperateThisCouple && !hasConflict && (
-                          <div className="pt-1.5">
-                            <select
-                              aria-label={`Assign ${cp.groomLabel} & ${cp.brideLabel} to schedule`}
-                              value=""
-                              disabled={isBusy || compatibleSessions.length === 0}
-                              onChange={(e) => {
-                                const target = compatibleSessions.find(
-                                  (s) => s.id === e.target.value
-                                );
-                                if (target) {
-                                  void handleAssignCoupleToSession(target, cp.id);
-                                }
-                              }}
-                              className="w-full min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] border border-slate-200 rounded-xl sm:rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
-                            >
-                              <option value="">
-                                {isBusy
-                                  ? 'Assigning...'
-                                  : compatibleSessions.length === 0
-                                  ? 'No open schedule in municipality'
-                                  : 'Quick assign to schedule...'}
-                              </option>
-                              {compatibleSessions.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {formatDateMmDdYyyy(s.date)} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
-                                  {s.maxCapacity})
+                        {/* Accessible Click-to-Assign fallback + Edit Applicant Details */}
+                        {canOperateThisCouple && (
+                          <div className="pt-1.5 flex items-center gap-1.5">
+                            {!hasConflict && (
+                              <select
+                                aria-label={`Assign ${cp.groomLabel} & ${cp.brideLabel} to schedule`}
+                                value=""
+                                disabled={isBusy || compatibleSessions.length === 0}
+                                onChange={(e) => {
+                                  const target = compatibleSessions.find(
+                                    (s) => s.id === e.target.value
+                                  );
+                                  if (target) {
+                                    void handleAssignCoupleToSession(target, cp.id);
+                                  }
+                                }}
+                                className="flex-1 min-w-0 min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] border border-slate-200 rounded-xl sm:rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
+                              >
+                                <option value="">
+                                  {isBusy
+                                    ? 'Assigning...'
+                                    : compatibleSessions.length === 0
+                                    ? 'No open schedule in municipality'
+                                    : 'Quick assign to schedule...'}
                                 </option>
-                              ))}
-                            </select>
+                                {compatibleSessions.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {formatDateMmDdYyyy(s.date)} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
+                                    {s.maxCapacity})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditApplicantDetailsModal(cp, null)}
+                              title="Edit Name, Birthday & Address"
+                              className="min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-semibold border border-slate-200 rounded-xl sm:rounded-md bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <Pencil className="w-3 h-3 text-slate-500" />
+                              <span>Edit</span>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -2389,7 +2508,11 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         </span>
                         <span className="inline-flex items-center gap-1.5 font-mono-tabular">
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
-                          {flippedSession.startTime} – {flippedSession.endTime}
+                          PMO {formatTime12hLabel(flippedSession.startTime)} – {formatTime12hLabel(flippedSession.endTime)}
+                          {' · '}
+                          <span className="text-sky-800 font-semibold">
+                            PMC {formatTime12hLabel(getEffectivePmcStartTime(flippedSession))}
+                          </span>
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <MapPin className="w-3.5 h-3.5 text-slate-400" />
@@ -2430,97 +2553,136 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
                 {/* LEFT MAIN COLUMN: MORNING ORIENTATION & AFTERNOON COUNSELING COUPLES */}
                 <div className="lg:col-span-8 overflow-y-auto p-6 space-y-6">
-                  {/* ATTENDANCE DATE & TIME LOCK STATUS BANNER */}
+                  {/* EXACT-TIME ATTENDANCE LOCK STATUS BANNER (PMO & PMC) */}
                   <div
                     className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
-                      flippedAttendanceWindow.reason === 'locked_before_schedule'
+                      !flippedAttendanceWindow.allowed
                         ? 'bg-amber-50 border-amber-300 text-amber-950'
                         : flippedAttendanceWindow.reason === 'super_admin_override'
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
-                        : flippedAttendanceWindow.reason === 'sandbox_bypass'
-                        ? 'bg-sky-50 border-sky-200 text-sky-950'
+                        : flippedAttendanceWindow.reason === 'sandbox_simulated'
+                        ? 'bg-sky-50 border-sky-300 text-sky-950'
                         : 'bg-emerald-50 border-emerald-200 text-emerald-950'
                     }`}
                   >
                     <div className="flex items-start gap-2.5 min-w-0">
-                      {flippedAttendanceWindow.reason === 'locked_before_schedule' ? (
+                      {!flippedAttendanceWindow.allowed ? (
                         <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                       ) : flippedAttendanceWindow.reason === 'super_admin_override' ? (
                         <ShieldAlert className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
-                      ) : flippedAttendanceWindow.reason === 'sandbox_bypass' ? (
+                      ) : flippedAttendanceWindow.reason === 'sandbox_simulated' ? (
                         <FlaskConical className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
                       ) : (
                         <Unlock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0">
                         <p className="font-bold leading-snug">
-                          {flippedAttendanceWindow.reason === 'locked_before_schedule'
-                            ? 'Attendance Checkboxes Locked Until Scheduled PMOC Date & Time'
+                          {!flippedAttendanceWindow.allowed
+                            ? 'Attendance Checkboxes Hidden Until Exact PMOC Schedule Time'
                             : flippedAttendanceWindow.reason === 'super_admin_override'
                             ? 'Super Admin Early Attendance Override Active'
-                            : flippedAttendanceWindow.reason === 'sandbox_bypass'
-                            ? 'Sandbox Training Mode · Attendance Lock Bypassed'
-                            : 'Attendance Check-In Open'}
+                            : flippedAttendanceWindow.reason === 'sandbox_simulated'
+                            ? 'Sandbox Session-Time Simulation Active (PMO & PMC Unlocked)'
+                            : !flippedPmcAttendanceWindow.allowed
+                            ? 'Morning PMO Open · Afternoon PMC Pending Start Time'
+                            : 'PMO & PMC Attendance Check-In Open'}
                         </p>
                         <p className="text-[11px] opacity-90 mt-0.5 leading-snug">
-                          {flippedAttendanceWindow.message}
+                          {!flippedAttendanceWindow.allowed
+                            ? `${flippedAttendanceWindow.message} Afternoon PMC unlocks at ${flippedPmcAttendanceWindow.unlockTimeLabel}.`
+                            : !flippedPmcAttendanceWindow.allowed
+                            ? `PMO check-in is open now. ${flippedPmcAttendanceWindow.message}`
+                            : flippedAttendanceWindow.message}
                         </p>
                       </div>
                     </div>
 
-                    {isSuperAdmin && flippedAttendanceWindow.reason === 'locked_before_schedule' && (
-                      <div className="shrink-0 flex items-center gap-1.5 self-start sm:self-center">
-                        {confirmingOverrideSessionId === flippedSession.id ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSuperAdminOverrideSessions((prev) => ({
-                                  ...prev,
-                                  [flippedSession.id]: true,
-                                }));
-                                setConfirmingOverrideSessionId(null);
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              Confirm Early Unlock
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmingOverrideSessionId(null)}
-                              className="px-2 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
+                    <div className="shrink-0 flex flex-wrap items-center gap-1.5 self-start sm:self-center">
+                      {flippedIsSandboxSession &&
+                        (!flippedAttendanceWindow.allowed ||
+                          !flippedPmcAttendanceWindow.allowed ||
+                          flippedHasSandboxSimulate) && (
                           <button
                             type="button"
-                            onClick={() => setConfirmingOverrideSessionId(flippedSession.id)}
-                            className="px-2.5 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            onClick={() =>
+                              setSandboxSimulateSessions((prev) => ({
+                                ...prev,
+                                [flippedSession.id]: !prev[flippedSession.id],
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                              flippedHasSandboxSimulate
+                                ? 'border-sky-400 bg-white hover:bg-sky-100 text-sky-900'
+                                : 'border-amber-400 bg-white hover:bg-amber-100 text-amber-950'
+                            }`}
                           >
-                            <Unlock className="w-3.5 h-3.5" />
-                            <span>Super Admin Override</span>
+                            <FlaskConical className="w-3.5 h-3.5" />
+                            <span>
+                              {flippedHasSandboxSimulate
+                                ? 'Stop Sandbox Simulation'
+                                : 'Simulate Session Time (Sandbox)'}
+                            </span>
                           </button>
                         )}
-                      </div>
-                    )}
 
-                    {isSuperAdmin && flippedAttendanceWindow.reason === 'super_admin_override' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSuperAdminOverrideSessions((prev) => {
-                            const next = { ...prev };
-                            delete next[flippedSession.id];
-                            return next;
-                          })
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-900 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
-                      >
-                        Re-Lock Attendance
-                      </button>
-                    )}
+                      {isSuperAdmin &&
+                        !flippedIsSandboxSession &&
+                        (!flippedAttendanceWindow.allowed || !flippedPmcAttendanceWindow.allowed) && (
+                          <>
+                            {confirmingOverrideSessionId === flippedSession.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSuperAdminOverrideSessions((prev) => ({
+                                      ...prev,
+                                      [flippedSession.id]: true,
+                                    }));
+                                    setConfirmingOverrideSessionId(null);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  Confirm Early Unlock
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmingOverrideSessionId(null)}
+                                  className="px-2 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingOverrideSessionId(flippedSession.id)}
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>Super Admin Override</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                      {isSuperAdmin &&
+                        !flippedIsSandboxSession &&
+                        flippedHasSuperAdminOverride && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSuperAdminOverrideSessions((prev) => {
+                                const next = { ...prev };
+                                delete next[flippedSession.id];
+                                return next;
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-900 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Re-Lock Attendance
+                          </button>
+                        )}
+                    </div>
                   </div>
 
                   {/* SECTION A: MORNING ORIENTATION (PMO) — ALL ENROLLED COUPLES */}
@@ -2538,32 +2700,24 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         </p>
                       </div>
 
-                      {flippedCanOperateCouples && flippedUnconfirmedPmoCount > 0 && (
-                        <button
-                          type="button"
-                          disabled={busyBulkPmo || !flippedAttendanceWindow.allowed}
-                          title={
-                            flippedAttendanceWindow.allowed
-                              ? `Confirm PMO attendance for all ${flippedUnconfirmedPmoCount} unconfirmed couples`
-                              : flippedAttendanceWindow.message
-                          }
-                          onClick={handleConfirmAllPmoInFlipped}
-                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto ${
-                            flippedAttendanceWindow.allowed
-                              ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer disabled:opacity-50'
-                              : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
-                          }`}
-                        >
-                          {busyBulkPmo ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : !flippedAttendanceWindow.allowed ? (
-                            <Lock className="w-3.5 h-3.5" />
-                          ) : (
-                            <CheckCheck className="w-3.5 h-3.5" />
-                          )}
-                          <span>Confirm All PMO ({flippedUnconfirmedPmoCount})</span>
-                        </button>
-                      )}
+                      {flippedCanOperateCouples &&
+                        flippedUnconfirmedPmoCount > 0 &&
+                        flippedAttendanceWindow.allowed && (
+                          <button
+                            type="button"
+                            disabled={busyBulkPmo}
+                            title={`Confirm PMO attendance for all ${flippedUnconfirmedPmoCount} unconfirmed couples`}
+                            onClick={handleConfirmAllPmoInFlipped}
+                            className="px-3 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {busyBulkPmo ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>Confirm All PMO ({flippedUnconfirmedPmoCount})</span>
+                          </button>
+                        )}
                     </div>
 
                     {flippedEnrolledCouples.length === 0 ? (
@@ -2719,32 +2873,55 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                     isBusyAtt ||
                                     pmoLockedBySchedule ||
                                     Boolean(pmoCert?.printedAt);
+                                  const pmoIssueKey = `${cp.id}-orientation`;
+                                  const isBusyPmoPrint = busyIssueKey === pmoIssueKey;
+                                  const canAssistantPrintPmo = !isMunicipalAssistant || Boolean(pmoCert);
 
                                   return (
                                     <>
-                                      <label
-                                        title={
-                                          pmoCert?.printedAt
-                                            ? 'PMO certificate already printed and released'
-                                            : pmoLockedBySchedule
-                                            ? flippedAttendanceWindow.message
-                                            : 'Confirm Morning Orientation (PMO) attendance'
-                                        }
-                                        className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                          pmoDisabled
-                                            ? 'cursor-not-allowed opacity-70'
-                                            : 'cursor-pointer'
-                                        } ${
-                                          pmoChecked
-                                            ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                                            : pmoLockedBySchedule
-                                            ? 'bg-slate-100 border-slate-200 text-slate-500'
-                                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                      >
-                                        {pmoLockedBySchedule && !pmoChecked ? (
-                                          <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                        ) : (
+                                      {flippedCanOperateCouples && !anyCertPrinted && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusyAtt}
+                                          onClick={() =>
+                                            openEditApplicantDetailsModal(cp, flippedSession)
+                                          }
+                                          className="px-2.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                          title="Edit Groom & Bride Name, Birthday (age computed on schedule date) & Address"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                                          <span>Edit Info</span>
+                                        </button>
+                                      )}
+
+                                      {pmoLockedBySchedule && !pmoChecked ? (
+                                        <span
+                                          title={flippedAttendanceWindow.message}
+                                          className="px-2.5 py-2 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                        >
+                                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                          <span>
+                                            PMO starts {flippedAttendanceWindow.unlockDateLabel} ·{' '}
+                                            {flippedAttendanceWindow.unlockTimeLabel}
+                                          </span>
+                                        </span>
+                                      ) : (
+                                        <label
+                                          title={
+                                            pmoCert?.printedAt
+                                              ? 'PMO certificate already printed and released'
+                                              : 'Confirm Morning Orientation (PMO) attendance'
+                                          }
+                                          className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                            pmoDisabled
+                                              ? 'cursor-not-allowed opacity-70'
+                                              : 'cursor-pointer'
+                                          } ${
+                                            pmoChecked
+                                              ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                          }`}
+                                        >
                                           <input
                                             type="checkbox"
                                             disabled={pmoDisabled}
@@ -2753,6 +2930,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                               setBusyAttendanceId(cp.id);
                                               const res = await updateCoupleAttendance(cp.id, {
                                                 orientationAttended: e.target.checked,
+                                                sandboxSimulateTime: flippedHasSandboxSimulate,
                                                 superAdminOverride: flippedHasSuperAdminOverride,
                                               });
                                               if (!res.success && res.error) {
@@ -2762,9 +2940,44 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                             }}
                                             className="w-4 h-4 accent-emerald-700"
                                           />
-                                        )}
-                                        <span>PMO Attended</span>
-                                      </label>
+                                          <span>PMO Attended</span>
+                                        </label>
+                                      )}
+
+                                      {pmoChecked && flippedCanOperateCouples && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusyPmoPrint || !canAssistantPrintPmo}
+                                          onClick={() =>
+                                            void handleIssueOrPrintCertificate(cp, 'orientation')
+                                          }
+                                          title={
+                                            !canAssistantPrintPmo
+                                              ? 'Ask Municipal Encoder to issue the PMO certificate first'
+                                              : pmoCert?.printedAt
+                                              ? 'Open printable PMO certificate'
+                                              : 'Open printable PMO Certificate'
+                                          }
+                                          className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
+                                            !canAssistantPrintPmo
+                                              ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                                              : pmoCert?.printedAt
+                                              ? 'bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100 cursor-pointer'
+                                              : 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
+                                          }`}
+                                        >
+                                          {isBusyPmoPrint ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <Printer className="w-3.5 h-3.5" />
+                                          )}
+                                          <span>
+                                            {pmoCert?.printedAt
+                                              ? 'Reprint PMO Cert'
+                                              : 'Print PMO Cert'}
+                                          </span>
+                                        </button>
+                                      )}
 
                                       {flippedCanOperateCouples && !anyCertPrinted && (
                                         <button
@@ -2842,9 +3055,9 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           )
                         </h3>
                         <p className="text-xs text-slate-500">
-                          Couples aged 25 &amp; below are included automatically.
+                          Couples aged 25 &amp; below (as of {formatDateMmDdYyyy(flippedSession.date)}) appear here automatically. PMC checkbox unlocks at exact start time ({formatTime12hLabel(getEffectivePmcStartTime(flippedSession))}) after PMO is confirmed.
                           {flippedCanMovePmc
-                            ? ' Drag any couple from Morning Orientation above and drop here to move them for Afternoon Counseling.'
+                            ? ' Drag any couple from Morning Orientation above to add them here.'
                             : ''}
                         </p>
                       </div>
@@ -2912,10 +3125,10 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                 </p>
                               </div>
 
-                              <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+                              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
                                 {(() => {
                                   const pmoConfirmedForCouple = Boolean(att?.orientationAttended);
-                                  const pmcLockedBySchedule = !flippedAttendanceWindow.allowed;
+                                  const pmcLockedBySchedule = !flippedPmcAttendanceWindow.allowed;
                                   const pmcNeedsPmoFirst = !pmoConfirmedForCouple && !pmcChecked;
                                   const pmcDisabled =
                                     !flippedCanOperateCouples ||
@@ -2923,57 +3136,104 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                     pmcLockedBySchedule ||
                                     pmcNeedsPmoFirst ||
                                     Boolean(pmcCert?.printedAt);
+                                  const pmcIssueKey = `${cp.id}-counseling`;
+                                  const isBusyPmcPrint = busyIssueKey === pmcIssueKey;
+                                  const canAssistantPrintPmc = !isMunicipalAssistant || Boolean(pmcCert);
 
                                   return (
-                                    <label
-                                      title={
-                                        pmcCert?.printedAt
-                                          ? 'PMC certificate already printed and released'
-                                          : pmcLockedBySchedule
-                                          ? flippedAttendanceWindow.message
-                                          : pmcNeedsPmoFirst
-                                          ? 'Confirm Morning Orientation (PMO) Attended first before checking PMC Attended'
-                                          : 'Confirm Afternoon Counseling (PMC) attendance'
-                                      }
-                                      className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                        pmcDisabled
-                                          ? 'cursor-not-allowed opacity-70'
-                                          : 'cursor-pointer'
-                                      } ${
-                                        pmcChecked
-                                          ? 'bg-sky-50 border-sky-300 text-sky-950'
-                                          : pmcLockedBySchedule || pmcNeedsPmoFirst
-                                          ? 'bg-slate-100 border-slate-200 text-slate-500'
-                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
+                                    <>
                                       {pmcLockedBySchedule && !pmcChecked ? (
-                                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                        <span
+                                          title={flippedPmcAttendanceWindow.message}
+                                          className="px-2.5 py-2 rounded-lg border border-sky-200 bg-sky-50/70 text-sky-900 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                        >
+                                          <Clock className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                                          <span>
+                                            Pending PMC start ({flippedPmcAttendanceWindow.unlockTimeLabel})
+                                          </span>
+                                        </span>
+                                      ) : pmcNeedsPmoFirst ? (
+                                        <span
+                                          title="Confirm Morning Orientation (PMO) Attended first before checking PMC Attended"
+                                          className="px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                        >
+                                          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                          <span>Confirm PMO First</span>
+                                        </span>
                                       ) : (
-                                        <input
-                                          type="checkbox"
-                                          disabled={pmcDisabled}
-                                          checked={pmcChecked}
-                                          onChange={async (e) => {
-                                            setBusyAttendanceId(cp.id);
-                                            const res = await updateCoupleAttendance(cp.id, {
-                                              counselingAttended: e.target.checked,
-                                              superAdminOverride: flippedHasSuperAdminOverride,
-                                            });
-                                            if (!res.success && res.error) {
-                                              setHubNotice({ type: 'err', text: res.error });
-                                            }
-                                            setBusyAttendanceId(null);
-                                          }}
-                                          className="w-4 h-4 accent-sky-700"
-                                        />
+                                        <label
+                                          title={
+                                            pmcCert?.printedAt
+                                              ? 'PMC certificate already printed and released'
+                                              : 'Confirm Afternoon Counseling (PMC) attendance'
+                                          }
+                                          className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                            pmcDisabled
+                                              ? 'cursor-not-allowed opacity-70'
+                                              : 'cursor-pointer'
+                                          } ${
+                                            pmcChecked
+                                              ? 'bg-sky-50 border-sky-300 text-sky-950'
+                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            disabled={pmcDisabled}
+                                            checked={pmcChecked}
+                                            onChange={async (e) => {
+                                              setBusyAttendanceId(cp.id);
+                                              const res = await updateCoupleAttendance(cp.id, {
+                                                counselingAttended: e.target.checked,
+                                                sandboxSimulateTime: flippedHasSandboxSimulate,
+                                                superAdminOverride: flippedHasSuperAdminOverride,
+                                              });
+                                              if (!res.success && res.error) {
+                                                setHubNotice({ type: 'err', text: res.error });
+                                              }
+                                              setBusyAttendanceId(null);
+                                            }}
+                                            className="w-4 h-4 accent-sky-700"
+                                          />
+                                          <span>PMC Attended</span>
+                                        </label>
                                       )}
-                                      <span>
-                                        {pmcNeedsPmoFirst && !pmcLockedBySchedule
-                                          ? 'PMC Attended (PMO First)'
-                                          : 'PMC Attended'}
-                                      </span>
-                                    </label>
+
+                                      {pmcChecked && flippedCanOperateCouples && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusyPmcPrint || !canAssistantPrintPmc}
+                                          onClick={() =>
+                                            void handleIssueOrPrintCertificate(cp, 'counseling')
+                                          }
+                                          title={
+                                            !canAssistantPrintPmc
+                                              ? 'Ask Municipal Encoder to issue the PMC certificate first'
+                                              : pmcCert?.printedAt
+                                              ? 'Open printable PMC certificate'
+                                              : 'Open printable PMC Certificate'
+                                          }
+                                          className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
+                                            !canAssistantPrintPmc
+                                              ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                                              : pmcCert?.printedAt
+                                              ? 'bg-sky-50 border border-sky-300 text-sky-900 hover:bg-sky-100 cursor-pointer'
+                                              : 'bg-sky-700 hover:bg-sky-800 text-white cursor-pointer'
+                                          }`}
+                                        >
+                                          {isBusyPmcPrint ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <Printer className="w-3.5 h-3.5" />
+                                          )}
+                                          <span>
+                                            {pmcCert?.printedAt
+                                              ? 'Reprint PMC Cert'
+                                              : 'Print PMC Cert'}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </>
                                   );
                                 })()}
 
@@ -3479,6 +3739,241 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         counselors={counselors}
         isSandboxMode={isEffectiveSandboxMode}
       />
+
+      {/* EDIT APPLICANT DETAILS MODAL (Name, Birthday & Address synced across all records; Age computed on schedule date) */}
+      {editDetailsTarget && (() => {
+        const refDate = parseSessionDateRef(editDetailsTarget.session?.date);
+        const refDateLabel = editDetailsTarget.session?.date
+          ? formatDateMmDdYyyy(editDetailsTarget.session.date)
+          : formatDateMmDdYyyy(getLocalTodayIso());
+        const previewGroomAge = editDetailsTarget.groomBirthDate
+          ? calculateAgeOnDate(editDetailsTarget.groomBirthDate, refDate)
+          : null;
+        const previewBrideAge = editDetailsTarget.brideBirthDate
+          ? calculateAgeOnDate(editDetailsTarget.brideBirthDate, refDate)
+          : null;
+        const willNeedMandatoryPmc =
+          (previewGroomAge !== null && previewGroomAge <= 25) ||
+          (previewBrideAge !== null && previewBrideAge <= 25);
+
+        return (
+          <div
+            onClick={() => !editDetailsBusy && setEditDetailsTarget(null)}
+            className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Applicant Details"
+          >
+            <form
+              onSubmit={handleSaveApplicantCoreDetails}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center shrink-0">
+                    <Pencil className="w-4 h-4 text-teal-700" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Edit Applicant Name, Birthday &amp; Address
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {editDetailsTarget.couple.registrationNo} · Changes update all records, Part 1 answers &amp; certificates. Age is computed as of{' '}
+                      <strong className="text-slate-900 font-mono-tabular">{refDateLabel}</strong>.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={editDetailsBusy}
+                  onClick={() => setEditDetailsTarget(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+                  aria-label="Close applicant details editor"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {editDetailsError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                    {editDetailsError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Groom Column */}
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/30 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-sky-200/70 pb-2">
+                      <span className="text-xs font-bold text-sky-950 uppercase tracking-wide">
+                        Groom Details
+                      </span>
+                      <span className="text-[11px] font-mono-tabular font-bold px-2 py-0.5 rounded-full bg-white border border-sky-200 text-sky-900">
+                        {previewGroomAge !== null ? `Age: ${previewGroomAge}` : 'Age: —'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editDetailsTarget.groomName}
+                        onChange={(e) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, groomName: e.target.value } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Birthday (MM/DD/YYYY)
+                      </label>
+                      <DateInputMmDdYyyy
+                        value={editDetailsTarget.groomBirthDate}
+                        onChange={(iso) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, groomBirthDate: iso } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono-tabular"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Current Address
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editDetailsTarget.groomAddress}
+                        onChange={(e) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, groomAddress: e.target.value } : null
+                          )
+                        }
+                        placeholder="Brgy., Municipality/City, Province"
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white resize-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Bride Column */}
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/30 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-rose-200/70 pb-2">
+                      <span className="text-xs font-bold text-rose-950 uppercase tracking-wide">
+                        Bride Details
+                      </span>
+                      <span className="text-[11px] font-mono-tabular font-bold px-2 py-0.5 rounded-full bg-white border border-rose-200 text-rose-900">
+                        {previewBrideAge !== null ? `Age: ${previewBrideAge}` : 'Age: —'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editDetailsTarget.brideName}
+                        onChange={(e) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, brideName: e.target.value } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Birthday (MM/DD/YYYY)
+                      </label>
+                      <DateInputMmDdYyyy
+                        value={editDetailsTarget.brideBirthDate}
+                        onChange={(iso) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, brideBirthDate: iso } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono-tabular"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Current Address
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editDetailsTarget.brideAddress}
+                        onChange={(e) =>
+                          setEditDetailsTarget((prev) =>
+                            prev ? { ...prev, brideAddress: e.target.value } : null
+                          )
+                        }
+                        placeholder="Brgy., Municipality/City, Province"
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white resize-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Schedule-Date Age & Mandatory PMC Status Preview */}
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    willNeedMandatoryPmc
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  }`}
+                >
+                  <span>
+                    Ages computed on schedule date{' '}
+                    <strong className="font-mono-tabular">{refDateLabel}</strong>: Groom{' '}
+                    <strong>{previewGroomAge ?? '—'}</strong> / Bride{' '}
+                    <strong>{previewBrideAge ?? '—'}</strong>
+                  </span>
+                  <span className="font-bold">
+                    {willNeedMandatoryPmc
+                      ? '→ Mandatory Afternoon PMC (≤25)'
+                      : '→ Standard Morning PMO (26+)'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={editDetailsBusy}
+                  onClick={() => setEditDetailsTarget(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editDetailsBusy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {editDetailsBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save &amp; Sync All Applicant Data</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* 1-Click Reschedule / No-Show Couple Modal */}
       {rescheduleTarget && (

@@ -372,6 +372,7 @@ export function mapSessionFromRow(row: any): PMOCSession {
   const coCounselorIds: string[] = [];
   let pendingTransfer: PMOCSession['pendingTransfer'] = undefined;
   let pendingApproval: PMOCSession['pendingApproval'] = undefined;
+  let counselingStartTime: string | undefined = undefined;
 
   for (const entry of rawCoList) {
     if (entry.startsWith('pmo:')) {
@@ -380,6 +381,9 @@ export function mapSessionFromRow(row: any): PMOCSession {
     } else if (entry.startsWith('pmc:')) {
       const id = entry.slice(4).trim();
       if (id && !counselingCounselorIds.includes(id)) counselingCounselorIds.push(id);
+    } else if (entry.startsWith('pmct:')) {
+      const t = entry.slice(5).trim();
+      if (t) counselingStartTime = t;
     } else if (entry.startsWith('xfer:')) {
       try {
         const parsed = JSON.parse(entry.slice(5));
@@ -446,6 +450,7 @@ export function mapSessionFromRow(row: any): PMOCSession {
     date: row.date || '',
     startTime: row.start_time || '08:00',
     endTime: row.end_time || '12:00',
+    counselingStartTime,
     venue: row.venue || '',
     track: row.track || 'Standard Orientation (25+)',
     leadCounselorId: leadId || orientationCounselorIds[0] || counselingCounselorIds[0] || '',
