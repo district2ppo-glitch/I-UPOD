@@ -28,7 +28,7 @@ export async function GET(): Promise<Response> {
   if (!admin) return apiNotConfiguredResponse();
 
   try {
-    const [muniRes, userRes, counsRes, configRes] = await Promise.all([
+    let [muniRes, userRes, counsRes, configRes] = await Promise.all([
       admin.from('municipalities').select('*').order('name'),
       admin.from('users').select('id, name, role, municipality_id, designation, status, birthday'),
       admin.from('counselors').select('*').eq('status', 'Active'),
@@ -37,6 +37,13 @@ export async function GET(): Promise<Response> {
         .select('id, categories, updated_at')
         .in('id', ['app_branding', 'app_sandbox_config', 'app_almanac_facts']),
     ]);
+
+    // Fallback if optional `birthday` column is not yet migrated in Supabase
+    if (userRes.error && String(userRes.error.message || '').toLowerCase().includes('birthday')) {
+      userRes = (await admin
+        .from('users')
+        .select('id, name, role, municipality_id, designation, status')) as any;
+    }
 
     if (muniRes.error) throw new Error(muniRes.error.message);
     if (userRes.error) throw new Error(userRes.error.message);

@@ -168,6 +168,7 @@ interface IUPODContextValue {
 
   currentUser: User | null;
   hasSuperAdmin: boolean;
+  superAdminRegistrationRequired: boolean;
   registerSuperAdmin: (input: {
     name: string;
     email: string;
@@ -596,7 +597,17 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   idleScreensaverActiveRef.current = idleScreensaverActive;
   const previewScreensaverActiveRef = useRef<boolean>(false);
   previewScreensaverActiveRef.current = previewScreensaverActive;
-  const [bootstrapHasSuperAdmin, setBootstrapHasSuperAdmin] = useState<boolean | null>(null);
+  const [bootstrapHasSuperAdmin, setBootstrapHasSuperAdmin] = useState<boolean | null>(() => {
+    try {
+      return typeof window !== 'undefined' &&
+        window.localStorage.getItem('iupod_has_super_admin_hint') === '1'
+        ? true
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  const [bootstrapVerified, setBootstrapVerified] = useState<boolean>(false);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const currentUserRef = useRef<User | null>(null);
@@ -696,6 +707,18 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setMunicipalities(boot.data.municipalities);
       setUsers(boot.data.staffScopeMarkers);
       setBootstrapHasSuperAdmin(boot.data.hasSuperAdmin);
+      setBootstrapVerified(true);
+      try {
+        if (typeof window !== 'undefined') {
+          if (boot.data.hasSuperAdmin) {
+            window.localStorage.setItem('iupod_has_super_admin_hint', '1');
+          } else {
+            window.localStorage.removeItem('iupod_has_super_admin_hint');
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
       setCounselors([]);
       setAllCouples([]);
       setAllSessions([]);
@@ -756,7 +779,23 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (res.currentUser) {
         setCurrentUser(res.currentUser);
       }
-      setBootstrapHasSuperAdmin(null);
+      const foundSuperAdmin =
+        res.currentUser?.role === 'super_admin' ||
+        res.data.users.some((u) => u.role === 'super_admin');
+      if (foundSuperAdmin) {
+        setBootstrapHasSuperAdmin(true);
+        setBootstrapVerified(true);
+        try {
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('iupod_has_super_admin_hint', '1');
+          }
+        } catch {
+          // ignore
+        }
+      } else if (getApiSecurityMode() === 'legacy_fallback') {
+        setBootstrapHasSuperAdmin(false);
+        setBootstrapVerified(true);
+      }
       setMunicipalities(res.data.municipalities);
       setUsers(res.data.users);
       setCounselors(res.data.counselors);
@@ -1471,6 +1510,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const hasSuperAdmin = useMemo(
     () => (bootstrapHasSuperAdmin !== null ? bootstrapHasSuperAdmin : users.some((u) => u.role === 'super_admin')),
     [bootstrapHasSuperAdmin, users]
+  );
+
+  // Only show first-time Super Admin registration when the server explicitly confirmed
+  // zero Super Admin accounts exist (never during loading, logout transitions, or transient errors).
+  const superAdminRegistrationRequired = useMemo(
+    () => bootstrapVerified && !loading && !dbError && !hasSuperAdmin,
+    [bootstrapVerified, loading, dbError, hasSuperAdmin]
   );
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -5726,6 +5772,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         refreshAll,
         currentUser,
         hasSuperAdmin,
+        superAdminRegistrationRequired,
         registerSuperAdmin,
         login,
         loginByScopeAndPassword,

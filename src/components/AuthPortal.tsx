@@ -450,6 +450,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     loading,
     dbError,
     hasSuperAdmin,
+    superAdminRegistrationRequired,
     municipalities,
     users,
     todayBirthdays,
@@ -1323,9 +1324,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={!hasSuperAdmin ? 'Register Super Admin' : 'Super Admin Password'}
+          aria-label={superAdminRegistrationRequired ? 'Register Super Admin' : 'Super Admin Password'}
         >
-          {!hasSuperAdmin ? (
+          {superAdminRegistrationRequired ? (
             <div
               onClick={(e) => e.stopPropagation()}
               className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-xl relative"
