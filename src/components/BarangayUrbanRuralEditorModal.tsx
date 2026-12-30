@@ -18,8 +18,7 @@ import {
 } from 'lucide-react';
 
 interface BarangayUrbanRuralEditorModalProps {
-  editableMunicipalities: Municipality[];
-  defaultMunicipalityId?: string | null;
+  municipality: Municipality;
   onSaveGuide: (
     municipalityId: string,
     guide: MunicipalityApplicantGuide
@@ -28,48 +27,33 @@ interface BarangayUrbanRuralEditorModalProps {
 }
 
 export const BarangayUrbanRuralEditorModal: React.FC<BarangayUrbanRuralEditorModalProps> = ({
-  editableMunicipalities,
-  defaultMunicipalityId,
+  municipality,
   onSaveGuide,
   onClose,
 }) => {
-  const initialMuniId =
-    (defaultMunicipalityId &&
-    editableMunicipalities.some((m) => m.id === defaultMunicipalityId)
-      ? defaultMunicipalityId
-      : editableMunicipalities[0]?.id) || '';
-
-  const [selectedMuniId, setSelectedMuniId] = useState<string>(initialMuniId);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'all' | 'Urban' | 'Rural'>('all');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const selectedMuni = useMemo(
-    () => editableMunicipalities.find((m) => m.id === selectedMuniId) || null,
-    [editableMunicipalities, selectedMuniId]
-  );
+  const selectedMuni = municipality;
 
   const barangays = useMemo(
-    () => (selectedMuni ? getBarangaysForIloiloMunicipality(selectedMuni.name) : []),
-    [selectedMuni]
+    () => getBarangaysForIloiloMunicipality(selectedMuni.name),
+    [selectedMuni.name]
   );
 
-  const [draftOverridesByMuni, setDraftOverridesByMuni] = useState<
-    Record<string, Record<string, UrbanRuralClassification>>
-  >({});
+  const [draftOverrides, setDraftOverrides] = useState<
+    Record<string, UrbanRuralClassification> | null
+  >(null);
 
   const currentOverrides = useMemo<Record<string, UrbanRuralClassification>>(() => {
-    if (!selectedMuni) return {};
-    if (draftOverridesByMuni[selectedMuni.id]) {
-      return draftOverridesByMuni[selectedMuni.id];
-    }
+    if (draftOverrides !== null) return draftOverrides;
     return { ...(selectedMuni.applicantGuide?.urbanRuralOverrides || {}) };
-  }, [selectedMuni, draftOverridesByMuni]);
+  }, [selectedMuni.applicantGuide?.urbanRuralOverrides, draftOverrides]);
 
-  const effectiveMuniWithDraft = useMemo<Municipality[]>(() => {
-    if (!selectedMuni) return [];
-    return [
+  const effectiveMuniWithDraft = useMemo<Municipality[]>(
+    () => [
       {
         ...selectedMuni,
         applicantGuide: {
@@ -80,11 +64,11 @@ export const BarangayUrbanRuralEditorModal: React.FC<BarangayUrbanRuralEditorMod
           urbanRuralOverrides: currentOverrides,
         },
       },
-    ];
-  }, [selectedMuni, currentOverrides]);
+    ],
+    [selectedMuni, currentOverrides]
+  );
 
   const barangayRows = useMemo(() => {
-    if (!selectedMuni) return [];
     return barangays.map((brgy) => {
       const psaDefault = getDefaultIloiloBarangayUrbanRural(selectedMuni.name, brgy);
       const effective = resolveIloiloBarangayUrbanRural(
@@ -99,7 +83,7 @@ export const BarangayUrbanRuralEditorModal: React.FC<BarangayUrbanRuralEditorMod
         isCustom: effective !== psaDefault,
       };
     });
-  }, [selectedMuni, barangays, effectiveMuniWithDraft]);
+  }, [selectedMuni.name, barangays, effectiveMuniWithDraft]);
 
   const urbanCount = useMemo(
     () => barangayRows.filter((r) => r.effective === 'Urban').length,
@@ -117,28 +101,25 @@ export const BarangayUrbanRuralEditorModal: React.FC<BarangayUrbanRuralEditorMod
   }, [barangayRows, filterMode, searchQuery]);
 
   const toggleBarangay = (brgyName: string, nextVal: UrbanRuralClassification) => {
-    if (!selectedMuni) return;
     setNotice(null);
     const psaDefault = getDefaultIloiloBarangayUrbanRural(selectedMuni.name, brgyName);
-    setDraftOverridesByMuni((prev) => {
-      const base = { ...(prev[selectedMuni.id] ?? selectedMuni.applicantGuide?.urbanRuralOverrides ?? {}) };
+    setDraftOverrides((prev) => {
+      const base = { ...(prev ?? selectedMuni.applicantGuide?.urbanRuralOverrides ?? {}) };
       if (nextVal === psaDefault) {
         delete base[brgyName];
       } else {
         base[brgyName] = nextVal;
       }
-      return { ...prev, [selectedMuni.id]: base };
+      return base;
     });
   };
 
   const handleResetToPsaDefaults = () => {
-    if (!selectedMuni) return;
     setNotice(null);
-    setDraftOverridesByMuni((prev) => ({ ...prev, [selectedMuni.id]: {} }));
+    setDraftOverrides({});
   };
 
   const handleSave = async () => {
-    if (!selectedMuni) return;
     setSaving(true);
     setNotice(null);
     const existing = selectedMuni.applicantGuide;
@@ -201,27 +182,10 @@ export const BarangayUrbanRuralEditorModal: React.FC<BarangayUrbanRuralEditorMod
         {/* Controls */}
         <div className="px-5 py-3.5 border-b border-slate-200 bg-white space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            {editableMunicipalities.length > 1 ? (
-              <select
-                value={selectedMuniId}
-                onChange={(e) => {
-                  setSelectedMuniId(e.target.value);
-                  setNotice(null);
-                }}
-                aria-label="Select Municipality"
-                className="px-3 py-2 text-xs font-bold border border-slate-300 rounded-lg bg-white text-slate-900"
-              >
-                {editableMunicipalities.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.district})
-                  </option>
-                ))}
-              </select>
-            ) : selectedMuni ? (
-              <span className="px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-bold text-slate-900">
-                Municipality of {selectedMuni.name}
-              </span>
-            ) : null}
+            <span className="px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-bold text-slate-900">
+              Municipality of {selectedMuni.name}
+              {selectedMuni.district ? ` · ${selectedMuni.district.replace(' Congressional District', ' Dist.')}` : ''}
+            </span>
 
             <div className="relative flex-1 min-w-[180px]">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />

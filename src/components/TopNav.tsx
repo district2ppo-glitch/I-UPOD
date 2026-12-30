@@ -216,7 +216,7 @@ export function useVisibleNavItems(): DockNavItem[] {
     },
     {
       id: 'assistant_access',
-      label: 'Assistant Encoders',
+      label: 'Municipal Settings',
       visible: isMunicipalEncoder,
     },
     {

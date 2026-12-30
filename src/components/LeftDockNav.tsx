@@ -14,8 +14,8 @@ import {
   FileSpreadsheet,
   ListChecks,
   Megaphone,
+  SlidersHorizontal,
   UserCheck,
-  UserCog,
   Users,
 } from 'lucide-react';
 
@@ -41,7 +41,7 @@ const TAB_ICONS: Record<
   schedules: Calendar,
   counselors: UserCheck,
   certificates: Award,
-  assistant_access: UserCog,
+  assistant_access: SlidersHorizontal,
   reminders: Megaphone,
   facts_almanac: BookOpen,
   monitoring: Activity,

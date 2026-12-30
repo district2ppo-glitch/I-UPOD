@@ -121,6 +121,135 @@ function parseSessionDateRef(dateStr?: string): Date {
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
+interface CoupleIdentityBlockProps {
+  groomName: string;
+  brideName: string;
+  groomAge?: number | null;
+  brideAge?: number | null;
+  registrationNo?: string;
+  municipalityName?: string;
+  sessionDateLabel?: string;
+  indexNumber?: number;
+  dragHandle?: boolean;
+  topLeftBadge?: React.ReactNode;
+  topRightBadge?: React.ReactNode;
+  statusChips?: React.ReactNode;
+}
+
+const CoupleIdentityBlock: React.FC<CoupleIdentityBlockProps> = ({
+  groomName,
+  brideName,
+  groomAge,
+  brideAge,
+  registrationNo,
+  municipalityName,
+  sessionDateLabel,
+  indexNumber,
+  dragHandle = false,
+  topLeftBadge,
+  topRightBadge,
+  statusChips,
+}) => {
+  const renderAgePill = (age?: number | null) => {
+    if (age === null || age === undefined) return null;
+    const isYoung = age <= 25;
+    return (
+      <span
+        className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-mono-tabular font-semibold shrink-0 border ${
+          isYoung
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
+            : 'bg-slate-50 border-slate-200 text-slate-600'
+        }`}
+        title={isYoung ? 'Aged 25 or below (requires Afternoon PMC)' : undefined}
+      >
+        {age} yrs
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-2.5 min-w-0">
+      {/* Top Meta Strip: Index / Reg No / Municipality / Track */}
+      {(indexNumber !== undefined ||
+        dragHandle ||
+        registrationNo ||
+        municipalityName ||
+        sessionDateLabel ||
+        topLeftBadge ||
+        topRightBadge) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {dragHandle && (
+              <GripVertical
+                className="w-3.5 h-3.5 text-slate-400 shrink-0 -ml-0.5"
+                aria-hidden="true"
+              />
+            )}
+            {indexNumber !== undefined && (
+              <span className="px-1.5 py-0.5 rounded-md bg-slate-900 text-white font-mono-tabular text-[10.5px] font-bold shrink-0">
+                #{String(indexNumber).padStart(2, '0')}
+              </span>
+            )}
+            {topLeftBadge}
+            {registrationNo && (
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 font-mono-tabular text-[10.5px] font-semibold">
+                {registrationNo}
+              </span>
+            )}
+            {municipalityName && (
+              <span className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-slate-600 text-[10.5px] font-medium">
+                {municipalityName}
+              </span>
+            )}
+            {sessionDateLabel && (
+              <span className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-slate-600 font-mono-tabular text-[10.5px] font-medium">
+                {sessionDateLabel}
+              </span>
+            )}
+          </div>
+          {topRightBadge && <div className="shrink-0">{topRightBadge}</div>}
+        </div>
+      )}
+
+      {/* Spacious Stacked Groom & Bride Name Rows (Never Crushed or Clipped) */}
+      <div className="space-y-1.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <span
+              className="w-5 h-5 mt-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-extrabold inline-flex items-center justify-center shrink-0"
+              title="Groom"
+            >
+              G
+            </span>
+            <p className="text-[13px] sm:text-[13.5px] font-bold text-slate-900 leading-snug break-words">
+              {groomName}
+            </p>
+          </div>
+          {renderAgePill(groomAge)}
+        </div>
+
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <span
+              className="w-5 h-5 mt-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[10px] font-extrabold inline-flex items-center justify-center shrink-0"
+              title="Bride"
+            >
+              B
+            </span>
+            <p className="text-[13px] sm:text-[13.5px] font-bold text-slate-900 leading-snug break-words">
+              {brideName}
+            </p>
+          </div>
+          {renderAgePill(brideAge)}
+        </div>
+      </div>
+
+      {/* Semantic Status Chips */}
+      {statusChips && <div className="flex flex-wrap items-center gap-1.5">{statusChips}</div>}
+    </div>
+  );
+};
+
 export const PMOCHub: React.FC<PMOCHubProps> = ({
   onOpenCertificateStudio,
   onGoToSchedules,
@@ -1792,6 +1921,11 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 );
                 const canOperateThisCouple = canOperateCouplesInMuni(cp.municipalityId);
 
+                const rescheduleHist = cp.intake.rescheduleHistory || [];
+                const latestReschedule =
+                  rescheduleHist.length > 0 ? rescheduleHist[rescheduleHist.length - 1] : null;
+                const hasChips = mandatoryPmc || Boolean(latestReschedule) || hasConflict;
+
                 return (
                   <div
                     key={cp.id}
@@ -1807,105 +1941,97 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                       setDraggingCoupleId(null);
                       setDragOverSessionId(null);
                     }}
-                    className={`rounded-lg border p-3 transition ${
+                    className={`rounded-xl border border-l-4 p-3.5 space-y-3 transition shadow-2xs ${
                       isDragging
-                        ? 'opacity-50 border-emerald-500 bg-emerald-50/40'
+                        ? 'opacity-50 border-emerald-500 border-l-emerald-600 bg-emerald-50/40'
                         : hasConflict
-                        ? 'border-rose-200 bg-rose-50/40'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
+                        ? 'border-rose-200 border-l-rose-500 bg-rose-50/40'
+                        : mandatoryPmc
+                        ? 'border-slate-200 border-l-amber-500 bg-white hover:border-slate-300'
+                        : 'border-slate-200 border-l-slate-400 bg-white hover:border-slate-300'
                     } ${canOperateThisCouple && !hasConflict ? 'cursor-grab active:cursor-grabbing' : ''}`}
                   >
-                    <div className="flex items-start gap-2">
-                      {canOperateThisCouple && !hasConflict && (
-                        <GripVertical className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-xs font-bold text-slate-900 leading-snug">
-                          {cp.groomLabel} &amp; {cp.brideLabel}
-                        </p>
-
-                        <p className="text-[11px] text-slate-500 font-mono-tabular">
-                          {cp.registrationNo}
-                          {activeMunicipalityId === 'all' && muni ? ` · ${muni.name}` : ''}
-                          {ages.groomAge !== null || ages.brideAge !== null
-                            ? ` · Ages ${ages.groomAge ?? '—'} / ${ages.brideAge ?? '—'}`
-                            : ''}
-                        </p>
-
-                        {mandatoryPmc && (
-                          <p className="text-[11px] font-semibold text-amber-800">
-                            Mandatory Afternoon PMC (≤25)
-                          </p>
-                        )}
-
-                        {(cp.intake.rescheduleHistory?.length || 0) > 0 && (() => {
-                          const hist = cp.intake.rescheduleHistory!;
-                          const latest = hist[hist.length - 1];
-                          return (
-                            <p
-                              title={`Last missed: ${formatDateMmDdYyyy(latest.fromDate)} — ${latest.reason}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900"
-                            >
-                              <CalendarClock className="w-3 h-3 shrink-0" />
-                              <span>
-                                Rescheduled ({hist.length}×) · {latest.reason}
+                    <CoupleIdentityBlock
+                      groomName={cp.groomLabel}
+                      brideName={cp.brideLabel}
+                      groomAge={ages.groomAge}
+                      brideAge={ages.brideAge}
+                      registrationNo={cp.registrationNo}
+                      municipalityName={activeMunicipalityId === 'all' ? muni?.name : undefined}
+                      dragHandle={canOperateThisCouple && !hasConflict}
+                      statusChips={
+                        hasChips ? (
+                          <>
+                            {mandatoryPmc && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10.5px] font-semibold text-amber-900">
+                                Mandatory Afternoon PMC (≤25)
                               </span>
-                            </p>
-                          );
-                        })()}
-
-                        {hasConflict && (
-                          <p className="text-[11px] font-semibold text-rose-700">
-                            Conflict Detected · Resolve in Couples tab
-                          </p>
-                        )}
-
-                        {/* Accessible Click-to-Assign fallback + Edit Applicant Details */}
-                        {canOperateThisCouple && (
-                          <div className="pt-1.5 flex items-center gap-1.5">
-                            {!hasConflict && (
-                              <select
-                                aria-label={`Assign ${cp.groomLabel} & ${cp.brideLabel} to schedule`}
-                                value=""
-                                disabled={isBusy || compatibleSessions.length === 0}
-                                onChange={(e) => {
-                                  const target = compatibleSessions.find(
-                                    (s) => s.id === e.target.value
-                                  );
-                                  if (target) {
-                                    void handleAssignCoupleToSession(target, cp.id);
-                                  }
-                                }}
-                                className="flex-1 min-w-0 min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] border border-slate-200 rounded-xl sm:rounded-md bg-slate-50 text-slate-700 font-medium cursor-pointer disabled:opacity-50"
-                              >
-                                <option value="">
-                                  {isBusy
-                                    ? 'Assigning...'
-                                    : compatibleSessions.length === 0
-                                    ? 'No open schedule in municipality'
-                                    : 'Quick assign to schedule...'}
-                                </option>
-                                {compatibleSessions.map((s) => (
-                                  <option key={s.id} value={s.id}>
-                                    {formatDateMmDdYyyy(s.date)} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
-                                    {s.maxCapacity})
-                                  </option>
-                                ))}
-                              </select>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => openEditApplicantDetailsModal(cp, null)}
-                              title="Edit Name, Birthday & Address"
-                              className="min-h-[40px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-semibold border border-slate-200 rounded-xl sm:rounded-md bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
-                            >
-                              <Pencil className="w-3 h-3 text-slate-500" />
-                              <span>Edit</span>
-                            </button>
-                          </div>
+                            {latestReschedule && (
+                              <span
+                                title={`Last missed: ${formatDateMmDdYyyy(latestReschedule.fromDate)} — ${latestReschedule.reason}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10.5px] font-semibold text-amber-900"
+                              >
+                                <CalendarClock className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Rescheduled ({rescheduleHist.length}×) · {latestReschedule.reason}
+                                </span>
+                              </span>
+                            )}
+                            {hasConflict && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-[10.5px] font-semibold text-rose-800">
+                                Conflict Detected · Resolve in Couples tab
+                              </span>
+                            )}
+                          </>
+                        ) : undefined
+                      }
+                    />
+
+                    {/* Accessible Click-to-Assign fallback + Edit Applicant Details */}
+                    {canOperateThisCouple && (
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2">
+                        {!hasConflict && (
+                          <select
+                            aria-label={`Assign ${cp.groomLabel} & ${cp.brideLabel} to schedule`}
+                            value=""
+                            disabled={isBusy || compatibleSessions.length === 0}
+                            onChange={(e) => {
+                              const target = compatibleSessions.find(
+                                (s) => s.id === e.target.value
+                              );
+                              if (target) {
+                                void handleAssignCoupleToSession(target, cp.id);
+                              }
+                            }}
+                            className="flex-1 min-w-0 min-h-[38px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 text-xs sm:text-[11.5px] border border-slate-200 rounded-lg bg-slate-50 hover:bg-slate-100/70 text-slate-700 font-medium cursor-pointer disabled:opacity-50 transition"
+                          >
+                            <option value="">
+                              {isBusy
+                                ? 'Assigning...'
+                                : compatibleSessions.length === 0
+                                ? 'No open schedule in municipality'
+                                : 'Quick assign to schedule...'}
+                            </option>
+                            {compatibleSessions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {formatDateMmDdYyyy(s.date)} · {s.sessionCode} ({s.enrolledCoupleIds.length}/
+                                {s.maxCapacity})
+                              </option>
+                            ))}
+                          </select>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => openEditApplicantDetailsModal(cp, null)}
+                          title="Edit Name, Birthday & Address"
+                          className="min-h-[38px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 text-xs sm:text-[11.5px] font-semibold border border-slate-200 rounded-lg bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0 transition"
+                        >
+                          <Pencil className="w-3 h-3 text-slate-500" />
+                          <span>Edit</span>
+                        </button>
                       </div>
-                    </div>
+                    )}
                   </div>
                 );
               })
@@ -2368,38 +2494,48 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 const isIssuing = busyIssueKey === item.key;
                 const isPmc = certType === 'counseling';
 
+                const ages = resolveCouplePartnerAges(
+                  couple,
+                  session ? parseSessionDateRef(session.date) : undefined
+                );
+
                 return (
                   <div
                     key={item.key}
-                    className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5 hover:border-slate-300 transition"
+                    className={`rounded-xl border border-l-4 bg-white p-3.5 space-y-3 hover:border-slate-300 transition shadow-2xs ${
+                      isPmc
+                        ? 'border-slate-200 border-l-sky-600'
+                        : 'border-slate-200 border-l-emerald-600'
+                    }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
+                    <CoupleIdentityBlock
+                      groomName={couple.groomLabel}
+                      brideName={couple.brideLabel}
+                      groomAge={ages.groomAge}
+                      brideAge={ages.brideAge}
+                      registrationNo={couple.registrationNo}
+                      municipalityName={activeMunicipalityId === 'all' ? muni?.name : undefined}
+                      sessionDateLabel={session ? formatDateMmDdYyyy(session.date) : undefined}
+                      topLeftBadge={
                         <span
-                          className={`text-[11px] font-bold ${
-                            isPmc ? 'text-sky-800' : 'text-emerald-800'
+                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                            isPmc
+                              ? 'bg-sky-50 border-sky-200 text-sky-900'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
                           }`}
                         >
                           {isPmc ? 'Counseling (PMC)' : 'Orientation (PMO)'}
                         </span>
-                        <span className="text-[10.5px] font-mono-tabular text-slate-500">
+                      }
+                      topRightBadge={
+                        <span className="text-[10.5px] font-mono-tabular font-medium text-slate-500">
                           {cert ? cert.controlNumber : 'Attendance confirmed'}
                         </span>
-                      </div>
-
-                      <p className="text-xs font-bold text-slate-900 leading-snug">
-                        {couple.groomLabel} &amp; {couple.brideLabel}
-                      </p>
-
-                      <p className="text-[11px] text-slate-500 font-mono-tabular">
-                        {couple.registrationNo}
-                        {activeMunicipalityId === 'all' && muni ? ` · ${muni.name}` : ''}
-                        {session ? ` · ${formatDateMmDdYyyy(session.date)}` : ''}
-                      </p>
-                    </div>
+                      }
+                    />
 
                     {canOperateCouplesInMuni(couple.municipalityId) && (
-                      <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                      <div className="flex items-center gap-2 pt-2.5 border-t border-slate-100">
                         {isMunicipalAssistant && !cert ? (
                           <span className="text-[11px] font-medium text-slate-500 py-1">
                             Awaiting Municipal Encoder issuance
@@ -2409,7 +2545,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                             type="button"
                             disabled={isIssuing}
                             onClick={() => handleIssueOrPrintCertificate(couple, certType)}
-                            className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                            className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
                               cert
                                 ? isPmc
                                   ? 'bg-sky-700 hover:bg-sky-800 text-white'
@@ -2430,7 +2566,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           <button
                             type="button"
                             onClick={() => onOpenCertificateStudio?.(couple, certType)}
-                            className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            className="px-2.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
                             title="Open in Certificate Studio"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
@@ -2737,7 +2873,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         </p>
                       </div>
                     ) : (
-                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="space-y-3">
                         {flippedEnrolledCouples.map((cp, idx) => {
                           const att = cp.intake.sessionAttendance;
                           const pmoChecked = Boolean(att?.orientationAttended);
@@ -2755,6 +2891,12 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                             noteDrafts[cp.id] !== undefined
                               ? noteDrafts[cp.id]
                               : att?.attendanceNotes || '';
+                          const rescheduleCount = cp.intake.rescheduleHistory?.length || 0;
+                          const hasStatusChips =
+                            mandatoryPmc ||
+                            alreadyInAfternoon ||
+                            Boolean(pmoCert?.printedAt) ||
+                            rescheduleCount > 0;
 
                           return (
                             <div
@@ -2770,246 +2912,258 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                 setDraggingModalCoupleId(null);
                                 setDragOverAfternoonZone(false);
                               }}
-                              className={`p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 transition ${
+                              className={`rounded-xl border border-l-4 p-4 space-y-3 transition shadow-2xs ${
                                 isDraggingThisCouple
-                                  ? 'bg-sky-50/70 opacity-60'
-                                  : canDragToPmc
-                                  ? 'bg-white hover:bg-slate-50/70 cursor-grab active:cursor-grabbing'
-                                  : 'bg-white'
-                              }`}
+                                  ? 'border-sky-400 border-l-sky-600 bg-sky-50/70 opacity-60'
+                                  : pmoCert?.printedAt
+                                  ? 'border-slate-200 border-l-emerald-600 bg-white'
+                                  : mandatoryPmc
+                                  ? 'border-slate-200 border-l-amber-500 bg-white hover:border-slate-300'
+                                  : 'border-slate-200 border-l-emerald-500/70 bg-white hover:border-slate-300'
+                              } ${canDragToPmc ? 'cursor-grab active:cursor-grabbing' : ''}`}
                             >
-                              <div className="min-w-0 flex-1 space-y-1">
+                              {/* TOP ZONE: Full-Width Couple Identity (Never Crushed by Action Buttons) */}
+                              <CoupleIdentityBlock
+                                groomName={cp.groomLabel}
+                                brideName={cp.brideLabel}
+                                groomAge={ages.groomAge}
+                                brideAge={ages.brideAge}
+                                registrationNo={cp.registrationNo}
+                                indexNumber={idx + 1}
+                                dragHandle={canDragToPmc}
+                                statusChips={
+                                  hasStatusChips ? (
+                                    <>
+                                      {mandatoryPmc ? (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10.5px] font-semibold text-amber-900">
+                                          Mandatory Afternoon PMC (≤25)
+                                        </span>
+                                      ) : alreadyInAfternoon ? (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[10.5px] font-semibold text-sky-900">
+                                          In Afternoon PMC
+                                        </span>
+                                      ) : null}
+                                      {pmoCert?.printedAt && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10.5px] font-semibold text-emerald-800">
+                                          PMO Released
+                                          {(pmoCert.versionNumber || 1) > 1
+                                            ? ` (v${pmoCert.versionNumber})`
+                                            : ''}
+                                        </span>
+                                      )}
+                                      {rescheduleCount > 0 && (
+                                        <span
+                                          title={`Previously rescheduled ${rescheduleCount} time(s)`}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10.5px] font-semibold text-amber-900"
+                                        >
+                                          <CalendarClock className="w-3 h-3 shrink-0" />
+                                          <span>Rescheduled ({rescheduleCount}×)</span>
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : undefined
+                                }
+                              />
+
+                              {/* MIDDLE ZONE: Attendance Remarks (Full-width, neat) */}
+                              {flippedCanOperateCouples && (
                                 <div className="flex items-center gap-2">
-                                  {canDragToPmc ? (
-                                    <GripVertical
-                                      className="w-3.5 h-3.5 text-slate-400 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <span className="w-3.5 shrink-0" />
-                                  )}
-                                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
-                                    {String(idx + 1).padStart(2, '0')}
-                                  </span>
-                                  <p className="text-xs font-bold text-slate-900 truncate">
-                                    {cp.groomLabel} &amp; {cp.brideLabel}
-                                  </p>
-                                </div>
-                                <p className="text-[11px] text-slate-500 pl-9 font-mono-tabular">
-                                  {cp.registrationNo}
-                                  {' · '}Ages G {ages.groomAge ?? '—'} / B {ages.brideAge ?? '—'}
-                                  {mandatoryPmc ? (
-                                    <span className="font-sans font-semibold text-amber-800">
-                                      {' · '}Mandatory Afternoon PMC (≤25)
-                                    </span>
-                                  ) : alreadyInAfternoon ? (
-                                    <span className="font-sans font-semibold text-sky-800">
-                                      {' · '}In Afternoon PMC
-                                    </span>
-                                  ) : null}
-                                  {pmoCert?.printedAt && (
-                                    <span className="font-sans font-semibold text-emerald-700">
-                                      {' · '}PMO Released
-                                      {(pmoCert.versionNumber || 1) > 1
-                                        ? ` (v${pmoCert.versionNumber})`
-                                        : ''}
-                                    </span>
-                                  )}
-                                  {(cp.intake.rescheduleHistory?.length || 0) > 0 && (
-                                    <span
-                                      title={`Previously rescheduled ${cp.intake.rescheduleHistory!.length} time(s)`}
-                                      className="font-sans font-semibold text-amber-800"
-                                    >
-                                      {' · '}Rescheduled ({cp.intake.rescheduleHistory!.length}×)
-                                    </span>
-                                  )}
-                                </p>
-
-                                {flippedCanOperateCouples && (
-                                  <div className="pl-9 pt-1 flex items-center gap-1.5 max-w-md">
-                                    <input
-                                      type="text"
-                                      value={noteDraft}
-                                      onChange={(e) =>
-                                        setNoteDrafts((prev) => ({
-                                          ...prev,
-                                          [cp.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Attendance remarks..."
-                                      className="flex-1 min-w-0 px-2.5 py-1 text-[11px] border border-slate-200 rounded-md bg-white"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={isBusyAtt}
-                                      onClick={async () => {
-                                        setBusyAttendanceId(cp.id);
-                                        await updateCoupleAttendance(cp.id, {
-                                          attendanceNotes: noteDraft,
-                                        });
-                                        setBusyAttendanceId(null);
-                                      }}
-                                      className="px-2 py-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 rounded-md text-[11px] cursor-pointer"
-                                      title="Save remarks"
-                                    >
-                                      <Save className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-2 pl-9 xl:pl-0 shrink-0">
-                                {canDragToPmc && (
+                                  <input
+                                    type="text"
+                                    value={noteDraft}
+                                    onChange={(e) =>
+                                      setNoteDrafts((prev) => ({
+                                        ...prev,
+                                        [cp.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Add attendance remarks (optional)..."
+                                    className="flex-1 min-w-0 px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                                  />
                                   <button
                                     type="button"
                                     disabled={isBusyAtt}
-                                    onClick={() => void handleMoveCoupleToAfternoonPmc(cp)}
-                                    className="px-2.5 py-2 border border-sky-200 bg-sky-50/60 hover:bg-sky-100 text-sky-900 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                                    title="Also include this couple in Afternoon Counseling (PMC)"
+                                    onClick={async () => {
+                                      setBusyAttendanceId(cp.id);
+                                      await updateCoupleAttendance(cp.id, {
+                                        attendanceNotes: noteDraft,
+                                      });
+                                      setBusyAttendanceId(null);
+                                    }}
+                                    className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                    title="Save remarks"
                                   >
-                                    <ArrowDownRight className="w-3.5 h-3.5" />
-                                    <span>Move to PMC</span>
+                                    <Save className="w-3.5 h-3.5 text-slate-500" />
+                                    <span className="hidden sm:inline">Save Note</span>
                                   </button>
-                                )}
+                                </div>
+                              )}
 
-                                {(() => {
-                                  const pmcCertForRow = getActiveCertForTrack(cp, 'counseling');
-                                  const anyCertPrinted = Boolean(
-                                    pmoCert?.printedAt || pmcCertForRow?.printedAt
-                                  );
-                                  const pmoLockedBySchedule = !flippedAttendanceWindow.allowed;
-                                  const pmoDisabled =
-                                    !flippedCanOperateCouples ||
-                                    isBusyAtt ||
-                                    pmoLockedBySchedule ||
-                                    Boolean(pmoCert?.printedAt);
-                                  const pmoIssueKey = `${cp.id}-orientation`;
-                                  const isBusyPmoPrint = busyIssueKey === pmoIssueKey;
-                                  const canAssistantPrintPmo = !isMunicipalAssistant || Boolean(pmoCert);
+                              {/* BOTTOM ZONE: Cleanly Separated Action Bar */}
+                              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {(() => {
+                                    const pmcCertForRow = getActiveCertForTrack(cp, 'counseling');
+                                    const anyCertPrinted = Boolean(
+                                      pmoCert?.printedAt || pmcCertForRow?.printedAt
+                                    );
+                                    const pmoLockedBySchedule = !flippedAttendanceWindow.allowed;
+                                    const pmoDisabled =
+                                      !flippedCanOperateCouples ||
+                                      isBusyAtt ||
+                                      pmoLockedBySchedule ||
+                                      Boolean(pmoCert?.printedAt);
+                                    const pmoIssueKey = `${cp.id}-orientation`;
+                                    const isBusyPmoPrint = busyIssueKey === pmoIssueKey;
+                                    const canAssistantPrintPmo =
+                                      !isMunicipalAssistant || Boolean(pmoCert);
 
-                                  return (
-                                    <>
-                                      {flippedCanOperateCouples && !anyCertPrinted && (
+                                    return (
+                                      <>
+                                        {pmoLockedBySchedule && !pmoChecked ? (
+                                          <span
+                                            title={flippedAttendanceWindow.message}
+                                            className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                          >
+                                            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                            <span>
+                                              PMO starts {flippedAttendanceWindow.unlockDateLabel} ·{' '}
+                                              {flippedAttendanceWindow.unlockTimeLabel}
+                                            </span>
+                                          </span>
+                                        ) : (
+                                          <label
+                                            title={
+                                              pmoCert?.printedAt
+                                                ? 'PMO certificate already printed and released'
+                                                : 'Confirm Morning Orientation (PMO) attendance'
+                                            }
+                                            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                              pmoDisabled
+                                                ? 'cursor-not-allowed opacity-70'
+                                                : 'cursor-pointer'
+                                            } ${
+                                              pmoChecked
+                                                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                                : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              disabled={pmoDisabled}
+                                              checked={pmoChecked}
+                                              onChange={async (e) => {
+                                                setBusyAttendanceId(cp.id);
+                                                const res = await updateCoupleAttendance(cp.id, {
+                                                  orientationAttended: e.target.checked,
+                                                  sandboxSimulateTime: flippedHasSandboxSimulate,
+                                                  superAdminOverride: flippedHasSuperAdminOverride,
+                                                });
+                                                if (!res.success && res.error) {
+                                                  setHubNotice({ type: 'err', text: res.error });
+                                                }
+                                                setBusyAttendanceId(null);
+                                              }}
+                                              className="w-4 h-4 accent-emerald-700"
+                                            />
+                                            <span>PMO Attended</span>
+                                          </label>
+                                        )}
+
+                                        {pmoChecked && flippedCanOperateCouples && (
+                                          <button
+                                            type="button"
+                                            disabled={isBusyPmoPrint || !canAssistantPrintPmo}
+                                            onClick={() =>
+                                              void handleIssueOrPrintCertificate(cp, 'orientation')
+                                            }
+                                            title={
+                                              !canAssistantPrintPmo
+                                                ? 'Ask Municipal Encoder to issue the PMO certificate first'
+                                                : pmoCert?.printedAt
+                                                ? 'Open printable PMO certificate'
+                                                : 'Open printable PMO Certificate'
+                                            }
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
+                                              !canAssistantPrintPmo
+                                                ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                                                : pmoCert?.printedAt
+                                                ? 'bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100 cursor-pointer'
+                                                : 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
+                                            }`}
+                                          >
+                                            {isBusyPmoPrint ? (
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Printer className="w-3.5 h-3.5" />
+                                            )}
+                                            <span>
+                                              {pmoCert?.printedAt
+                                                ? 'Reprint PMO Cert'
+                                                : 'Print PMO Cert'}
+                                            </span>
+                                          </button>
+                                        )}
+
+                                        {anyCertPrinted &&
+                                          isMunicipalEncoder &&
+                                          canOperateAsEncoderInMunicipality(cp.municipalityId) && (
+                                            <button
+                                              type="button"
+                                              disabled={isBusyAtt}
+                                              onClick={() =>
+                                                setCorrectReissueTarget({
+                                                  couple: cp,
+                                                  session: flippedSession,
+                                                })
+                                              }
+                                              className="px-2.5 py-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                              title="Encoder-only: Correct applicant Name, Birthday or Address and reissue new certificate on top of the old one"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5 text-amber-700" />
+                                              <span>Correct &amp; Reissue</span>
+                                            </button>
+                                          )}
+                                      </>
+                                    );
+                                  })()}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {canDragToPmc && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusyAtt}
+                                      onClick={() => void handleMoveCoupleToAfternoonPmc(cp)}
+                                      className="px-2.5 py-1.5 border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-sky-900 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                      title="Also include this couple in Afternoon Counseling (PMC)"
+                                    >
+                                      <ArrowDownRight className="w-3.5 h-3.5" />
+                                      <span>Move to PMC</span>
+                                    </button>
+                                  )}
+
+                                  {(() => {
+                                    const pmcCertForRow = getActiveCertForTrack(cp, 'counseling');
+                                    const anyCertPrinted = Boolean(
+                                      pmoCert?.printedAt || pmcCertForRow?.printedAt
+                                    );
+                                    if (!flippedCanOperateCouples || anyCertPrinted) return null;
+                                    return (
+                                      <>
                                         <button
                                           type="button"
                                           disabled={isBusyAtt}
                                           onClick={() =>
                                             openEditApplicantDetailsModal(cp, flippedSession)
                                           }
-                                          className="px-2.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                          className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                                           title="Edit Groom & Bride Name, Birthday (age computed on schedule date) & Address"
                                         >
                                           <Pencil className="w-3.5 h-3.5 text-slate-500" />
                                           <span>Edit Info</span>
                                         </button>
-                                      )}
 
-                                      {anyCertPrinted &&
-                                        isMunicipalEncoder &&
-                                        canOperateAsEncoderInMunicipality(cp.municipalityId) && (
-                                          <button
-                                            type="button"
-                                            disabled={isBusyAtt}
-                                            onClick={() =>
-                                              setCorrectReissueTarget({
-                                                couple: cp,
-                                                session: flippedSession,
-                                              })
-                                            }
-                                            className="px-2.5 py-2 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                                            title="Encoder-only: Correct applicant Name, Birthday or Address and reissue new certificate on top of the old one"
-                                          >
-                                            <Pencil className="w-3.5 h-3.5 text-amber-700" />
-                                            <span>Correct &amp; Reissue</span>
-                                          </button>
-                                        )}
-
-                                      {pmoLockedBySchedule && !pmoChecked ? (
-                                        <span
-                                          title={flippedAttendanceWindow.message}
-                                          className="px-2.5 py-2 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                                        >
-                                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                                          <span>
-                                            PMO starts {flippedAttendanceWindow.unlockDateLabel} ·{' '}
-                                            {flippedAttendanceWindow.unlockTimeLabel}
-                                          </span>
-                                        </span>
-                                      ) : (
-                                        <label
-                                          title={
-                                            pmoCert?.printedAt
-                                              ? 'PMO certificate already printed and released'
-                                              : 'Confirm Morning Orientation (PMO) attendance'
-                                          }
-                                          className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                            pmoDisabled
-                                              ? 'cursor-not-allowed opacity-70'
-                                              : 'cursor-pointer'
-                                          } ${
-                                            pmoChecked
-                                              ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                          }`}
-                                        >
-                                          <input
-                                            type="checkbox"
-                                            disabled={pmoDisabled}
-                                            checked={pmoChecked}
-                                            onChange={async (e) => {
-                                              setBusyAttendanceId(cp.id);
-                                              const res = await updateCoupleAttendance(cp.id, {
-                                                orientationAttended: e.target.checked,
-                                                sandboxSimulateTime: flippedHasSandboxSimulate,
-                                                superAdminOverride: flippedHasSuperAdminOverride,
-                                              });
-                                              if (!res.success && res.error) {
-                                                setHubNotice({ type: 'err', text: res.error });
-                                              }
-                                              setBusyAttendanceId(null);
-                                            }}
-                                            className="w-4 h-4 accent-emerald-700"
-                                          />
-                                          <span>PMO Attended</span>
-                                        </label>
-                                      )}
-
-                                      {pmoChecked && flippedCanOperateCouples && (
-                                        <button
-                                          type="button"
-                                          disabled={isBusyPmoPrint || !canAssistantPrintPmo}
-                                          onClick={() =>
-                                            void handleIssueOrPrintCertificate(cp, 'orientation')
-                                          }
-                                          title={
-                                            !canAssistantPrintPmo
-                                              ? 'Ask Municipal Encoder to issue the PMO certificate first'
-                                              : pmoCert?.printedAt
-                                              ? 'Open printable PMO certificate'
-                                              : 'Open printable PMO Certificate'
-                                          }
-                                          className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
-                                            !canAssistantPrintPmo
-                                              ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
-                                              : pmoCert?.printedAt
-                                              ? 'bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100 cursor-pointer'
-                                              : 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
-                                          }`}
-                                        >
-                                          {isBusyPmoPrint ? (
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          ) : (
-                                            <Printer className="w-3.5 h-3.5" />
-                                          )}
-                                          <span>
-                                            {pmoCert?.printedAt
-                                              ? 'Reprint PMO Cert'
-                                              : 'Print PMO Cert'}
-                                          </span>
-                                        </button>
-                                      )}
-
-                                      {flippedCanOperateCouples && !anyCertPrinted && (
                                         <button
                                           type="button"
                                           disabled={isBusyAtt}
@@ -3021,16 +3175,16 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                               couple: cp,
                                             });
                                           }}
-                                          className="px-2.5 py-2 border border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                          className="px-2.5 py-1.5 border border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                                           title="Couple cannot attend or no-show — move to another PMOC date or return to queue"
                                         >
                                           <CalendarClock className="w-3.5 h-3.5 text-amber-700" />
                                           <span>Reschedule</span>
                                         </button>
-                                      )}
-                                    </>
-                                  );
-                                })()}
+                                      </>
+                                    );
+                                  })()}
+                                </div>
                               </div>
                             </div>
                           );
@@ -3111,7 +3265,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
+                      <div className="space-y-3">
                         {flippedAfternoonPmcCouples.map((cp, idx) => {
                           const att = cp.intake.sessionAttendance;
                           const pmcChecked = Boolean(att?.counselingAttended);
@@ -3126,161 +3280,175 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           return (
                             <div
                               key={cp.id}
-                              className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              className={`rounded-xl border border-l-4 bg-white p-4 space-y-3 shadow-2xs ${
+                                pmcCert?.printedAt
+                                  ? 'border-slate-200 border-l-sky-600'
+                                  : isMandatory
+                                  ? 'border-slate-200 border-l-amber-500'
+                                  : 'border-slate-200 border-l-sky-500'
+                              }`}
                             >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-baseline gap-2">
-                                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
-                                    {String(idx + 1).padStart(2, '0')}
-                                  </span>
-                                  <p className="text-xs font-bold text-slate-900 truncate">
-                                    {cp.groomLabel} &amp; {cp.brideLabel}
-                                  </p>
-                                </div>
-                                <p className="text-[11px] text-slate-500 pl-6 font-mono-tabular">
-                                  Ages G {ages.groomAge ?? '—'} / B {ages.brideAge ?? '—'}
-                                  {' · '}
-                                  <span
-                                    className={`font-sans font-semibold ${
-                                      isMandatory ? 'text-amber-800' : 'text-sky-800'
-                                    }`}
-                                  >
-                                    {isMandatory ? 'Mandatory (≤25)' : 'Moved for Counseling'}
-                                  </span>
-                                  {pmcCert?.printedAt && (
-                                    <span className="font-sans font-semibold text-sky-700">
-                                      {' · '}PMC Released
-                                    </span>
-                                  )}
-                                </p>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-                                {(() => {
-                                  const pmoConfirmedForCouple = Boolean(att?.orientationAttended);
-                                  const pmcLockedBySchedule = !flippedPmcAttendanceWindow.allowed;
-                                  const pmcNeedsPmoFirst = !pmoConfirmedForCouple && !pmcChecked;
-                                  const pmcDisabled =
-                                    !flippedCanOperateCouples ||
-                                    isBusyAtt ||
-                                    pmcLockedBySchedule ||
-                                    pmcNeedsPmoFirst ||
-                                    Boolean(pmcCert?.printedAt);
-                                  const pmcIssueKey = `${cp.id}-counseling`;
-                                  const isBusyPmcPrint = busyIssueKey === pmcIssueKey;
-                                  const canAssistantPrintPmc = !isMunicipalAssistant || Boolean(pmcCert);
-
-                                  return (
-                                    <>
-                                      {pmcLockedBySchedule && !pmcChecked ? (
-                                        <span
-                                          title={flippedPmcAttendanceWindow.message}
-                                          className="px-2.5 py-2 rounded-lg border border-sky-200 bg-sky-50/70 text-sky-900 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                                        >
-                                          <Clock className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-                                          <span>
-                                            Pending PMC start ({flippedPmcAttendanceWindow.unlockTimeLabel})
-                                          </span>
-                                        </span>
-                                      ) : pmcNeedsPmoFirst ? (
-                                        <span
-                                          title="Confirm Morning Orientation (PMO) Attended first before checking PMC Attended"
-                                          className="px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                                        >
-                                          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                          <span>Confirm PMO First</span>
-                                        </span>
-                                      ) : (
-                                        <label
-                                          title={
-                                            pmcCert?.printedAt
-                                              ? 'PMC certificate already printed and released'
-                                              : 'Confirm Afternoon Counseling (PMC) attendance'
-                                          }
-                                          className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                            pmcDisabled
-                                              ? 'cursor-not-allowed opacity-70'
-                                              : 'cursor-pointer'
-                                          } ${
-                                            pmcChecked
-                                              ? 'bg-sky-50 border-sky-300 text-sky-950'
-                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                          }`}
-                                        >
-                                          <input
-                                            type="checkbox"
-                                            disabled={pmcDisabled}
-                                            checked={pmcChecked}
-                                            onChange={async (e) => {
-                                              setBusyAttendanceId(cp.id);
-                                              const res = await updateCoupleAttendance(cp.id, {
-                                                counselingAttended: e.target.checked,
-                                                sandboxSimulateTime: flippedHasSandboxSimulate,
-                                                superAdminOverride: flippedHasSuperAdminOverride,
-                                              });
-                                              if (!res.success && res.error) {
-                                                setHubNotice({ type: 'err', text: res.error });
-                                              }
-                                              setBusyAttendanceId(null);
-                                            }}
-                                            className="w-4 h-4 accent-sky-700"
-                                          />
-                                          <span>PMC Attended</span>
-                                        </label>
-                                      )}
-
-                                      {pmcChecked && flippedCanOperateCouples && (
-                                        <button
-                                          type="button"
-                                          disabled={isBusyPmcPrint || !canAssistantPrintPmc}
-                                          onClick={() =>
-                                            void handleIssueOrPrintCertificate(cp, 'counseling')
-                                          }
-                                          title={
-                                            !canAssistantPrintPmc
-                                              ? 'Ask Municipal Encoder to issue the PMC certificate first'
-                                              : pmcCert?.printedAt
-                                              ? 'Open printable PMC certificate'
-                                              : 'Open printable PMC Certificate'
-                                          }
-                                          className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
-                                            !canAssistantPrintPmc
-                                              ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
-                                              : pmcCert?.printedAt
-                                              ? 'bg-sky-50 border border-sky-300 text-sky-900 hover:bg-sky-100 cursor-pointer'
-                                              : 'bg-sky-700 hover:bg-sky-800 text-white cursor-pointer'
-                                          }`}
-                                        >
-                                          {isBusyPmcPrint ? (
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          ) : (
-                                            <Printer className="w-3.5 h-3.5" />
-                                          )}
-                                          <span>
-                                            {pmcCert?.printedAt
-                                              ? 'Reprint PMC Cert'
-                                              : 'Print PMC Cert'}
-                                          </span>
-                                        </button>
-                                      )}
-                                    </>
-                                  );
-                                })()}
-
-                                {!isMandatory &&
-                                  flippedCanMovePmc &&
-                                  !pmcCert?.printedAt && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusyAtt}
-                                      onClick={() => void handleRemoveCoupleFromAfternoonPmc(cp)}
-                                      className="p-2 border border-slate-200 hover:border-rose-200 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-40"
-                                      title="Remove couple from Afternoon Counseling"
-                                      aria-label={`Remove ${cp.groomLabel} & ${cp.brideLabel} from Afternoon Counseling`}
+                              {/* TOP ZONE: Consistent Full-Width Couple Identity */}
+                              <CoupleIdentityBlock
+                                groomName={cp.groomLabel}
+                                brideName={cp.brideLabel}
+                                groomAge={ages.groomAge}
+                                brideAge={ages.brideAge}
+                                registrationNo={cp.registrationNo}
+                                indexNumber={idx + 1}
+                                statusChips={
+                                  <>
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold ${
+                                        isMandatory
+                                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                          : 'bg-sky-50 border-sky-200 text-sky-900'
+                                      }`}
                                     >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
+                                      {isMandatory ? 'Mandatory PMC (≤25)' : 'Moved for Counseling'}
+                                    </span>
+                                    {pmcCert?.printedAt && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[10.5px] font-semibold text-sky-800">
+                                        PMC Released
+                                        {(pmcCert.versionNumber || 1) > 1
+                                          ? ` (v${pmcCert.versionNumber})`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </>
+                                }
+                              />
+
+                              {/* BOTTOM ZONE: Consistent Action Bar */}
+                              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {(() => {
+                                    const pmoConfirmedForCouple = Boolean(att?.orientationAttended);
+                                    const pmcLockedBySchedule = !flippedPmcAttendanceWindow.allowed;
+                                    const pmcNeedsPmoFirst = !pmoConfirmedForCouple && !pmcChecked;
+                                    const pmcDisabled =
+                                      !flippedCanOperateCouples ||
+                                      isBusyAtt ||
+                                      pmcLockedBySchedule ||
+                                      pmcNeedsPmoFirst ||
+                                      Boolean(pmcCert?.printedAt);
+                                    const pmcIssueKey = `${cp.id}-counseling`;
+                                    const isBusyPmcPrint = busyIssueKey === pmcIssueKey;
+                                    const canAssistantPrintPmc =
+                                      !isMunicipalAssistant || Boolean(pmcCert);
+
+                                    return (
+                                      <>
+                                        {pmcLockedBySchedule && !pmcChecked ? (
+                                          <span
+                                            title={flippedPmcAttendanceWindow.message}
+                                            className="px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50/70 text-sky-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                          >
+                                            <Clock className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                                            <span>
+                                              Pending PMC start (
+                                              {flippedPmcAttendanceWindow.unlockTimeLabel})
+                                            </span>
+                                          </span>
+                                        ) : pmcNeedsPmoFirst ? (
+                                          <span
+                                            title="Confirm Morning Orientation (PMO) Attended first before checking PMC Attended"
+                                            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                          >
+                                            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                            <span>Confirm PMO First</span>
+                                          </span>
+                                        ) : (
+                                          <label
+                                            title={
+                                              pmcCert?.printedAt
+                                                ? 'PMC certificate already printed and released'
+                                                : 'Confirm Afternoon Counseling (PMC) attendance'
+                                            }
+                                            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                              pmcDisabled
+                                                ? 'cursor-not-allowed opacity-70'
+                                                : 'cursor-pointer'
+                                            } ${
+                                              pmcChecked
+                                                ? 'bg-sky-50 border-sky-300 text-sky-950'
+                                                : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              disabled={pmcDisabled}
+                                              checked={pmcChecked}
+                                              onChange={async (e) => {
+                                                setBusyAttendanceId(cp.id);
+                                                const res = await updateCoupleAttendance(cp.id, {
+                                                  counselingAttended: e.target.checked,
+                                                  sandboxSimulateTime: flippedHasSandboxSimulate,
+                                                  superAdminOverride: flippedHasSuperAdminOverride,
+                                                });
+                                                if (!res.success && res.error) {
+                                                  setHubNotice({ type: 'err', text: res.error });
+                                                }
+                                                setBusyAttendanceId(null);
+                                              }}
+                                              className="w-4 h-4 accent-sky-700"
+                                            />
+                                            <span>PMC Attended</span>
+                                          </label>
+                                        )}
+
+                                        {pmcChecked && flippedCanOperateCouples && (
+                                          <button
+                                            type="button"
+                                            disabled={isBusyPmcPrint || !canAssistantPrintPmc}
+                                            onClick={() =>
+                                              void handleIssueOrPrintCertificate(cp, 'counseling')
+                                            }
+                                            title={
+                                              !canAssistantPrintPmc
+                                                ? 'Ask Municipal Encoder to issue the PMC certificate first'
+                                                : pmcCert?.printedAt
+                                                ? 'Open printable PMC certificate'
+                                                : 'Open printable PMC Certificate'
+                                            }
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs transition ${
+                                              !canAssistantPrintPmc
+                                                ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                                                : pmcCert?.printedAt
+                                                ? 'bg-sky-50 border border-sky-300 text-sky-900 hover:bg-sky-100 cursor-pointer'
+                                                : 'bg-sky-700 hover:bg-sky-800 text-white cursor-pointer'
+                                            }`}
+                                          >
+                                            {isBusyPmcPrint ? (
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Printer className="w-3.5 h-3.5" />
+                                            )}
+                                            <span>
+                                              {pmcCert?.printedAt
+                                                ? 'Reprint PMC Cert'
+                                                : 'Print PMC Cert'}
+                                            </span>
+                                          </button>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
+                                </div>
+
+                                {!isMandatory && flippedCanMovePmc && !pmcCert?.printedAt && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusyAtt}
+                                    onClick={() => void handleRemoveCoupleFromAfternoonPmc(cp)}
+                                    className="px-2.5 py-1.5 border border-slate-200 hover:border-rose-200 text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                    title="Remove couple from Afternoon Counseling"
+                                    aria-label={`Remove ${cp.groomLabel} & ${cp.brideLabel} from Afternoon Counseling`}
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>Remove</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );

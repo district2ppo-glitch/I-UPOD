@@ -5169,6 +5169,10 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const existingMuni = municipalities.find((m) => m.id === municipalityId);
     const existingResidencyRule =
       existingMuni?.applicantGuide?.requireAtLeastOneResident !== false;
+    const nextUrbanRuralOverrides =
+      guide.urbanRuralOverrides !== undefined
+        ? guide.urbanRuralOverrides
+        : existingMuni?.applicantGuide?.urbanRuralOverrides;
     return updateMunicipality(municipalityId, {
       applicantGuide: {
         officeAddress: guide.officeAddress.trim(),
@@ -5178,6 +5182,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           isSuperAdmin && typeof guide.requireAtLeastOneResident === 'boolean'
             ? guide.requireAtLeastOneResident
             : existingResidencyRule,
+        ...(nextUrbanRuralOverrides ? { urbanRuralOverrides: nextUrbanRuralOverrides } : {}),
       },
     });
   };

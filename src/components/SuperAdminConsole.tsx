@@ -6,6 +6,8 @@ import { ILOILO_DISTRICT_LIST } from './IloiloDistrictMap';
 import { checkSupabaseHealth, SupabaseHealthResult } from '../lib/supabase';
 import { getDefaultApplicantGuide } from '../lib/supabaseService';
 import { isMunicipalityResidencyRequired } from '../utils/residencyPolicy';
+import { getBarangaysForIloiloMunicipality } from '../data/phAddressData';
+import { resolveIloiloBarangayUrbanRural } from '../utils/urbanRuralUtils';
 import { Municipality, User, UserRole } from '../types';
 import { isSafeImageUrl, readAndCompressLogoFile } from '../utils/pmocUtils';
 import { formatBirthdayMonthDay, isStaffProfileComplete } from '../utils/birthdayUtils';
@@ -29,6 +31,11 @@ const StaffAssignmentsConsole = lazy(() =>
 );
 const FormReviewPreviewModal = lazy(() =>
   import('./FormReviewPreviewModal').then((m) => ({ default: m.FormReviewPreviewModal }))
+);
+const BarangayUrbanRuralEditorModal = lazy(() =>
+  import('./BarangayUrbanRuralEditorModal').then((m) => ({
+    default: m.BarangayUrbanRuralEditorModal,
+  }))
 );
 import {
   Building2,
@@ -259,6 +266,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
   const staffNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [urbanRuralMuniId, setUrbanRuralMuniId] = useState<string | null>(null);
+
+  const urbanRuralTargetMuni = useMemo(
+    () => (urbanRuralMuniId ? municipalities.find((m) => m.id === urbanRuralMuniId) || null : null),
+    [urbanRuralMuniId, municipalities]
+  );
 
   const staffAccounts = useMemo(
     () => users.filter((u) => u.role !== 'super_admin'),
@@ -2164,6 +2177,43 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                             );
                           })()}
 
+                          {/* Per-Municipality Barangay Urban / Rural Classification */}
+                          {(() => {
+                            const brgys = getBarangaysForIloiloMunicipality(m.name);
+                            const urbanCnt = brgys.filter(
+                              (b) => resolveIloiloBarangayUrbanRural(m.name, b, [m]) === 'Urban'
+                            ).length;
+                            const ruralCnt = Math.max(0, brgys.length - urbanCnt);
+                            const customCnt = Object.keys(
+                              m.applicantGuide?.urbanRuralOverrides || {}
+                            ).length;
+                            return (
+                              <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-semibold text-slate-800">
+                                    Barangay Urban / Rural
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {brgys.length > 0
+                                      ? `${urbanCnt} Urban · ${ruralCnt} Rural${
+                                          customCnt > 0 ? ` · ${customCnt} custom` : ' (PSA defaults)'
+                                        }`
+                                      : 'Configure barangay Urban/Rural list'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setUrbanRuralMuniId(m.id)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 transition"
+                                  title={`Configure Urban / Rural barangays for ${m.name}`}
+                                >
+                                  <Building2 className="w-3 h-3 text-sky-700" />
+                                  <span>Urban / Rural</span>
+                                </button>
+                              </div>
+                            );
+                          })()}
+
                           {/* Assigned Coverage List */}
                           <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
                             {uncovered ? (
@@ -2933,6 +2983,16 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
             draftForm={previewTargetForm}
             municipalities={municipalities}
             activeMunicipality={municipalities[0] || null}
+          />
+        </Suspense>
+      )}
+
+      {urbanRuralTargetMuni && (
+        <Suspense fallback={null}>
+          <BarangayUrbanRuralEditorModal
+            municipality={urbanRuralTargetMuni}
+            onSaveGuide={updateMunicipalityApplicantGuide}
+            onClose={() => setUrbanRuralMuniId(null)}
           />
         </Suspense>
       )}

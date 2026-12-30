@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
 import { CustomReportsBuilderPanel } from './CustomReportsBuilderPanel';
-import { BarangayUrbanRuralEditorModal } from './BarangayUrbanRuralEditorModal';
 import { Building2, FileSpreadsheet, FileText, Loader2, MapPin, PenTool } from 'lucide-react';
 
 const FormBuilder = lazy(() =>
@@ -40,19 +39,7 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
     consolidatedReportTemplate,
     customReportLibrary,
     saveCustomReportLibrary,
-    canOperateAsEncoderInMunicipality,
-    updateMunicipalityApplicantGuide,
   } = useIUPOD();
-
-  const [showUrbanRuralModal, setShowUrbanRuralModal] = useState(false);
-
-  const editableUrbanRuralMunicipalities = useMemo(() => {
-    if (isSuperAdmin) return municipalities;
-    if (isMunicipalEncoder) {
-      return visibleMunicipalities.filter((m) => canOperateAsEncoderInMunicipality(m.id));
-    }
-    return [];
-  }, [isSuperAdmin, isMunicipalEncoder, municipalities, visibleMunicipalities, canOperateAsEncoderInMunicipality]);
 
   const [reportViewMode, setReportViewMode] = useState<
     'standard' | 'custom_builder' | 'form_builder'
@@ -270,18 +257,6 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
               : 'Custom multi-page formats auto-computed for your scope & period'
             : 'Configure Part 1 & Part 2 questionnaire fields, logic, and report groupings'}
         </span>
-
-        {editableUrbanRuralMunicipalities.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowUrbanRuralModal(true)}
-            className="px-3 py-2 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
-            title="Configure which barangays in your municipality are Urban vs. Rural (PSA / MPDC list)"
-          >
-            <Building2 className="w-3.5 h-3.5 text-sky-700" />
-            <span>Barangay Urban / Rural</span>
-          </button>
-        )}
       </div>
 
       {activeSection === 'standard' ? (
@@ -334,19 +309,6 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
         >
           <FormBuilder onGoToCouples={onGoToCouples || (() => {})} />
         </Suspense>
-      )}
-
-      {showUrbanRuralModal && editableUrbanRuralMunicipalities.length > 0 && (
-        <BarangayUrbanRuralEditorModal
-          editableMunicipalities={editableUrbanRuralMunicipalities}
-          defaultMunicipalityId={
-            scopedMunicipalities.length === 1
-              ? scopedMunicipalities[0].id
-              : activeMunicipality?.id || null
-          }
-          onSaveGuide={updateMunicipalityApplicantGuide}
-          onClose={() => setShowUrbanRuralModal(false)}
-        />
       )}
     </div>
   );
