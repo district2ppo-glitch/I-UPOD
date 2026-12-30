@@ -857,6 +857,16 @@ function MainShell() {
     if (nextTab !== 'admin_setup') {
       setAdminInitialTab(undefined);
     }
+    if (
+      nextTab === 'couples' ||
+      nextTab === 'pmoc_hub' ||
+      nextTab === 'certificates_released' ||
+      nextTab === 'couple_qa' ||
+      nextTab === 'schedules' ||
+      nextTab === 'statistics'
+    ) {
+      void refreshAll({ silent: true, minIntervalMs: 2500 });
+    }
     if (nextTab === currentTab) return;
     const prevIdx = TAB_ORDER.indexOf(currentTab);
     const nextIdx = TAB_ORDER.indexOf(nextTab);
@@ -864,12 +874,12 @@ function MainShell() {
     setCurrentTab(nextTab);
   };
 
-  // Always start in Dashboard on sign in for every user role
+  // Always start in Dashboard on sign in for every user role (keyed on user ID so background sync never resets the active tab)
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser?.id) return;
     setFlipDirection(-1);
     setCurrentTab('statistics');
-  }, [currentUser]);
+  }, [currentUser?.id]);
 
   // Safety guard: if currentTab is not visible for the logged-in role, return to Dashboard
   useEffect(() => {

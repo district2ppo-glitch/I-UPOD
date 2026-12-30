@@ -16,6 +16,10 @@ import {
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
 import {
+  generateServerOfficePin,
+  updateCoupleAtomically,
+} from '../_lib/coupleConcurrency.js';
+import {
   isValidEncoderAssistantVault,
   isValidStaffCredentialVault,
 } from '../../src/utils/credentialVaultUtils.js';
@@ -589,52 +593,165 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
+    if (action === 'unlockPart2') {
+      const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
+      if (deny) return respond({ error: deny }, 403);
+      const coupleId = String(payload?.coupleId || '').trim();
+      if (!coupleId) return respond({ error: 'Couple ID is required.' }, 400);
+
+      const scope = actor.role !== 'super_admin' ? await getActorScope() : null;
+      const atomicRes = await updateCoupleAtomically(admin, coupleId, (latestCouple) => {
+        if (scope && !isMunicipalityInScope(scope, latestCouple.municipalityId)) {
+          return {
+            ok: false,
+            status: 403,
+            body: { error: 'Permission denied: couple belongs to another municipality.' },
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const groomPin = latestCouple.intake.part2GroomSubmittedAt
+          ? undefined
+          : latestCouple.intake.part2GroomPin || generateServerOfficePin();
+        const bridePin = latestCouple.intake.part2BrideSubmittedAt
+          ? undefined
+          : latestCouple.intake.part2BridePin || generateServerOfficePin(groomPin);
+
+        return {
+          ok: true,
+          updatedCouple: {
+            ...latestCouple,
+            intake: {
+              ...latestCouple.intake,
+              part2Unlocked: true,
+              part2UnlockedAt: latestCouple.intake.part2UnlockedAt || nowIso,
+              part2UnlockedBy: actor.name || 'Municipal Staff',
+              part2GroomPin: groomPin,
+              part2BridePin: bridePin,
+            },
+            updatedAt: nowIso,
+          },
+        };
+      });
+
+      emitMetric('iupod.staff_mutate', 1, { action, outcome: atomicRes.ok ? 'success' : 'error' });
+      if (!atomicRes.ok) return respond(atomicRes.body, atomicRes.status);
+      return respond({ couple: atomicRes.couple }, 200);
+    }
+
+    if (action === 'regeneratePartnerPin') {
+      const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
+      if (deny) return respond({ error: deny }, 403);
+      const coupleId = String(payload?.coupleId || '').trim();
+      const party =
+        payload?.party === 'groom' ? 'groom' : payload?.party === 'bride' ? 'bride' : null;
+      if (!coupleId || !party) {
+        return respond({ error: 'Valid couple ID and partner side are required.' }, 400);
+      }
+
+      const scope = actor.role !== 'super_admin' ? await getActorScope() : null;
+      const atomicRes = await updateCoupleAtomically(admin, coupleId, (latestCouple) => {
+        if (scope && !isMunicipalityInScope(scope, latestCouple.municipalityId)) {
+          return {
+            ok: false,
+            status: 403,
+            body: { error: 'Permission denied: couple belongs to another municipality.' },
+          };
+        }
+        const alreadySubmitted =
+          party === 'groom'
+            ? Boolean(latestCouple.intake.part2GroomSubmittedAt)
+            : Boolean(latestCouple.intake.part2BrideSubmittedAt);
+        if (alreadySubmitted) {
+          return {
+            ok: false,
+            status: 409,
+            body: {
+              error: `The ${party === 'groom' ? 'Groom' : 'Bride'} has already sealed Part 2 — PIN is no longer needed.`,
+            },
+          };
+        }
+
+        const otherPin =
+          party === 'groom'
+            ? latestCouple.intake.part2BridePin
+            : latestCouple.intake.part2GroomPin;
+        const newPin = generateServerOfficePin(otherPin);
+        const nowIso = new Date().toISOString();
+
+        return {
+          ok: true,
+          updatedCouple: {
+            ...latestCouple,
+            intake: {
+              ...latestCouple.intake,
+              part2Unlocked: true,
+              part2UnlockedAt: latestCouple.intake.part2UnlockedAt || nowIso,
+              part2UnlockedBy: actor.name || 'Municipal Staff',
+              part2GroomPin: party === 'groom' ? newPin : latestCouple.intake.part2GroomPin,
+              part2BridePin: party === 'bride' ? newPin : latestCouple.intake.part2BridePin,
+            },
+            updatedAt: nowIso,
+          },
+        };
+      });
+
+      emitMetric('iupod.staff_mutate', 1, { action, outcome: atomicRes.ok ? 'success' : 'error' });
+      if (!atomicRes.ok) return respond(atomicRes.body, atomicRes.status);
+      return respond({ couple: atomicRes.couple }, 200);
+    }
+
     if (action === 'submitPart2Staff') {
       const deny = requireRoles(actor, ['super_admin', 'municipal_encoder', 'municipal_assistant']);
       if (deny) return respond({ error: deny }, 403);
-      const { coupleId, party, answers, via } = payload || {};
-      const { data: latestRow, error: fetchErr } = await admin
-        .from('couples')
-        .select('*')
-        .eq('id', coupleId)
-        .single();
-      if (fetchErr || !latestRow) {
-        return respond({ error: fetchErr?.message || 'Couple record not found.' }, 404);
+      const coupleId = String(payload?.coupleId || '').trim();
+      const party =
+        payload?.party === 'groom' ? 'groom' : payload?.party === 'bride' ? 'bride' : null;
+      const { answers, via } = payload || {};
+      if (!coupleId || !party) {
+        return respond({ error: 'Invalid Part 2 submission payload.' }, 400);
       }
-      const latestCouple = mapCoupleFromRow(latestRow);
-      if (actor.role !== 'super_admin') {
-        const scope = await getActorScope();
-        if (!isMunicipalityInScope(scope, latestCouple.municipalityId)) {
-          return respond({ error: 'Permission denied: couple belongs to another municipality.' }, 403);
+
+      const scope = actor.role !== 'super_admin' ? await getActorScope() : null;
+      const atomicRes = await updateCoupleAtomically(admin, coupleId, (latestCouple) => {
+        if (scope && !isMunicipalityInScope(scope, latestCouple.municipalityId)) {
+          return {
+            ok: false,
+            status: 403,
+            body: { error: 'Permission denied: couple belongs to another municipality.' },
+          };
         }
-      }
-      const nowIso = new Date().toISOString();
-      const updatedCouple: CoupleRecord = {
-        ...latestCouple,
-        intake: {
-          ...latestCouple.intake,
-          part2GroomSubmittedAt:
-            party === 'groom' ? nowIso : latestCouple.intake.part2GroomSubmittedAt,
-          part2BrideSubmittedAt:
-            party === 'bride' ? nowIso : latestCouple.intake.part2BrideSubmittedAt,
-          part2GroomVia: party === 'groom' ? via || 'paper_staff' : latestCouple.intake.part2GroomVia,
-          part2BrideVia: party === 'bride' ? via || 'paper_staff' : latestCouple.intake.part2BrideVia,
-          part2GroomAnswers:
-            party === 'groom'
-              ? { ...(latestCouple.intake.part2GroomAnswers || {}), ...(answers || {}) }
-              : latestCouple.intake.part2GroomAnswers || {},
-          part2BrideAnswers:
-            party === 'bride'
-              ? { ...(latestCouple.intake.part2BrideAnswers || {}), ...(answers || {}) }
-              : latestCouple.intake.part2BrideAnswers || {},
-        },
-        updatedAt: nowIso,
-      };
-      const { error: saveErr } = await admin
-        .from('couples')
-        .upsert(buildCoupleRowPayload(updatedCouple), { onConflict: 'id' });
-      emitMetric('iupod.staff_mutate', 1, { action, outcome: saveErr ? 'error' : 'success' });
-      return respond(saveErr ? { error: saveErr.message } : { couple: updatedCouple }, saveErr ? 500 : 200);
+        const nowIso = new Date().toISOString();
+        return {
+          ok: true,
+          updatedCouple: {
+            ...latestCouple,
+            intake: {
+              ...latestCouple.intake,
+              part2GroomSubmittedAt:
+                party === 'groom' ? nowIso : latestCouple.intake.part2GroomSubmittedAt,
+              part2BrideSubmittedAt:
+                party === 'bride' ? nowIso : latestCouple.intake.part2BrideSubmittedAt,
+              part2GroomVia:
+                party === 'groom' ? via || 'paper_staff' : latestCouple.intake.part2GroomVia,
+              part2BrideVia:
+                party === 'bride' ? via || 'paper_staff' : latestCouple.intake.part2BrideVia,
+              part2GroomAnswers:
+                party === 'groom'
+                  ? { ...(latestCouple.intake.part2GroomAnswers || {}), ...(answers || {}) }
+                  : latestCouple.intake.part2GroomAnswers || {},
+              part2BrideAnswers:
+                party === 'bride'
+                  ? { ...(latestCouple.intake.part2BrideAnswers || {}), ...(answers || {}) }
+                  : latestCouple.intake.part2BrideAnswers || {},
+            },
+            updatedAt: nowIso,
+          },
+        };
+      });
+
+      emitMetric('iupod.staff_mutate', 1, { action, outcome: atomicRes.ok ? 'success' : 'error' });
+      if (!atomicRes.ok) return respond(atomicRes.body, atomicRes.status);
+      return respond({ couple: atomicRes.couple }, 200);
     }
 
     if (action === 'deleteCouple') {

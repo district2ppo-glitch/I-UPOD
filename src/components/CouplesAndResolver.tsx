@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { CoupleRecord, DiscrepancyItem, FormQuestionField } from '../types';
@@ -90,7 +90,19 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     submitStaffPaperPart2,
     deleteCoupleCase,
     refreshAll,
+    syncing,
+    lastSyncedAt,
+    idleScreensaverActive,
   } = useIUPOD();
+
+  // Smart background auto-sync every 12 seconds so phone Part 1 / Part 2 submissions appear automatically
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || idleScreensaverActive) return;
+      void refreshAll({ silent: true, minIntervalMs: 10000 });
+    }, 12000);
+    return () => window.clearInterval(id);
+  }, [refreshAll, idleScreensaverActive]);
 
   const canOperateCouplesInMuni = (muniId: string): boolean => {
     if (isSuperAdmin) return true;
@@ -540,12 +552,30 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 whitespace-nowrap"
+            title="Auto-syncs every 12 seconds so Groom & Bride phone submissions appear live"
+          >
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-70" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-600" />
+            </span>
+            <span>
+              {syncing
+                ? 'Syncing...'
+                : lastSyncedAt
+                ? `Live Sync · ${lastSyncedAt}`
+                : 'Live Sync'}
+            </span>
+          </div>
+
           <button
             type="button"
+            disabled={syncing}
             onClick={() => refreshAll()}
-            className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
 
@@ -1372,6 +1402,35 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
                                   </>
                                 )}
                               </div>
+                            </div>
+                          )}
+
+                          {p2GroomDone && p2BrideDone && (
+                            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                              <div className="flex items-start gap-2 text-emerald-950">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                <div>
+                                  <p className="font-bold">
+                                    Part 2 Complete — Ready in PMOC Hub!
+                                  </p>
+                                  <p className="text-[11px] text-emerald-800">
+                                    Both Groom and Bride have sealed Part 2. Assign them to a PMOC schedule in PMOC Hub.
+                                  </p>
+                                </div>
+                              </div>
+                              {onGoToPMOCHub && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCoupleId(null);
+                                    onGoToPMOCHub();
+                                  }}
+                                  className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <ClipboardCheck className="w-3.5 h-3.5" />
+                                  <span>Open PMOC Hub</span>
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>

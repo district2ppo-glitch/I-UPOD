@@ -53,8 +53,10 @@ import {
   fetchPublicBootstrapRemote,
   fetchSandboxConfigPublic,
   purgeSandboxRecordsRemote,
+  regeneratePartnerPinRemote,
   submitPart2AnswersRemote,
   submitPartnerAnswersRemote,
+  unlockPart2CoupleRemote,
   upsertAlmanacRepositoryRemote,
   upsertAppBrandingRemote,
   upsertBannerNoticesConfigRemote,
@@ -166,7 +168,9 @@ interface IUPODContextValue {
   previewScreensaverActive: boolean;
   openScreensaverPreview: () => void;
   closeScreensaverPreview: () => void;
-  refreshAll: () => Promise<void>;
+  refreshAll: (
+    forceOrOptions?: boolean | { silent?: boolean; minIntervalMs?: number }
+  ) => Promise<void>;
 
   currentUser: User | null;
   hasSuperAdmin: boolean;
@@ -762,111 +766,150 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { loaded: false };
   }, []);
 
-  const refreshAll = useCallback(async (forceStaffFetch = false) => {
-    setSyncing(true);
-    setDbError(null);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastSyncMsRef = useRef<number>(0);
 
-    // When unauthenticated and running in secured API mode, only fetch non-PII public bootstrap
-    if (!forceStaffFetch && !currentUserRef.current && getApiSecurityMode() === 'secured') {
-      await loadPublicBootstrap();
-      setSyncing(false);
-      setLoading(false);
-      return;
-    }
+  const refreshAll = useCallback(
+    async (forceOrOptions?: boolean | { silent?: boolean; minIntervalMs?: number }) => {
+      const forceStaffFetch = typeof forceOrOptions === 'boolean' ? forceOrOptions : false;
+      const silent =
+        typeof forceOrOptions === 'object' && forceOrOptions !== null
+          ? Boolean(forceOrOptions.silent)
+          : false;
+      const minIntervalMs =
+        typeof forceOrOptions === 'object' && forceOrOptions !== null
+          ? forceOrOptions.minIntervalMs ?? 0
+          : 0;
 
-    const res = await fetchAllStateFromSupabase();
-    setApiSecurityMode(getApiSecurityMode());
-    if (res.unauthorized) {
-      setCurrentUser(null);
-      await loadPublicBootstrap();
-      setSyncing(false);
-      setLoading(false);
-      return;
-    }
-    if (res.success && res.data) {
-      if (res.currentUser) {
-        setCurrentUser(res.currentUser);
+      if (minIntervalMs > 0 && Date.now() - lastSyncMsRef.current < minIntervalMs) {
+        return;
       }
-      const foundSuperAdmin =
-        res.currentUser?.role === 'super_admin' ||
-        res.data.users.some((u) => u.role === 'super_admin');
-      if (foundSuperAdmin) {
-        setBootstrapHasSuperAdmin(true);
-        setBootstrapVerified(true);
+      if (refreshInFlightRef.current) {
+        return refreshInFlightRef.current;
+      }
+
+      const run = (async () => {
+        setSyncing(true);
+        if (!silent) {
+          setDbError(null);
+        }
+
         try {
-          if (typeof window !== 'undefined') {
-            window.localStorage.setItem('iupod_has_super_admin_hint', '1');
+          // When unauthenticated and running in secured API mode, only fetch non-PII public bootstrap
+          if (!forceStaffFetch && !currentUserRef.current && getApiSecurityMode() === 'secured') {
+            await loadPublicBootstrap();
+            lastSyncMsRef.current = Date.now();
+            return;
           }
-        } catch {
-          // ignore
+
+          const res = await fetchAllStateFromSupabase();
+          setApiSecurityMode(getApiSecurityMode());
+          if (res.unauthorized) {
+            setCurrentUser(null);
+            await loadPublicBootstrap();
+            lastSyncMsRef.current = Date.now();
+            return;
+          }
+          if (res.success && res.data) {
+            if (res.currentUser) {
+              const incomingUser = res.currentUser;
+              setCurrentUser((prev) =>
+                prev && JSON.stringify(prev) === JSON.stringify(incomingUser) ? prev : incomingUser
+              );
+            }
+            const foundSuperAdmin =
+              res.currentUser?.role === 'super_admin' ||
+              res.data.users.some((u) => u.role === 'super_admin');
+            if (foundSuperAdmin) {
+              setBootstrapHasSuperAdmin(true);
+              setBootstrapVerified(true);
+              try {
+                if (typeof window !== 'undefined') {
+                  window.localStorage.setItem('iupod_has_super_admin_hint', '1');
+                }
+              } catch {
+                // ignore
+              }
+            } else if (getApiSecurityMode() === 'legacy_fallback') {
+              setBootstrapHasSuperAdmin(false);
+              setBootstrapVerified(true);
+            }
+            setMunicipalities(res.data.municipalities);
+            setUsers(res.data.users);
+            setCounselors(res.data.counselors);
+            setAllCouples(res.data.couples);
+            setAllSessions(res.data.sessions);
+            setAllBenchmarkCouples(res.data.benchmarkCouples || null);
+            setAllBenchmarkSessions(res.data.benchmarkSessions || null);
+            setForms(res.data.forms);
+            const sc = res.data.sandboxConfig;
+            setSandboxDistricts(sc?.sandboxDistricts || []);
+            setLiveMunicipalityIds(sc?.liveMunicipalityIds || []);
+            setMunicipalitySandboxSince(sc?.municipalitySandboxSince || {});
+            setLiveRequests(sc?.liveRequests || {});
+            setLiveDecisions(sc?.liveDecisions || {});
+            setRecommendedSandboxDays(
+              typeof sc?.recommendedSandboxDays === 'number'
+                ? sc.recommendedSandboxDays
+                : DEFAULT_RECOMMENDED_SANDBOX_DAYS
+            );
+            setSandboxConfigUpdatedAt(sc?.updatedAt || null);
+            setSandboxConfigUpdatedBy(sc?.updatedBy);
+            const dc = res.data.delegationConfig;
+            setTemporaryAssignments(dc?.temporaryAssignments || []);
+            setCounselorLendings(dc?.counselorLendings || []);
+            const bnc = res.data.bannerNoticesConfig;
+            setBannerNotices(bnc?.notices || []);
+            setBannerNoticeClockMs(Date.now());
+            const cnc = res.data.calendarNotesConfig;
+            setCalendarNotes(cnc?.notes || []);
+            setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
+            setCustomReportLibrary(res.data.customReportLibrary ?? null);
+            setSuperAdminIconUrl(res.data.superAdminIconUrl);
+            const remoteVault = res.data.staffCredentialVault || null;
+            const remoteEncoderVaults = res.data.encoderAssistantVaults || {};
+            setStaffCredentialVault(remoteVault);
+            setEncoderAssistantVaults(remoteEncoderVaults);
+            if (remoteVault && vaultPrivateKeyRef.current) {
+              const plainMap = await decryptVaultEntries(
+                remoteVault.entries,
+                vaultPrivateKeyRef.current
+              );
+              setDecryptedStaffPasswords(plainMap);
+            }
+            if (encoderVaultPrivateKeyRef.current && encoderVaultOwnerIdRef.current) {
+              const encSub =
+                remoteEncoderVaults[encoderVaultOwnerIdRef.current] ||
+                remoteVault?.encoderVaults?.[encoderVaultOwnerIdRef.current];
+              if (encSub && isValidEncoderAssistantVault(encSub)) {
+                const plainAsst = await decryptVaultEntries(
+                  encSub.entries,
+                  encoderVaultPrivateKeyRef.current
+                );
+                setDecryptedAssistantPasswords((prev) => ({ ...prev, ...plainAsst }));
+              }
+            }
+            if (res.data.almanacSyncedAt) {
+              setAlmanacSyncedAt(res.data.almanacSyncedAt);
+            }
+            setAlmanacVersion((v) => v + 1);
+            lastSyncMsRef.current = Date.now();
+            setLastSyncedAt(new Date().toLocaleTimeString());
+          } else if (!silent) {
+            setDbError(res.error || 'Could not reach Supabase database.');
+          }
+        } finally {
+          setSyncing(false);
+          setLoading(false);
+          refreshInFlightRef.current = null;
         }
-      } else if (getApiSecurityMode() === 'legacy_fallback') {
-        setBootstrapHasSuperAdmin(false);
-        setBootstrapVerified(true);
-      }
-      setMunicipalities(res.data.municipalities);
-      setUsers(res.data.users);
-      setCounselors(res.data.counselors);
-      setAllCouples(res.data.couples);
-      setAllSessions(res.data.sessions);
-      setAllBenchmarkCouples(res.data.benchmarkCouples || null);
-      setAllBenchmarkSessions(res.data.benchmarkSessions || null);
-      setForms(res.data.forms);
-      const sc = res.data.sandboxConfig;
-      setSandboxDistricts(sc?.sandboxDistricts || []);
-      setLiveMunicipalityIds(sc?.liveMunicipalityIds || []);
-      setMunicipalitySandboxSince(sc?.municipalitySandboxSince || {});
-      setLiveRequests(sc?.liveRequests || {});
-      setLiveDecisions(sc?.liveDecisions || {});
-      setRecommendedSandboxDays(
-        typeof sc?.recommendedSandboxDays === 'number'
-          ? sc.recommendedSandboxDays
-          : DEFAULT_RECOMMENDED_SANDBOX_DAYS
-      );
-      setSandboxConfigUpdatedAt(sc?.updatedAt || null);
-      setSandboxConfigUpdatedBy(sc?.updatedBy);
-      const dc = res.data.delegationConfig;
-      setTemporaryAssignments(dc?.temporaryAssignments || []);
-      setCounselorLendings(dc?.counselorLendings || []);
-      const bnc = res.data.bannerNoticesConfig;
-      setBannerNotices(bnc?.notices || []);
-      setBannerNoticeClockMs(Date.now());
-      const cnc = res.data.calendarNotesConfig;
-      setCalendarNotes(cnc?.notes || []);
-      setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
-      setCustomReportLibrary(res.data.customReportLibrary ?? null);
-      setSuperAdminIconUrl(res.data.superAdminIconUrl);
-      const remoteVault = res.data.staffCredentialVault || null;
-      const remoteEncoderVaults = res.data.encoderAssistantVaults || {};
-      setStaffCredentialVault(remoteVault);
-      setEncoderAssistantVaults(remoteEncoderVaults);
-      if (remoteVault && vaultPrivateKeyRef.current) {
-        const plainMap = await decryptVaultEntries(remoteVault.entries, vaultPrivateKeyRef.current);
-        setDecryptedStaffPasswords(plainMap);
-      }
-      if (encoderVaultPrivateKeyRef.current && encoderVaultOwnerIdRef.current) {
-        const encSub =
-          remoteEncoderVaults[encoderVaultOwnerIdRef.current] ||
-          remoteVault?.encoderVaults?.[encoderVaultOwnerIdRef.current];
-        if (encSub && isValidEncoderAssistantVault(encSub)) {
-          const plainAsst = await decryptVaultEntries(
-            encSub.entries,
-            encoderVaultPrivateKeyRef.current
-          );
-          setDecryptedAssistantPasswords((prev) => ({ ...prev, ...plainAsst }));
-        }
-      }
-      if (res.data.almanacSyncedAt) {
-        setAlmanacSyncedAt(res.data.almanacSyncedAt);
-      }
-      setAlmanacVersion((v) => v + 1);
-      setLastSyncedAt(new Date().toLocaleTimeString());
-    } else {
-      setDbError(res.error || 'Could not reach Supabase database.');
-    }
-    setSyncing(false);
-    setLoading(false);
-  }, [loadPublicBootstrap]);
+      })();
+
+      refreshInFlightRef.current = run;
+      return run;
+    },
+    [loadPublicBootstrap]
+  );
 
   const initializeOrUnlockSuperAdminVault = useCallback(
     async (superAdminPassword: string): Promise<boolean> => {
@@ -1534,6 +1577,26 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 30000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Instant smart silent sync when staff returns to the browser tab or window focus
+  useEffect(() => {
+    if (!currentUser) return;
+    const triggerSilentSync = () => {
+      if (document.visibilityState === 'hidden' || idleScreensaverActiveRef.current) return;
+      void refreshAll({ silent: true, minIntervalMs: 5000 });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSilentSync();
+      }
+    };
+    window.addEventListener('focus', triggerSilentSync);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', triggerSilentSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentUser, refreshAll]);
 
   const hasSuperAdmin = useMemo(
     () => (bootstrapHasSuperAdmin !== null ? bootstrapHasSuperAdmin : users.some((u) => u.role === 'super_admin')),
@@ -4123,62 +4186,27 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const unlockPart2ForCouple = async (coupleId: string) => {
     if (isViewOnly) return { success: false, error: 'View-only access cannot unlock PINs.' };
-    const target = allCouples.find((c) => c.id === coupleId);
-    if (!target) return { success: false, error: 'Couple record not found.' };
-
-    const groomPin = target.intake.part2GroomSubmittedAt
-      ? undefined
-      : target.intake.part2GroomPin || generateSecurePin();
-    const bridePin = target.intake.part2BrideSubmittedAt
-      ? undefined
-      : target.intake.part2BridePin || generateSecurePin(groomPin);
-
-    const now = new Date().toISOString();
-    const updatedCouple: CoupleRecord = {
-      ...target,
-      intake: {
-        ...target.intake,
-        part2Unlocked: true,
-        part2UnlockedAt: target.intake.part2UnlockedAt || now,
-        part2UnlockedBy: currentUser?.name || 'Municipal Staff',
-        part2GroomPin: groomPin,
-        part2BridePin: bridePin,
-      },
-      updatedAt: now,
-    };
-
-    const { error } = await upsertCoupleRemote(updatedCouple);
-    if (error) return { success: false, error };
-    setAllCouples((prev) => prev.map((c) => (c.id === updatedCouple.id ? updatedCouple : c)));
+    const res = await unlockPart2CoupleRemote(coupleId, currentUser?.name || 'Municipal Staff');
+    if (res.error || !res.couple) {
+      return { success: false, error: res.error || 'Could not unlock Part 2 PINs.' };
+    }
+    const mergedCouple = res.couple;
+    setAllCouples((prev) => prev.map((c) => (c.id === mergedCouple.id ? mergedCouple : c)));
     return { success: true };
   };
 
   const regeneratePartnerPin = async (coupleId: string, party: 'groom' | 'bride') => {
     if (isViewOnly) return { success: false, error: 'View-only access cannot regenerate PINs.' };
-    const target = allCouples.find((c) => c.id === coupleId);
-    if (!target) return { success: false, error: 'Couple record not found.' };
-
-    const otherPin =
-      party === 'groom' ? target.intake.part2BridePin : target.intake.part2GroomPin;
-    const newPin = generateSecurePin(otherPin);
-    const now = new Date().toISOString();
-
-    const updatedCouple: CoupleRecord = {
-      ...target,
-      intake: {
-        ...target.intake,
-        part2Unlocked: true,
-        part2UnlockedAt: target.intake.part2UnlockedAt || now,
-        part2UnlockedBy: currentUser?.name || 'Municipal Staff',
-        part2GroomPin: party === 'groom' ? newPin : target.intake.part2GroomPin,
-        part2BridePin: party === 'bride' ? newPin : target.intake.part2BridePin,
-      },
-      updatedAt: now,
-    };
-
-    const { error } = await upsertCoupleRemote(updatedCouple);
-    if (error) return { success: false, error };
-    setAllCouples((prev) => prev.map((c) => (c.id === updatedCouple.id ? updatedCouple : c)));
+    const res = await regeneratePartnerPinRemote(
+      coupleId,
+      party,
+      currentUser?.name || 'Municipal Staff'
+    );
+    if (res.error || !res.couple) {
+      return { success: false, error: res.error || 'Could not regenerate office PIN.' };
+    }
+    const mergedCouple = res.couple;
+    setAllCouples((prev) => prev.map((c) => (c.id === mergedCouple.id ? mergedCouple : c)));
     return { success: true };
   };
 

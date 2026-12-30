@@ -1434,7 +1434,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         intake: nextIntake,
         updatedAt: nowIso,
       });
+      setDraftCorrections((prev) => {
+        const next = { ...prev };
+        delete next[qId];
+        return next;
+      });
       setFixingQuestionId(null);
+      if (report.unresolvedCount === 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       return;
     }
 
@@ -1453,7 +1461,16 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
     if (res.couple) {
       setCouple(res.couple);
+      setDraftCorrections((prev) => {
+        const next = { ...prev };
+        delete next[qId];
+        return next;
+      });
       if (onSubmittedCouple) onSubmittedCouple(res.couple);
+      const nextReport = evaluatePartnerDiscrepancies(form.fields, res.couple.intake);
+      if (nextReport.unresolvedCount === 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   };
 
@@ -3788,6 +3805,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         ? Boolean(couple.intake.brideSubmittedAt)
         : Boolean(couple.intake.groomSubmittedAt);
     const unresolvedConflicts = conflictReport.discrepancies.filter((d) => !d.isResolved);
+    const needsPart1ConfirmationFirst =
+      otherSubmitted && unresolvedConflicts.length > 0 && !myPart2Submitted;
 
     return (
       <div className="min-h-screen bg-slate-50 pb-10">
@@ -3804,7 +3823,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
           <p className="text-sm font-bold text-slate-900 truncate">
-            {partyLabel} Status Hub
+            {needsPart1ConfirmationFirst
+              ? `${partyLabel} · Confirm Part 1 Answers`
+              : `${partyLabel} Status Hub`}
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
@@ -3817,301 +3838,383 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         {renderSandboxBanner()}
 
         <div className="max-w-xl mx-auto px-4 pt-6 space-y-5">
-          {/* Part 1 Confirmation Card */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0" />
-                <div>
-                  <h1 className="text-lg font-bold text-slate-900">
-                    Part 1 Answers Saved
-                  </h1>
-                  <p className="text-xs text-slate-500">
-                    {municipality ? `Municipality of ${municipality.name}` : 'i-UPOD'} · Code{' '}
-                    <span className="font-mono-tabular font-semibold text-slate-800">
-                      {couple.registrationNo}
-                    </span>
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  setCheckingPartner(true);
-                  await loadBundle(false);
-                  setCheckingPartner(false);
-                }}
-                className="min-h-[40px] px-3 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingPartner ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </button>
-            </div>
-
-            {!otherSubmitted ? (
-              <div className="p-4 bg-sky-50/70 border border-sky-200 rounded-xl space-y-3 text-xs text-slate-700">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 font-bold text-slate-900">
-                    <Clock className="w-4 h-4 text-sky-700 shrink-0" />
-                    <span>Waiting for {otherPartyLabel}&apos;s Part 1 Submission</span>
-                  </div>
-                  <p className="leading-relaxed">
-                    Your partner can answer using this same phone right now, or open your Couple Code ({couple.registrationNo}) on their own phone later.
-                  </p>
-                </div>
-
-                {!effectiveKioskMode && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
-                    }
-                    className="w-full min-h-[44px] px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition"
-                  >
-                    <Users className="w-4 h-4 shrink-0" />
-                    <span>Partner Using This Same Phone? Switch to {otherPartyLabel} Now</span>
-                  </button>
-                )}
-              </div>
-            ) : unresolvedConflicts.length > 0 ? (
-              <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl space-y-1.5 text-xs text-rose-900">
-                <div className="flex items-center gap-2 font-bold text-sm">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>
-                    Part 1 Mismatch Detected ({unresolvedConflicts.length}{' '}
-                    {unresolvedConflicts.length === 1 ? 'question' : 'questions'})
-                  </span>
-                </div>
-                <p className="leading-relaxed">
-                  You and the {otherPartyLabel} entered different answers on shared Part 1 questions below. Confirm so both records match before proceeding to the office.
-                </p>
-              </div>
-            ) : (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1 text-xs text-emerald-900">
-                <div className="flex items-center gap-2 font-bold text-sm">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Part 1 Complete · All Shared Answers Match!</span>
-                </div>
-                <p className="leading-relaxed">
-                  Follow the municipal PMOC office instructions below for your in-office verification and supervised Part 2 assessment.
-                </p>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleDownloadPassCard}
-                disabled={downloadingPassCard}
-                className="min-h-[44px] px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                {downloadingPassCard ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : passCardSaved ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>{passCardSaved ? 'Pass Card Saved!' : 'Save Pass Card (PNG)'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCopyOwnLink}
-                className="min-h-[44px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedMyLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedMyLink ? 'Link Copied' : 'Copy My Link'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setScreen('part1_form')}
-                className="min-h-[44px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Edit Part 1</span>
-              </button>
-
-              {isPreview && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
-                  }
-                  className="min-h-[44px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-xl text-xs font-semibold text-sky-900 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowRight className="w-3.5 h-3.5" />
-                  <span>
-                    Test as {activeParty === 'groom' ? 'Bride' : 'Groom'} Now
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Editable Per-Municipality Post-Part-1 Instructions + Live PMOC Schedule & Attendance */}
-          {renderApplicantScheduleAndGuide()}
-
-          {/* Part 2 In-Office Gate Card */}
-          {hasPart2Questions && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-slate-900 font-bold text-base">
-                  <Building2 className="w-5 h-5 text-sky-700" />
-                  <span>Part 2: In-Office Assessment</span>
-                </div>
-                <span className="text-xs font-semibold text-slate-500">
-                  {myPart2Submitted
-                    ? 'Sealed'
-                    : couple.intake.part2Unlocked
-                    ? 'Unlocked at Desk'
-                    : 'Locked'}
-                </span>
-              </div>
-
-              {myPart2Submitted ? (
-                <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5">
-                  Your Part 2 assessment is already sealed and submitted to your counselor. Results remain strictly confidential.
-                </p>
-              ) : isPreview ? (
-                <div className="space-y-2.5">
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Preview mode lets you review all Part 2 questions right away without an office code or PIN.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinError(null);
-                      setVerifiedPin(activeParty === 'groom' ? '1111' : '2222');
-                      setPart2StepIdx(0);
-                      setScreen('part2_exam');
-                    }}
-                    className="w-full h-12 bg-sky-700 hover:bg-sky-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Building2 className="w-4 h-4" />
-                    <span>Open Part 2 Now ({partyLabel} · No Code Needed)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinInput('');
-                      setPinError(null);
-                      setScreen('part2_pin_gate');
-                    }}
-                    className="w-full py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
-                  >
-                    Or test the 4-digit PIN screen (PIN: {activeParty === 'groom' ? '1111' : '2222'})
-                  </button>
-                </div>
-              ) : couple.intake.part2Unlocked ? (
-                <div className="space-y-3">
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    The municipal office has checked you in. Seat separately from your partner and enter your personal {partyLabel} PIN from the desk to start Part 2.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinInput('');
-                      setPinError(null);
-                      setScreen('part2_pin_gate');
-                    }}
-                    className="w-full h-12 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>Enter {partyLabel} PIN &amp; Start Part 2</span>
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-                  Part 2 cannot be opened from home. Both Groom and Bride must proceed physically to the{' '}
-                  <strong>{municipality ? `Municipality of ${municipality.name}` : 'Municipal'} PMOC Office</strong>{' '}
-                  so staff can verify attendance and issue your personal 4-digit PINs.
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Interactive Part 1 Mismatch Self-Resolution */}
-          {otherSubmitted && unresolvedConflicts.length > 0 && (
-            <div className="space-y-4">
-              <h2 className="text-sm font-bold text-slate-900 px-1">
-                Part 1 Questions Needing Confirmation
-              </h2>
-
-              {unresolvedConflicts.map((item) => {
-                const q = item.question;
-                const myVal = activeParty === 'groom' ? item.groomValue : item.brideValue;
-                const partnerVal = activeParty === 'groom' ? item.brideValue : item.groomValue;
-                const isBusy = fixingQuestionId === q.id;
-                const customVal =
-                  draftCorrections[q.id] !== undefined ? draftCorrections[q.id] : myVal;
-
-                return (
-                  <div
-                    key={q.id}
-                    className="bg-white border border-rose-200 rounded-2xl p-5 space-y-4"
-                  >
-                    <div className="space-y-1">
-                      <p className="text-xs font-semibold text-rose-700">
-                        Shared Question Mismatch
-                      </p>
-                      <h3 className="text-base font-bold text-slate-900">
-                        {getSingleMatrixQuestionInfo(q, getCleanApplicantLabel(q.label)).combinedLabel}
-                      </h3>
+          {needsPart1ConfirmationFirst ? (
+            <>
+              {/* Step 1 Gate: Unreconciled Part 1 Answers Must Be Confirmed First */}
+              <div className="bg-white border-2 border-rose-300 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-200 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-5 h-5 text-rose-600" />
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <span className="text-slate-500 block">Your Answer:</span>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5">
-                          {formatAnswerForDisplay(myVal)}
-                        </p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
-                        <span className="text-amber-800 block">
-                          {otherPartyLabel}&apos;s Answer:
+                    <div>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-rose-100 text-rose-800 border border-rose-200 mb-1">
+                        Action Required Before Part 2 Instructions
+                      </span>
+                      <h1 className="text-lg font-bold text-slate-900">
+                        Questions Needing Confirmation ({unresolvedConflicts.length})
+                      </h1>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {municipality ? `Municipality of ${municipality.name}` : 'i-UPOD'} · Code{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-800">
+                          {couple.registrationNo}
                         </span>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5">
-                          {formatAnswerForDisplay(partnerVal)}
-                        </p>
-                      </div>
+                      </p>
                     </div>
+                  </div>
 
-                    <div className="space-y-3 pt-1 border-t border-slate-100">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleSelfUpdateDiscrepancy(item, partnerVal)}
-                        className="w-full min-h-[44px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy
-                          ? 'Updating...'
-                          : `Agree & Match ${otherPartyLabel}'s Answer (${formatAnswerForDisplay(partnerVal)})`}
-                      </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCheckingPartner(true);
+                      await loadBundle(false);
+                      setCheckingPartner(false);
+                    }}
+                    className="min-h-[40px] px-3 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPartner ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
 
-                      <div className="space-y-2">
-                        <p className="text-[11px] font-semibold text-slate-600">
-                          Or update your answer after discussing together:
+                <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-950 leading-relaxed">
+                  Your Part 1 answers are saved, but you and the <strong>{otherPartyLabel}</strong>{' '}
+                  entered different answers on{' '}
+                  <strong>
+                    {unresolvedConflicts.length}{' '}
+                    {unresolvedConflicts.length === 1 ? 'shared question' : 'shared questions'}
+                  </strong>
+                  . Please confirm and match each answer below first — once all answers match, your{' '}
+                  <strong>instructions on how to proceed to Part 2</strong> will unlock automatically.
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setScreen('part1_form')}
+                    className="min-h-[40px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Full Part 1</span>
+                  </button>
+
+                  {isPreview && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                      }
+                      className="min-h-[40px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-xl text-xs font-semibold text-sky-900 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      <span>Test as {activeParty === 'groom' ? 'Bride' : 'Groom'} Now</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Interactive Part 1 Mismatch Self-Resolution Cards */}
+              <div className="space-y-4">
+                <h2 className="text-sm font-bold text-slate-900 px-1 flex items-center justify-between gap-2">
+                  <span>Part 1 Questions Needing Confirmation</span>
+                  <span className="text-xs font-semibold text-rose-700 font-mono-tabular">
+                    {unresolvedConflicts.length} remaining
+                  </span>
+                </h2>
+
+                {unresolvedConflicts.map((item, idx) => {
+                  const q = item.question;
+                  const myVal = activeParty === 'groom' ? item.groomValue : item.brideValue;
+                  const partnerVal = activeParty === 'groom' ? item.brideValue : item.groomValue;
+                  const isBusy = fixingQuestionId === q.id;
+                  const customVal =
+                    draftCorrections[q.id] !== undefined ? draftCorrections[q.id] : myVal;
+
+                  return (
+                    <div
+                      key={q.id}
+                      className="bg-white border border-rose-200 rounded-2xl p-5 space-y-4 shadow-2xs"
+                    >
+                      <div className="space-y-1">
+                        <p className="text-xs font-semibold text-rose-700">
+                          Question {idx + 1} of {unresolvedConflicts.length} · Shared Answer Mismatch
                         </p>
-                        {renderFieldInput(q, customVal, (val) =>
-                          setDraftCorrections((p) => ({ ...p, [q.id]: val }))
-                        )}
+                        <h3 className="text-base font-bold text-slate-900">
+                          {getSingleMatrixQuestionInfo(q, getCleanApplicantLabel(q.label)).combinedLabel}
+                        </h3>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                          <span className="text-slate-500 block">Your Answer ({partyLabel}):</span>
+                          <p className="text-sm font-bold text-slate-900 mt-0.5">
+                            {formatAnswerForDisplay(myVal)}
+                          </p>
+                        </div>
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                          <span className="text-amber-800 block">
+                            {otherPartyLabel}&apos;s Answer:
+                          </span>
+                          <p className="text-sm font-bold text-slate-900 mt-0.5">
+                            {formatAnswerForDisplay(partnerVal)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 pt-1 border-t border-slate-100">
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleSelfUpdateDiscrepancy(item, customVal)}
-                          className="w-full min-h-[44px] py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer"
+                          onClick={() => handleSelfUpdateDiscrepancy(item, partnerVal)}
+                          className="w-full min-h-[44px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
                         >
-                          Save My Updated Answer
+                          {isBusy
+                            ? 'Updating...'
+                            : `Agree & Match ${otherPartyLabel}'s Answer (${formatAnswerForDisplay(partnerVal)})`}
                         </button>
+
+                        <div className="space-y-2">
+                          <p className="text-[11px] font-semibold text-slate-600">
+                            Or update your answer after discussing together:
+                          </p>
+                          {renderFieldInput(q, customVal, (val) =>
+                            setDraftCorrections((p) => ({ ...p, [q.id]: val }))
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSelfUpdateDiscrepancy(item, customVal)}
+                            className="w-full min-h-[44px] py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
+                          >
+                            Save My Updated Answer
+                          </button>
+                        </div>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+
+              {/* Locked Next-Step Notice */}
+              <div className="bg-slate-100 border border-slate-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-slate-600">
+                <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-slate-800">
+                    Next Step: Municipal Office &amp; Part 2 Instructions
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Confirm the mismatched{' '}
+                    {unresolvedConflicts.length === 1 ? 'question' : 'questions'} above first to
+                    proceed to your Pass Card and step-by-step instructions for Part 2.
+                  </p>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Part 1 Confirmation Card */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0" />
+                    <div>
+                      <h1 className="text-lg font-bold text-slate-900">
+                        Part 1 Answers Saved
+                      </h1>
+                      <p className="text-xs text-slate-500">
+                        {municipality ? `Municipality of ${municipality.name}` : 'i-UPOD'} · Code{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-800">
+                          {couple.registrationNo}
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                );
-              })}
-            </div>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCheckingPartner(true);
+                      await loadBundle(false);
+                      setCheckingPartner(false);
+                    }}
+                    className="min-h-[40px] px-3 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPartner ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {!otherSubmitted ? (
+                  <div className="p-4 bg-sky-50/70 border border-sky-200 rounded-xl space-y-3 text-xs text-slate-700">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 font-bold text-slate-900">
+                        <Clock className="w-4 h-4 text-sky-700 shrink-0" />
+                        <span>Waiting for {otherPartyLabel}&apos;s Part 1 Submission</span>
+                      </div>
+                      <p className="leading-relaxed">
+                        Your partner can answer using this same phone right now, or open your Couple Code ({couple.registrationNo}) on their own phone later.
+                      </p>
+                    </div>
+
+                    {!effectiveKioskMode && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                        }
+                        className="w-full min-h-[44px] px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition"
+                      >
+                        <Users className="w-4 h-4 shrink-0" />
+                        <span>Partner Using This Same Phone? Switch to {otherPartyLabel} Now</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1 text-xs text-emerald-900">
+                    <div className="flex items-center gap-2 font-bold text-sm">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Part 1 Complete · All Shared Answers Match!</span>
+                    </div>
+                    <p className="leading-relaxed">
+                      Follow the municipal PMOC office instructions below for your in-office verification and supervised Part 2 assessment.
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPassCard}
+                    disabled={downloadingPassCard}
+                    className="min-h-[44px] px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {downloadingPassCard ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : passCardSaved ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>{passCardSaved ? 'Pass Card Saved!' : 'Save Pass Card (PNG)'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyOwnLink}
+                    className="min-h-[44px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedMyLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedMyLink ? 'Link Copied' : 'Copy My Link'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setScreen('part1_form')}
+                    className="min-h-[44px] px-3.5 py-2 border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Part 1</span>
+                  </button>
+
+                  {isPreview && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectPartyFromGate(activeParty === 'groom' ? 'bride' : 'groom')
+                      }
+                      className="min-h-[44px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-xl text-xs font-semibold text-sky-900 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      <span>
+                        Test as {activeParty === 'groom' ? 'Bride' : 'Groom'} Now
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Editable Per-Municipality Post-Part-1 Instructions + Live PMOC Schedule & Attendance */}
+              {renderApplicantScheduleAndGuide()}
+
+              {/* Part 2 In-Office Gate Card */}
+              {hasPart2Questions && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-slate-900 font-bold text-base">
+                      <Building2 className="w-5 h-5 text-sky-700" />
+                      <span>Part 2: In-Office Assessment</span>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500">
+                      {myPart2Submitted
+                        ? 'Sealed'
+                        : couple.intake.part2Unlocked
+                        ? 'Unlocked at Desk'
+                        : 'Locked'}
+                    </span>
+                  </div>
+
+                  {myPart2Submitted ? (
+                    <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5">
+                      Your Part 2 assessment is already sealed and submitted to your counselor. Results remain strictly confidential.
+                    </p>
+                  ) : isPreview ? (
+                    <div className="space-y-2.5">
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Preview mode lets you review all Part 2 questions right away without an office code or PIN.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinError(null);
+                          setVerifiedPin(activeParty === 'groom' ? '1111' : '2222');
+                          setPart2StepIdx(0);
+                          setScreen('part2_exam');
+                        }}
+                        className="w-full h-12 bg-sky-700 hover:bg-sky-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Building2 className="w-4 h-4" />
+                        <span>Open Part 2 Now ({partyLabel} · No Code Needed)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinInput('');
+                          setPinError(null);
+                          setScreen('part2_pin_gate');
+                        }}
+                        className="w-full py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        Or test the 4-digit PIN screen (PIN: {activeParty === 'groom' ? '1111' : '2222'})
+                      </button>
+                    </div>
+                  ) : couple.intake.part2Unlocked ? (
+                    <div className="space-y-3">
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        The municipal office has checked you in. Seat separately from your partner and enter your personal {partyLabel} PIN from the desk to start Part 2.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinInput('');
+                          setPinError(null);
+                          setScreen('part2_pin_gate');
+                        }}
+                        className="w-full h-12 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>Enter {partyLabel} PIN &amp; Start Part 2</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                      Part 2 cannot be opened from home. Both Groom and Bride must proceed physically to the{' '}
+                      <strong>{municipality ? `Municipality of ${municipality.name}` : 'Municipal'} PMOC Office</strong>{' '}
+                      so staff can verify attendance and issue your personal 4-digit PINs.
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <button

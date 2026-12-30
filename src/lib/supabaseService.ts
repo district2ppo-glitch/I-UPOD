@@ -43,7 +43,7 @@ import {
   User,
   UserRole,
 } from '../types';
-import { doAnswersMatch } from '../utils/pmocUtils';
+import { doAnswersMatch, generateSecurePin } from '../utils/pmocUtils';
 import { evaluatePart1ResidencyPolicy } from '../utils/residencyPolicy';
 import {
   AlmanacRepositoryPayload,
@@ -1664,6 +1664,123 @@ export async function submitPart2AnswersRemote(params: {
   const updatedCouple: CoupleRecord = {
     ...latestCouple,
     intake: nextIntake,
+    updatedAt: nowIso,
+  };
+
+  const { error: saveErr } = await upsertCoupleRemote(updatedCouple);
+  if (saveErr) return { error: saveErr };
+  return { couple: updatedCouple };
+}
+
+/**
+ * Atomically unlocks Part 2 for a couple by reading the latest row server-side first,
+ * preserving any partner Part 2 submission that may have arrived while the staff screen was open.
+ */
+export async function unlockPart2CoupleRemote(
+  coupleId: string,
+  unlockedBy = 'Municipal Staff'
+): Promise<{ couple?: CoupleRecord; error?: string }> {
+  try {
+    return await staffMutateApi<{ couple?: CoupleRecord; error?: string }>('unlockPart2', {
+      coupleId,
+    });
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Could not unlock Part 2 PINs.' };
+    }
+  }
+
+  const { data: latestRow, error: fetchErr } = await supabase
+    .from('couples')
+    .select('*')
+    .eq('id', coupleId)
+    .single();
+  if (fetchErr || !latestRow) {
+    return { error: fetchErr?.message || 'Couple record not found.' };
+  }
+
+  const latestCouple = mapCoupleFromRow(latestRow);
+  const groomPin = latestCouple.intake.part2GroomSubmittedAt
+    ? undefined
+    : latestCouple.intake.part2GroomPin || generateSecurePin();
+  const bridePin = latestCouple.intake.part2BrideSubmittedAt
+    ? undefined
+    : latestCouple.intake.part2BridePin || generateSecurePin(groomPin);
+  const nowIso = new Date().toISOString();
+
+  const updatedCouple: CoupleRecord = {
+    ...latestCouple,
+    intake: {
+      ...latestCouple.intake,
+      part2Unlocked: true,
+      part2UnlockedAt: latestCouple.intake.part2UnlockedAt || nowIso,
+      part2UnlockedBy: unlockedBy,
+      part2GroomPin: groomPin,
+      part2BridePin: bridePin,
+    },
+    updatedAt: nowIso,
+  };
+
+  const { error: saveErr } = await upsertCoupleRemote(updatedCouple);
+  if (saveErr) return { error: saveErr };
+  return { couple: updatedCouple };
+}
+
+/**
+ * Atomically regenerates a single partner's Part 2 PIN server-side without overwriting
+ * the other partner's Part 1 or Part 2 submission.
+ */
+export async function regeneratePartnerPinRemote(
+  coupleId: string,
+  party: 'groom' | 'bride',
+  unlockedBy = 'Municipal Staff'
+): Promise<{ couple?: CoupleRecord; error?: string }> {
+  try {
+    return await staffMutateApi<{ couple?: CoupleRecord; error?: string }>(
+      'regeneratePartnerPin',
+      { coupleId, party }
+    );
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Could not regenerate office PIN.' };
+    }
+  }
+
+  const { data: latestRow, error: fetchErr } = await supabase
+    .from('couples')
+    .select('*')
+    .eq('id', coupleId)
+    .single();
+  if (fetchErr || !latestRow) {
+    return { error: fetchErr?.message || 'Couple record not found.' };
+  }
+
+  const latestCouple = mapCoupleFromRow(latestRow);
+  const alreadySubmitted =
+    party === 'groom'
+      ? Boolean(latestCouple.intake.part2GroomSubmittedAt)
+      : Boolean(latestCouple.intake.part2BrideSubmittedAt);
+  if (alreadySubmitted) {
+    return {
+      error: `The ${party === 'groom' ? 'Groom' : 'Bride'} has already sealed Part 2 — PIN is no longer needed.`,
+    };
+  }
+
+  const otherPin =
+    party === 'groom' ? latestCouple.intake.part2BridePin : latestCouple.intake.part2GroomPin;
+  const newPin = generateSecurePin(otherPin);
+  const nowIso = new Date().toISOString();
+
+  const updatedCouple: CoupleRecord = {
+    ...latestCouple,
+    intake: {
+      ...latestCouple.intake,
+      part2Unlocked: true,
+      part2UnlockedAt: latestCouple.intake.part2UnlockedAt || nowIso,
+      part2UnlockedBy: unlockedBy,
+      part2GroomPin: party === 'groom' ? newPin : latestCouple.intake.part2GroomPin,
+      part2BridePin: party === 'bride' ? newPin : latestCouple.intake.part2BridePin,
+    },
     updatedAt: nowIso,
   };
 

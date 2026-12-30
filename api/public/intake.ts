@@ -10,6 +10,7 @@ import {
   redactCoupleForPublicIntake,
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
+import { updateCoupleAtomically } from '../_lib/coupleConcurrency.js';
 import { doAnswersMatch, evaluatePartnerDiscrepancies } from '../../src/utils/pmocUtils.js';
 import { evaluatePart1ResidencyPolicy } from '../../src/utils/residencyPolicy.js';
 import type { CoupleRecord, FormQuestionField } from '../../src/types';
@@ -417,120 +418,119 @@ export async function POST(request: Request): Promise<Response> {
         return Response.json({ error: 'Invalid couple submission payload.' }, { status: 400 });
       }
 
-      const { data: latestRow, error: fetchErr } = await admin
-        .from('couples')
-        .select('*')
-        .eq('id', coupleId)
-        .single();
-      if (fetchErr || !latestRow) {
-        return Response.json(
-          { error: fetchErr?.message || 'Couple record not found.' },
-          { status: 404 }
-        );
-      }
-
-      const latestCouple = mapCoupleFromRow(latestRow);
       const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
       const partnerName = String(body.partnerName || '').trim();
       const partnerAge = typeof body.partnerAge === 'number' ? body.partnerAge : undefined;
       const fields: FormQuestionField[] = Array.isArray(body.fields) ? body.fields : [];
-      const nowIso = new Date().toISOString();
 
-      const nextGroomAnswers =
-        party === 'groom'
-          ? { ...latestCouple.intake.groomAnswers, ...answers }
-          : latestCouple.intake.groomAnswers;
-      const nextBrideAnswers =
-        party === 'bride'
-          ? { ...latestCouple.intake.brideAnswers, ...answers }
-          : latestCouple.intake.brideAnswers;
+      let cachedMuni: ReturnType<typeof mapMunicipalityFromRow> | null | undefined = undefined;
+      const atomicRes = await updateCoupleAtomically(admin, coupleId, async (latestCouple) => {
+        const nowIso = new Date().toISOString();
+        const nextGroomAnswers =
+          party === 'groom'
+            ? { ...latestCouple.intake.groomAnswers, ...answers }
+            : latestCouple.intake.groomAnswers;
+        const nextBrideAnswers =
+          party === 'bride'
+            ? { ...latestCouple.intake.brideAnswers, ...answers }
+            : latestCouple.intake.brideAnswers;
 
-      // Server-side enforcement of per-municipality "at least 1 resident" policy
-      if (latestCouple.municipalityId) {
-        const { data: muniRow } = await admin
-          .from('municipalities')
-          .select('*')
-          .eq('id', latestCouple.municipalityId)
-          .maybeSingle();
-        if (muniRow) {
-          const applyingMuni = mapMunicipalityFromRow(muniRow);
-          const otherSubmitted =
-            party === 'groom'
-              ? Boolean(latestCouple.intake.brideSubmittedAt)
-              : Boolean(latestCouple.intake.groomSubmittedAt);
-          const residencyEval = evaluatePart1ResidencyPolicy({
-            municipality: applyingMuni,
-            fields,
-            incomingAnswers: party === 'groom' ? nextGroomAnswers : nextBrideAnswers,
-            otherPartnerAnswers: party === 'groom' ? nextBrideAnswers : nextGroomAnswers,
-            otherPartnerSubmitted: otherSubmitted,
-          });
-          if (!residencyEval.allowed && residencyEval.error) {
-            emitMetric('iupod.public_intake.post', 1, { action, outcome: 'residency_blocked' });
-            return Response.json(
-              { error: residencyEval.error, code: 'RESIDENCY_REQUIRED' },
-              { status: 400 }
-            );
+        // Server-side enforcement of per-municipality "at least 1 resident" policy
+        if (latestCouple.municipalityId) {
+          if (cachedMuni === undefined) {
+            const { data: muniRow } = await admin
+              .from('municipalities')
+              .select('*')
+              .eq('id', latestCouple.municipalityId)
+              .maybeSingle();
+            cachedMuni = muniRow ? mapMunicipalityFromRow(muniRow) : null;
+          }
+          if (cachedMuni) {
+            const otherSubmitted =
+              party === 'groom'
+                ? Boolean(latestCouple.intake.brideSubmittedAt)
+                : Boolean(latestCouple.intake.groomSubmittedAt);
+            const residencyEval = evaluatePart1ResidencyPolicy({
+              municipality: cachedMuni,
+              fields,
+              incomingAnswers: party === 'groom' ? nextGroomAnswers : nextBrideAnswers,
+              otherPartnerAnswers: party === 'groom' ? nextBrideAnswers : nextGroomAnswers,
+              otherPartnerSubmitted: otherSubmitted,
+            });
+            if (!residencyEval.allowed && residencyEval.error) {
+              emitMetric('iupod.public_intake.post', 1, { action, outcome: 'residency_blocked' });
+              return {
+                ok: false,
+                status: 400,
+                body: { error: residencyEval.error, code: 'RESIDENCY_REQUIRED' },
+              };
+            }
           }
         }
-      }
 
-      const nextResolutions = { ...(latestCouple.intake.resolutions || {}) };
-      for (const key of Object.keys(answers)) {
-        if (nextResolutions[key] && !doAnswersMatch(nextGroomAnswers[key], nextBrideAnswers[key])) {
-          delete nextResolutions[key];
+        const nextResolutions = { ...(latestCouple.intake.resolutions || {}) };
+        for (const key of Object.keys(answers)) {
+          if (nextResolutions[key] && !doAnswersMatch(nextGroomAnswers[key], nextBrideAnswers[key])) {
+            delete nextResolutions[key];
+          }
         }
-      }
 
-      const mergedIntake = {
-        ...latestCouple.intake,
-        groomName:
-          party === 'groom' ? partnerName || latestCouple.intake.groomName : latestCouple.intake.groomName,
-        brideName:
-          party === 'bride' ? partnerName || latestCouple.intake.brideName : latestCouple.intake.brideName,
-        groomSubmittedAt: party === 'groom' ? nowIso : latestCouple.intake.groomSubmittedAt,
-        brideSubmittedAt: party === 'bride' ? nowIso : latestCouple.intake.brideSubmittedAt,
-        groomAnswers: nextGroomAnswers,
-        brideAnswers: nextBrideAnswers,
-        resolutions: nextResolutions,
-      };
+        const mergedIntake = {
+          ...latestCouple.intake,
+          groomName:
+            party === 'groom'
+              ? partnerName || latestCouple.intake.groomName
+              : latestCouple.intake.groomName,
+          brideName:
+            party === 'bride'
+              ? partnerName || latestCouple.intake.brideName
+              : latestCouple.intake.brideName,
+          groomSubmittedAt: party === 'groom' ? nowIso : latestCouple.intake.groomSubmittedAt,
+          brideSubmittedAt: party === 'bride' ? nowIso : latestCouple.intake.brideSubmittedAt,
+          groomAnswers: nextGroomAnswers,
+          brideAnswers: nextBrideAnswers,
+          resolutions: nextResolutions,
+        };
 
-      const { unresolvedCount } = evaluatePartnerDiscrepancies(fields, mergedIntake);
-      const bothSubmitted = Boolean(mergedIntake.groomSubmittedAt && mergedIntake.brideSubmittedAt);
+        const { unresolvedCount } = evaluatePartnerDiscrepancies(fields, mergedIntake);
+        const bothSubmitted = Boolean(mergedIntake.groomSubmittedAt && mergedIntake.brideSubmittedAt);
 
-      let nextStatus = latestCouple.status;
-      if (
-        nextStatus === 'Pending Partner Input' ||
-        nextStatus === 'Conflict Detected' ||
-        nextStatus === 'Verified & Ready'
-      ) {
-        if (unresolvedCount > 0) {
-          nextStatus = 'Conflict Detected';
-        } else if (bothSubmitted) {
-          nextStatus = 'Verified & Ready';
-        } else {
-          nextStatus = 'Pending Partner Input';
+        let nextStatus = latestCouple.status;
+        if (
+          nextStatus === 'Pending Partner Input' ||
+          nextStatus === 'Conflict Detected' ||
+          nextStatus === 'Verified & Ready'
+        ) {
+          if (unresolvedCount > 0) {
+            nextStatus = 'Conflict Detected';
+          } else if (bothSubmitted) {
+            nextStatus = 'Verified & Ready';
+          } else {
+            nextStatus = 'Pending Partner Input';
+          }
         }
+
+        return {
+          ok: true,
+          updatedCouple: {
+            ...latestCouple,
+            groomLabel: party === 'groom' && partnerName ? partnerName : latestCouple.groomLabel,
+            brideLabel: party === 'bride' && partnerName ? partnerName : latestCouple.brideLabel,
+            groomAge: party === 'groom' && partnerAge !== undefined ? partnerAge : latestCouple.groomAge,
+            brideAge: party === 'bride' && partnerAge !== undefined ? partnerAge : latestCouple.brideAge,
+            status: nextStatus,
+            intake: mergedIntake,
+            updatedAt: nowIso,
+          },
+        };
+      });
+
+      if (!atomicRes.ok) {
+        return Response.json(atomicRes.body, { status: atomicRes.status });
       }
-
-      const updatedCouple: CoupleRecord = {
-        ...latestCouple,
-        groomLabel: party === 'groom' && partnerName ? partnerName : latestCouple.groomLabel,
-        brideLabel: party === 'bride' && partnerName ? partnerName : latestCouple.brideLabel,
-        groomAge: party === 'groom' && partnerAge !== undefined ? partnerAge : latestCouple.groomAge,
-        brideAge: party === 'bride' && partnerAge !== undefined ? partnerAge : latestCouple.brideAge,
-        status: nextStatus,
-        intake: mergedIntake,
-        updatedAt: nowIso,
-      };
-
-      const { error: saveErr } = await admin
-        .from('couples')
-        .upsert(buildCoupleRowPayload(updatedCouple), { onConflict: 'id' });
-      if (saveErr) throw new Error(saveErr.message);
 
       emitMetric('iupod.public_intake.post', 1, { action, outcome: 'success' });
-      return Response.json({ couple: redactCoupleForPublicIntake(updatedCouple) });
+      return Response.json({ couple: redactCoupleForPublicIntake(atomicRes.couple) });
     }
 
     if (action === 'verifyPart2Pin') {
@@ -615,81 +615,89 @@ export async function POST(request: Request): Promise<Response> {
         return Response.json({ error: 'Invalid Part 2 submission payload.' }, { status: 400 });
       }
 
-      const { data: latestRow, error: fetchErr } = await admin
-        .from('couples')
-        .select('*')
-        .eq('id', coupleId)
-        .single();
-      if (fetchErr || !latestRow) {
-        return Response.json(
-          { error: fetchErr?.message || 'Couple record not found.' },
-          { status: 404 }
-        );
-      }
-
-      const latestCouple = mapCoupleFromRow(latestRow);
-      if (!latestCouple.intake.part2Unlocked) {
-        return Response.json({ error: 'Part 2 has not been unlocked by the office yet.' }, { status: 403 });
-      }
-      const alreadySubmitted =
-        party === 'groom'
-          ? Boolean(latestCouple.intake.part2GroomSubmittedAt)
-          : Boolean(latestCouple.intake.part2BrideSubmittedAt);
-      if (alreadySubmitted) {
-        return Response.json({ error: 'Part 2 has already been sealed for this partner.' }, { status: 409 });
-      }
-      const failCount = getPinFailCount(latestRow, party);
-      if (failCount >= MAX_PART2_PIN_ATTEMPTS) {
-        emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'locked' });
-        return Response.json(
-          {
-            error: `Too many incorrect PIN attempts (${MAX_PART2_PIN_ATTEMPTS}/${MAX_PART2_PIN_ATTEMPTS}). Please ask the municipal encoder to generate a new PIN.`,
-          },
-          { status: 429 }
-        );
-      }
-
-      const expectedPin =
-        party === 'groom'
-          ? latestCouple.intake.part2GroomPin
-          : latestCouple.intake.part2BridePin;
-      if (!expectedPin || expectedPin !== pin) {
-        await setPinFailCount(admin, latestRow, party, failCount + 1);
-        return Response.json({ error: 'Invalid or expired office PIN.' }, { status: 403 });
-      }
-
-      const nowIso = new Date().toISOString();
-      const updatedCouple: CoupleRecord = {
-        ...latestCouple,
-        intake: {
-          ...latestCouple.intake,
-          part2GroomSubmittedAt:
-            party === 'groom' ? nowIso : latestCouple.intake.part2GroomSubmittedAt,
-          part2BrideSubmittedAt:
-            party === 'bride' ? nowIso : latestCouple.intake.part2BrideSubmittedAt,
-          part2GroomVia: party === 'groom' ? via : latestCouple.intake.part2GroomVia,
-          part2BrideVia: party === 'bride' ? via : latestCouple.intake.part2BrideVia,
-          part2GroomAnswers:
+      const atomicRes = await updateCoupleAtomically(
+        admin,
+        coupleId,
+        async (latestCouple, latestRow) => {
+          if (!latestCouple.intake.part2Unlocked) {
+            return {
+              ok: false,
+              status: 403,
+              body: { error: 'Part 2 has not been unlocked by the office yet.' },
+            };
+          }
+          const alreadySubmitted =
             party === 'groom'
-              ? { ...(latestCouple.intake.part2GroomAnswers || {}), ...answers }
-              : latestCouple.intake.part2GroomAnswers || {},
-          part2BrideAnswers:
-            party === 'bride'
-              ? { ...(latestCouple.intake.part2BrideAnswers || {}), ...answers }
-              : latestCouple.intake.part2BrideAnswers || {},
-          part2GroomPin: party === 'groom' ? undefined : latestCouple.intake.part2GroomPin,
-          part2BridePin: party === 'bride' ? undefined : latestCouple.intake.part2BridePin,
-        },
-        updatedAt: nowIso,
-      };
+              ? Boolean(latestCouple.intake.part2GroomSubmittedAt)
+              : Boolean(latestCouple.intake.part2BrideSubmittedAt);
+          if (alreadySubmitted) {
+            return {
+              ok: false,
+              status: 409,
+              body: { error: 'Part 2 has already been sealed for this partner.' },
+            };
+          }
+          const failCount = getPinFailCount(latestRow, party);
+          if (failCount >= MAX_PART2_PIN_ATTEMPTS) {
+            emitMetric('iupod.public_intake.part2_pin', 1, { outcome: 'locked' });
+            return {
+              ok: false,
+              status: 429,
+              body: {
+                error: `Too many incorrect PIN attempts (${MAX_PART2_PIN_ATTEMPTS}/${MAX_PART2_PIN_ATTEMPTS}). Please ask the municipal encoder to generate a new PIN.`,
+              },
+            };
+          }
 
-      const { error: saveErr } = await admin
-        .from('couples')
-        .upsert(buildCoupleRowPayload(updatedCouple), { onConflict: 'id' });
-      if (saveErr) throw new Error(saveErr.message);
+          const expectedPin =
+            party === 'groom'
+              ? latestCouple.intake.part2GroomPin
+              : latestCouple.intake.part2BridePin;
+          if (!expectedPin || expectedPin !== pin) {
+            await setPinFailCount(admin, latestRow, party, failCount + 1);
+            return {
+              ok: false,
+              status: 403,
+              body: { error: 'Invalid or expired office PIN.' },
+            };
+          }
+
+          const nowIso = new Date().toISOString();
+          return {
+            ok: true,
+            updatedCouple: {
+              ...latestCouple,
+              intake: {
+                ...latestCouple.intake,
+                part2GroomSubmittedAt:
+                  party === 'groom' ? nowIso : latestCouple.intake.part2GroomSubmittedAt,
+                part2BrideSubmittedAt:
+                  party === 'bride' ? nowIso : latestCouple.intake.part2BrideSubmittedAt,
+                part2GroomVia: party === 'groom' ? via : latestCouple.intake.part2GroomVia,
+                part2BrideVia: party === 'bride' ? via : latestCouple.intake.part2BrideVia,
+                part2GroomAnswers:
+                  party === 'groom'
+                    ? { ...(latestCouple.intake.part2GroomAnswers || {}), ...answers }
+                    : latestCouple.intake.part2GroomAnswers || {},
+                part2BrideAnswers:
+                  party === 'bride'
+                    ? { ...(latestCouple.intake.part2BrideAnswers || {}), ...answers }
+                    : latestCouple.intake.part2BrideAnswers || {},
+                part2GroomPin: party === 'groom' ? undefined : latestCouple.intake.part2GroomPin,
+                part2BridePin: party === 'bride' ? undefined : latestCouple.intake.part2BridePin,
+              },
+              updatedAt: nowIso,
+            },
+          };
+        }
+      );
+
+      if (!atomicRes.ok) {
+        return Response.json(atomicRes.body, { status: atomicRes.status });
+      }
 
       emitMetric('iupod.public_intake.post', 1, { action, outcome: 'success' });
-      return Response.json({ couple: redactCoupleForPublicIntake(updatedCouple) });
+      return Response.json({ couple: redactCoupleForPublicIntake(atomicRes.couple) });
     }
 
     return Response.json({ error: `Unsupported public intake action: "${action}"` }, { status: 400 });
