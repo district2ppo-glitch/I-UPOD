@@ -52,6 +52,7 @@ export interface ReportTokenDescriptor {
 
 export const REPORT_MERGE_TOKENS: ReportTokenDescriptor[] = [
   // Header & Metadata
+  { token: '{{report_title}}', label: 'Custom Report Title (Live)', category: 'Header & Metadata', isNumeric: false },
   { token: '{{scope_level}}', label: 'Scope Level (Municipality / District / Province)', category: 'Header & Metadata', isNumeric: false },
   { token: '{{scope_title}}', label: 'Scope Name (e.g. Leganes / 2nd District / Province of Iloilo)', category: 'Header & Metadata', isNumeric: false },
   { token: '{{period_label}}', label: 'Reporting Period (Month / Semester / Year)', category: 'Header & Metadata', isNumeric: false },
@@ -136,6 +137,7 @@ export function buildReportTokenContext(
   overrides?: {
     preparedBy?: string;
     notedBy?: string;
+    reportTitle?: string;
   }
 ): ReportTokenContext {
   const s = report.summary;
@@ -242,6 +244,7 @@ export function buildReportTokenContext(
   )}`;
 
   const strings: Record<string, string> = {
+    report_title: (overrides?.reportTitle || 'CONSOLIDATED PMOC ACCOMPLISHMENT REPORT').trim(),
     scope_level: report.scopeLevel,
     scope_title: report.scopeTitle,
     period_label: report.periodLabel,
@@ -1466,7 +1469,7 @@ export function createStarterCustomReportRecord(
                 hPct: 7,
                 zIndex: 10,
                 visible: true,
-                text: `${name}\n{{scope_title}} · {{period_label}} ({{date_range}})`,
+                text: '{{report_title}}\n{{scope_title}} · {{period_label}} ({{date_range}})',
                 fontFamily: 'sans',
                 fontSizePt: 13,
                 fontWeight: 'bold',
@@ -1511,7 +1514,7 @@ export function createStarterCustomReportRecord(
                 hPct: 9,
                 zIndex: 10,
                 visible: true,
-                text: 'PROVINCE OF ILOILO · PROVINCIAL POPULATION OFFICE\n{{scope_title}} — MUNICIPALITY PMOC COMPARISON ({{period_label}})',
+                text: 'PROVINCE OF ILOILO · PROVINCIAL POPULATION OFFICE\n{{report_title}}\n{{scope_title}} · {{period_label}} ({{date_range}})',
                 fontFamily: 'sans',
                 fontSizePt: 12,
                 fontWeight: 'bold',
@@ -1640,6 +1643,22 @@ export function createStarterCustomReportRecord(
   }
 
   const baseTpl = createDefaultConsolidatedReportTemplate();
+  const customizedPages = baseTpl.pages.map((p, idx) =>
+    idx !== 0
+      ? p
+      : {
+          ...p,
+          blocks: p.blocks.map((b) =>
+            b.id === 'p1_letterhead'
+              ? {
+                  ...b,
+                  text:
+                    'REPUBLIC OF THE PHILIPPINES · PROVINCE OF ILOILO\n{{report_title}}\n{{scope_level}}: {{scope_title}}  |  Period: {{period_label}} ({{date_range}})',
+                }
+              : b
+          ),
+        }
+  );
   return {
     id,
     description: 'Editable multi-page Part 1 crosstab & KPI formula layout for Monthly, Semi-Annual, and Yearly reporting.',
@@ -1649,6 +1668,7 @@ export function createStarterCustomReportRecord(
     template: {
       ...baseTpl,
       name,
+      pages: customizedPages,
       updatedAt: nowIso,
       updatedBy,
     },
@@ -1700,7 +1720,7 @@ export function downloadCustomReportXlsx(
   report: OfficialPMOCReportData,
   overrides?: { preparedBy?: string; notedBy?: string }
 ): void {
-  const ctx = buildReportTokenContext(report, overrides);
+  const ctx = buildReportTokenContext(report, { ...overrides, reportTitle: template.name });
   const sheets: XlsxSheetSpec[] = [];
 
   const kpiRows: XlsxSheetSpec['rows'] = [

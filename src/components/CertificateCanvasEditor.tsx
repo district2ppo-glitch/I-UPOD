@@ -24,6 +24,7 @@ import {
   Magnet,
   Maximize2,
   Move,
+  QrCode,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ interface CertificateCanvasEditorProps {
   ) => void;
   onRequestEditBlockText?: (blockId: string) => void;
   compactThumbnail?: boolean;
+  fixedStageWidth?: number;
 }
 
 type ResizeHandle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -75,7 +77,7 @@ const FONT_WEIGHT_CSS: Record<string, number> = {
   bold: 700,
 };
 
-export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = ({
+const CertificateCanvasEditorInner: React.FC<CertificateCanvasEditorProps> = ({
   layout,
   municipality,
   logoUrls,
@@ -90,6 +92,7 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
   onUpdateBlock,
   onRequestEditBlockText,
   compactThumbnail = false,
+  fixedStageWidth,
 }) => {
   const resolveLogoUrl = (slot: 1 | 2 | 3 = 1): string | undefined => {
     if (logoUrls) return logoUrls[slot - 1];
@@ -98,7 +101,13 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
-  const [stageWidth, setStageWidth] = useState<number>(760);
+  const [stageWidth, setStageWidth] = useState<number>(() =>
+    typeof fixedStageWidth === 'number' && fixedStageWidth > 80
+      ? fixedStageWidth
+      : compactThumbnail
+      ? 310
+      : 760
+  );
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
@@ -118,28 +127,45 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
     [layout.paperSize, layout.orientation]
   );
 
-  // Track available preview container width for crisp Fit-to-Screen scaling
+  // Track available preview container width for crisp Fit-to-Screen scaling.
+  // When fixedStageWidth is supplied (e.g., gallery thumbnails sharing one parent ResizeObserver),
+  // skip per-card ResizeObserver & getBoundingClientRect to avoid layout thrashing on mount.
   useEffect(() => {
+    if (typeof fixedStageWidth === 'number' && fixedStageWidth > 80) return;
     const el = stageContainerRef.current;
     if (!el) return;
-    const update = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 80) {
-        setStageWidth(rect.width - (compactThumbnail ? 8 : 28));
+    const pad = compactThumbnail ? 8 : 28;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const w = entry ? entry.contentRect.width : el.clientWidth;
+      if (w > 80) {
+        const nextW = Math.round(w - pad);
+        setStageWidth((prev) => (Math.abs(prev - nextW) > 1 ? nextW : prev));
       }
-    };
-    update();
-    const ro = new ResizeObserver(update);
+    });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [compactThumbnail]);
+  }, [compactThumbnail, fixedStageWidth]);
+
+  const effectiveStageWidth =
+    typeof fixedStageWidth === 'number' && fixedStageWidth > 80 ? fixedStageWidth : stageWidth;
 
   const fitScale = useMemo(() => {
-    const raw = stageWidth / widthPx;
+    const raw = effectiveStageWidth / widthPx;
     return Math.max(compactThumbnail ? 0.12 : 0.28, Math.min(1.15, raw));
-  }, [stageWidth, widthPx, compactThumbnail]);
+  }, [effectiveStageWidth, widthPx, compactThumbnail]);
 
   const activeScale = compactThumbnail ? fitScale : zoomMode === 'fit' ? fitScale : zoomMode;
+
+  const visibleBlocks = useMemo(
+    () => layout.blocks.filter((b) => b.visible && b.kind !== 'qr_footer'),
+    [layout.blocks]
+  );
+
+  const lockedFooterMetrics = useMemo(
+    () => getLockedQrFooterMetrics(layout.paperSize, layout.orientation, layout.showBorder),
+    [layout.paperSize, layout.orientation, layout.showBorder]
+  );
 
   // Cancel inline text edit if selection changes or readOnly flips
   useEffect(() => {
@@ -379,6 +405,8 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
               src={logoSrc}
               alt={`${municipality.name} Logo ${slot}`}
               referrerPolicy="no-referrer"
+              loading={compactThumbnail ? 'lazy' : undefined}
+              decoding="async"
               className="max-w-full max-h-full object-contain select-none pointer-events-none"
               style={{ opacity: blockOpacity }}
             />
@@ -882,6 +910,8 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
                 src={layout.backgroundImageUrl}
                 alt="Certificate Background"
                 referrerPolicy="no-referrer"
+                loading={compactThumbnail ? 'lazy' : undefined}
+                decoding="async"
                 className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover z-0"
                 style={{ opacity: layout.backgroundOpacity ?? 1 }}
               />
@@ -918,6 +948,8 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
                   src={wmSrc}
                   alt=""
                   referrerPolicy="no-referrer"
+                  loading={compactThumbnail ? 'lazy' : undefined}
+                  decoding="async"
                   className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 object-contain z-[2]"
                   style={{
                     width: `${wmScale}%`,
@@ -956,9 +988,7 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
             )}
 
             {/* Positioned Interactive Blocks (excludes permanently locked qr_footer) */}
-            {layout.blocks
-              .filter((b) => b.visible && b.kind !== 'qr_footer')
-              .map((block) => {
+            {visibleBlocks.map((block) => {
                 const isSelected = !readOnly && selectedBlockId === block.id;
                 const layerZ = block.isBackgroundLayer ? 'z-[2]' : 'z-10';
                 return (
@@ -1021,11 +1051,7 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
             {/* Permanently Locked i-UPOD Verification Footer (QR + Control No. + Hash + Valid Until)
                 Auto-adjusts to paper size & orientation; cannot be moved, hidden, or deleted */}
             {(() => {
-              const fm = getLockedQrFooterMetrics(
-                layout.paperSize,
-                layout.orientation,
-                layout.showBorder
-              );
+              const fm = lockedFooterMetrics;
               return (
                 <div
                   className="pointer-events-none select-none absolute z-[15] border-t border-slate-200 pt-1.5 flex items-center justify-between gap-3"
@@ -1102,6 +1128,13 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
                           style={{ width: `${fm.qrPx}px`, height: `${fm.qrPx}px` }}
                           className="block select-none pointer-events-none"
                         />
+                      ) : compactThumbnail ? (
+                        <div
+                          style={{ width: `${fm.qrPx}px`, height: `${fm.qrPx}px` }}
+                          className="flex items-center justify-center text-slate-700"
+                        >
+                          <QrCode style={{ width: `${Math.round(fm.qrPx * 0.85)}px`, height: `${Math.round(fm.qrPx * 0.85)}px` }} />
+                        </div>
                       ) : (
                         <div
                           style={{ width: `${fm.qrPx}px`, height: `${fm.qrPx}px` }}
@@ -1152,3 +1185,5 @@ export const CertificateCanvasEditor: React.FC<CertificateCanvasEditorProps> = (
     </div>
   );
 };
+
+export const CertificateCanvasEditor = React.memo(CertificateCanvasEditorInner);

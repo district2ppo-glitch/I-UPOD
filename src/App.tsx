@@ -191,6 +191,10 @@ function collectFlipCards(stageEl: HTMLElement): HTMLElement[] {
 
   for (const child of Array.from(pageRoot.children)) {
     if (!(child instanceof HTMLElement)) continue;
+    if (child.dataset.noFlipChildren === 'true') {
+      pushUnique(child);
+      continue;
+    }
     const isLayoutGrid =
       child.className.includes('grid') &&
       !child.className.includes('bg-white') &&
@@ -200,6 +204,7 @@ function collectFlipCards(stageEl: HTMLElement): HTMLElement[] {
       for (const col of Array.from(child.children)) {
         if (!(col instanceof HTMLElement)) continue;
         const isWrapperColumn =
+          col.dataset.noFlipChildren !== 'true' &&
           !col.className.includes('bg-white') &&
           !col.className.includes('border') &&
           col.children.length > 0;
@@ -220,8 +225,10 @@ function collectFlipCards(stageEl: HTMLElement): HTMLElement[] {
   const expanded: HTMLElement[] = [];
   for (const card of targets) {
     expanded.push(card);
+    if (card.dataset.noFlipChildren === 'true') continue;
     const tileGrids = card.querySelectorAll(':scope > .grid');
     tileGrids.forEach((grid) => {
+      if (grid instanceof HTMLElement && grid.dataset.noFlipChildren === 'true') return;
       if (grid.children.length >= 2 && grid.children.length <= 8) {
         Array.from(grid.children).forEach((tile) => {
           if (
@@ -236,7 +243,7 @@ function collectFlipCards(stageEl: HTMLElement): HTMLElement[] {
     });
   }
 
-  return expanded.slice(0, 18);
+  return expanded.slice(0, 10);
 }
 
 interface TransformerPageProps {
@@ -871,14 +878,36 @@ function MainShell() {
       nextTab === 'schedules' ||
       nextTab === 'statistics'
     ) {
-      void refreshAll({ silent: true, minIntervalMs: 2500 });
+      void refreshAll({ silent: true, minIntervalMs: 15000 });
     }
     if (nextTab === currentTab) return;
     const prevIdx = TAB_ORDER.indexOf(currentTab);
     const nextIdx = TAB_ORDER.indexOf(nextTab);
-    setFlipDirection(nextIdx >= prevIdx ? 1 : -1);
-    setCurrentTab(nextTab);
+    React.startTransition(() => {
+      setFlipDirection(nextIdx >= prevIdx ? 1 : -1);
+      setCurrentTab(nextTab);
+    });
   };
+
+  // Warm up frequently visited heavy tab chunks during browser idle time after sign-in
+  // so first click on Certificates Released or Couple Q&A Records has zero download/parse stall
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const preload = () => {
+      void import('./components/CertificatesReleased');
+      void import('./components/CoupleQARecords');
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(preload, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(preload, 1800);
+    return () => window.clearTimeout(timer);
+  }, [currentUser?.id]);
 
   // Always start in Dashboard on sign in for every user role (keyed on user ID so background sync never resets the active tab)
   useEffect(() => {

@@ -1,5 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useIUPOD } from '../context/IUPODContext';
 import {
@@ -70,10 +76,13 @@ interface FinishedCoupleEntry {
   municipalityName: string;
   needsCounseling: boolean;
   isSandbox: boolean;
-  pmoCert: PrintedCertificateBundle;
-  pmcCert: PrintedCertificateBundle | null;
+  pmoCert: IssuedCertificate;
+  pmcCert: IssuedCertificate | null;
   latestPrintedAt: string;
 }
+
+const NOOP_SELECT_BLOCK = () => {};
+const NOOP_UPDATE_BLOCK = () => {};
 
 type StageFilter = 'all' | 'part1' | 'part2';
 
@@ -173,6 +182,185 @@ function getEffectivePmcCert(cp: CoupleRecord): IssuedCertificate | null {
   return getValidPrintedCert(candidate);
 }
 
+const QATableRows = React.memo<{ tableRows: TableRenderRow[] }>(({ tableRows }) => {
+  if (tableRows.length === 0) {
+    return (
+      <tr>
+        <td colSpan={3} className="py-10 px-4 text-center text-xs text-slate-500">
+          No questions match your current filter.
+        </td>
+      </tr>
+    );
+  }
+
+  return (
+    <>
+      {tableRows.map((row) => {
+        if (row.kind === 'section') {
+          const isPart2 = row.stage === 'part2';
+          return (
+            <tr
+              key={row.key}
+              className={
+                isPart2
+                  ? 'bg-indigo-50/90 border-y border-indigo-200'
+                  : 'bg-sky-50/90 border-y border-sky-200'
+              }
+            >
+              <td colSpan={3} className="py-2.5 px-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+                        isPart2 ? 'bg-indigo-700 text-white' : 'bg-sky-700 text-white'
+                      }`}
+                    >
+                      {isPart2 ? 'Part 2' : 'Part 1'}
+                    </span>
+                    <span className="text-xs font-bold text-slate-900">{row.title}</span>
+                  </div>
+                  <span className="text-[11px] text-slate-600">{row.subtitle}</span>
+                </div>
+              </td>
+            </tr>
+          );
+        }
+
+        if (row.kind === 'matrix_header') {
+          return (
+            <tr key={row.key} className="bg-slate-50/90 border-t border-slate-200">
+              <td colSpan={3} className="py-2.5 px-4">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-mono-tabular text-[10px] font-bold">
+                    {row.code}
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">{row.label}</span>
+                  <span className="text-[10px] text-slate-500">
+                    ({row.statementCount} statements
+                    {row.category ? ` · ${row.category}` : ''})
+                  </span>
+                </div>
+              </td>
+            </tr>
+          );
+        }
+
+        if (row.kind === 'matrix_statement') {
+          return (
+            <tr
+              key={row.key}
+              style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 46px' }}
+              className={
+                row.differs
+                  ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
+                  : 'hover:bg-slate-50/60 transition-colors'
+              }
+            >
+              <td className="py-2.5 pl-8 pr-4 align-top">
+                <div className="flex items-start gap-2">
+                  <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 mt-0.5 shrink-0">
+                    {row.code}
+                  </span>
+                  <span className="text-xs text-slate-800 leading-snug">{row.statement}</span>
+                </div>
+              </td>
+              <td className="py-2.5 px-4 align-top border-l border-slate-100">
+                <div
+                  className={`font-semibold leading-snug ${
+                    row.groomRating.startsWith('—')
+                      ? 'text-slate-400 font-normal'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {row.groomRating}
+                </div>
+                {row.groomReason && (
+                  <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                    Reason: {row.groomReason}
+                  </div>
+                )}
+              </td>
+              <td className="py-2.5 px-4 align-top border-l border-slate-100">
+                <div
+                  className={`font-semibold leading-snug ${
+                    row.brideRating.startsWith('—')
+                      ? 'text-slate-400 font-normal'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {row.brideRating}
+                </div>
+                {row.brideReason && (
+                  <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                    Reason: {row.brideReason}
+                  </div>
+                )}
+              </td>
+            </tr>
+          );
+        }
+
+        // Standard individual question row (or single-statement matrix)
+        return (
+          <tr
+            key={row.key}
+            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 52px' }}
+            className={
+              row.differs
+                ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
+                : 'hover:bg-slate-50/60 transition-colors'
+            }
+          >
+            <td className="py-3 px-4 align-top">
+              <div className="flex items-start gap-2">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono-tabular text-[10px] font-bold shrink-0 mt-0.5">
+                  {row.code}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 leading-snug">
+                    {row.label}
+                  </div>
+                  {row.category && (
+                    <div className="text-[10px] text-slate-400 mt-0.5">{row.category}</div>
+                  )}
+                </div>
+              </div>
+            </td>
+            <td className="py-3 px-4 align-top border-l border-slate-100">
+              <div
+                className={`leading-snug break-words ${
+                  row.groomText.startsWith('—') ? 'text-slate-400' : 'text-slate-900 font-medium'
+                }`}
+              >
+                {row.groomText}
+              </div>
+              {row.groomReason && (
+                <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Reason: {row.groomReason}
+                </div>
+              )}
+            </td>
+            <td className="py-3 px-4 align-top border-l border-slate-100">
+              <div
+                className={`leading-snug break-words ${
+                  row.brideText.startsWith('—') ? 'text-slate-400' : 'text-slate-900 font-medium'
+                }`}
+              >
+                {row.brideText}
+              </div>
+              {row.brideReason && (
+                <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Reason: {row.brideReason}
+                </div>
+              )}
+            </td>
+          </tr>
+        );
+      })}
+    </>
+  );
+});
+
 export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
   onOpenVerifyCertificate,
 }) => {
@@ -193,13 +381,17 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
   const [selectedCoupleId, setSelectedCoupleId] = useState<string>('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [coupleSearch, setCoupleSearch] = useState('');
+  const deferredCoupleSearch = useDeferredValue(coupleSearch);
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [questionSearch, setQuestionSearch] = useState('');
+  const deferredQuestionSearch = useDeferredValue(questionSearch);
 
   // Actual Printed Certificate preview modal state
   const [certModalOpen, setCertModalOpen] = useState(false);
   const [activeCertType, setActiveCertType] = useState<CertificateType>('orientation');
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
+  const qrMapRef = useRef<Record<string, string>>({});
+  qrMapRef.current = qrMap;
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -214,6 +406,40 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     [municipalities]
   );
 
+  // Pre-indexed lookup maps for O(1) form & lazy certificate snapshot resolution
+  const formsByMuniId = useMemo(() => {
+    const map = new Map<string, (typeof forms)[number]>();
+    for (const f of forms) {
+      if (!map.has(f.municipalityId)) map.set(f.municipalityId, f);
+    }
+    return map;
+  }, [forms]);
+
+  const sessionsById = useMemo(
+    () => new Map(rawSessions.map((s) => [s.id, s])),
+    [rawSessions]
+  );
+
+  const sessionsByCoupleId = useMemo(() => {
+    const map = new Map<string, PMOCSession>();
+    for (const s of rawSessions) {
+      for (const cid of s.enrolledCoupleIds) {
+        if (!map.has(cid)) map.set(cid, s);
+      }
+    }
+    return map;
+  }, [rawSessions]);
+
+  const counselorsByMuniId = useMemo(() => {
+    const map = new Map<string, typeof counselors>();
+    for (const c of counselors) {
+      const arr = map.get(c.municipalityId);
+      if (arr) arr.push(c);
+      else map.set(c.municipalityId, [c]);
+    }
+    return map;
+  }, [counselors]);
+
   // Scoped couples respecting each role's existing scope (includes both Live and Sandbox couples)
   const scopedCouples = useMemo(() => {
     if (activeMunicipalityId === 'all') {
@@ -223,76 +449,83 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     return rawCouples.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [rawCouples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
 
-  // Fallback snapshot builder for any rare legacy printed certificate lacking printedSnapshot
-  const buildFallbackSnapshot = (
-    cp: CoupleRecord,
-    certType: CertificateType,
-    cert: IssuedCertificate
-  ): ReleasedCertificateSnapshot => {
-    const muni = muniById.get(cp.municipalityId) || null;
-    const design: CertificateDesign = {
-      ...DEFAULT_CERTIFICATE_DESIGN,
-      ...(muni?.certificateDesign || {}),
-      validityDays: normalizeValidityDays(muni?.certificateDesign?.validityDays),
-    };
-    const layout = cert.customLayoutOverride
-      ? cert.customLayoutOverride
-      : getEffectiveCertificateLayout(design, certType, muni?.name || 'Iloilo');
-    const cpSession: PMOCSession | null =
-      (cp.scheduledSessionId
-        ? rawSessions.find((s) => s.id === cp.scheduledSessionId) || null
-        : null) ||
-      rawSessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) ||
-      null;
-    const matchedForm =
-      forms.find((f) => f.municipalityId === cp.municipalityId) ||
-      forms.find((f) => f.municipalityId === 'all') ||
-      activeForm;
-    const muniCounselors = counselors.filter((c) => c.municipalityId === cp.municipalityId);
-    const signatories = resolveInitialCertificateSignatories({
-      certType,
-      session: cpSession,
-      municipalityCounselors: muniCounselors,
-      allCounselors: counselors,
-      issuedCert: cert,
-    });
-    const isSandboxCert = Boolean(
-      cert.isSandbox || cp.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
-    );
-    const coupleData = resolveCoupleCertificateData({
-      couple: cp,
-      formFields: matchedForm?.fields || [],
-      municipality: muni,
-      design,
-      certType,
-      session: cpSession,
-      issuedCert: cert,
-      signatories,
-      isSandboxCert,
-    });
+  // Fallback snapshot builder — called LAZILY only when the user actually opens a certificate modal
+  const buildFallbackSnapshot = useCallback(
+    (
+      cp: CoupleRecord,
+      certType: CertificateType,
+      cert: IssuedCertificate
+    ): ReleasedCertificateSnapshot => {
+      const muni = muniById.get(cp.municipalityId) || null;
+      const design: CertificateDesign = {
+        ...DEFAULT_CERTIFICATE_DESIGN,
+        ...(muni?.certificateDesign || {}),
+        validityDays: normalizeValidityDays(muni?.certificateDesign?.validityDays),
+      };
+      const layout = cert.customLayoutOverride
+        ? cert.customLayoutOverride
+        : getEffectiveCertificateLayout(design, certType, muni?.name || 'Iloilo');
+      const cpSession: PMOCSession | null =
+        (cp.scheduledSessionId ? sessionsById.get(cp.scheduledSessionId) || null : null) ||
+        sessionsByCoupleId.get(cp.id) ||
+        null;
+      const matchedForm =
+        formsByMuniId.get(cp.municipalityId) || formsByMuniId.get('all') || activeForm;
+      const muniCounselors = counselorsByMuniId.get(cp.municipalityId) || [];
+      const signatories = resolveInitialCertificateSignatories({
+        certType,
+        session: cpSession,
+        municipalityCounselors: muniCounselors,
+        allCounselors: counselors,
+        issuedCert: cert,
+      });
+      const isSandboxCert = Boolean(
+        cert.isSandbox || cp.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      );
+      const coupleData = resolveCoupleCertificateData({
+        couple: cp,
+        formFields: matchedForm?.fields || [],
+        municipality: muni,
+        design,
+        certType,
+        session: cpSession,
+        issuedCert: cert,
+        signatories,
+        isSandboxCert,
+      });
 
-    return {
-      layout,
-      logoUrls: [
-        muni?.logoUrl || undefined,
-        design.additionalLogoUrls?.[0] || undefined,
-        design.additionalLogoUrls?.[1] || undefined,
-      ],
-      municipalityName: muni?.name || 'Iloilo',
-      municipalityProvince: muni?.province || 'Iloilo',
-      municipalityDistrict: muni?.district || '',
-      municipalityLogoUrl: muni?.logoUrl,
-      coupleData,
-      signatories,
-      verificationUrl: buildCertificateVerificationUrl({
-        controlNumber: cert.controlNumber,
-        verificationHash: cert.verificationHash,
-      }),
-      isSandboxCert,
-    };
-  };
+      return {
+        layout,
+        logoUrls: [
+          muni?.logoUrl || undefined,
+          design.additionalLogoUrls?.[0] || undefined,
+          design.additionalLogoUrls?.[1] || undefined,
+        ],
+        municipalityName: muni?.name || 'Iloilo',
+        municipalityProvince: muni?.province || 'Iloilo',
+        municipalityDistrict: muni?.district || '',
+        municipalityLogoUrl: muni?.logoUrl,
+        coupleData,
+        signatories,
+        verificationUrl: buildCertificateVerificationUrl({
+          controlNumber: cert.controlNumber,
+          verificationHash: cert.verificationHash,
+        }),
+        isSandboxCert,
+      };
+    },
+    [
+      muniById,
+      sessionsById,
+      sessionsByCoupleId,
+      formsByMuniId,
+      activeForm,
+      counselorsByMuniId,
+      counselors,
+    ]
+  );
 
-  // Strict start-to-printed-certificate finished couples list
+  // Strict start-to-printed-certificate finished couples list (lightweight — no eager cert snapshot construction!)
   const finishedCouples = useMemo<FinishedCoupleEntry[]>(() => {
     const list: FinishedCoupleEntry[] = [];
 
@@ -307,33 +540,10 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       const pmcRaw = getEffectivePmcCert(cp);
       if (needsCounseling && !pmcRaw) continue;
 
-      const pmoSnap =
-        pmoRaw.printedSnapshot || buildFallbackSnapshot(cp, 'orientation', pmoRaw);
-      const pmoBundle: PrintedCertificateBundle = {
-        certType: 'orientation',
-        cert: pmoRaw,
-        printedAt: pmoRaw.printedAt!,
-        snapshot: pmoSnap,
-        snapshotMunicipality: buildSnapshotMunicipality(cp.municipalityId, pmoSnap),
-      };
-
-      let pmcBundle: PrintedCertificateBundle | null = null;
-      if (pmcRaw) {
-        const pmcSnap =
-          pmcRaw.printedSnapshot || buildFallbackSnapshot(cp, 'counseling', pmcRaw);
-        pmcBundle = {
-          certType: 'counseling',
-          cert: pmcRaw,
-          printedAt: pmcRaw.printedAt!,
-          snapshot: pmcSnap,
-          snapshotMunicipality: buildSnapshotMunicipality(cp.municipalityId, pmcSnap),
-        };
-      }
-
       const latestPrintedAt =
-        pmcBundle && pmcBundle.printedAt > pmoBundle.printedAt
-          ? pmcBundle.printedAt
-          : pmoBundle.printedAt;
+        pmcRaw && pmcRaw.printedAt! > pmoRaw.printedAt!
+          ? pmcRaw.printedAt!
+          : pmoRaw.printedAt!;
 
       const isSandbox = Boolean(
         cp.isSandbox ||
@@ -344,28 +554,33 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
 
       list.push({
         couple: cp,
-        municipalityName: muniById.get(cp.municipalityId)?.name || pmoSnap.municipalityName || 'Iloilo',
+        municipalityName:
+          muniById.get(cp.municipalityId)?.name ||
+          pmoRaw.printedSnapshot?.municipalityName ||
+          'Iloilo',
         needsCounseling,
         isSandbox,
-        pmoCert: pmoBundle,
-        pmcCert: pmcBundle,
+        pmoCert: pmoRaw,
+        pmcCert: pmcRaw,
         latestPrintedAt,
       });
     }
 
     return list.sort((a, b) => b.latestPrintedAt.localeCompare(a.latestPrintedAt));
-  }, [scopedCouples, muniById, rawSessions, counselors, forms, activeForm]);
+  }, [scopedCouples, muniById]);
 
-  // Keep selected couple valid when scope/list changes
-  useEffect(() => {
-    if (finishedCouples.length === 0) {
-      if (selectedCoupleId) setSelectedCoupleId('');
-      return;
+  // Synchronously resolve selected index/entry on Render #1 (zero empty-state flash or double-mount lag!)
+  const selectedIndex = useMemo(() => {
+    if (finishedCouples.length === 0) return -1;
+    if (selectedCoupleId) {
+      const idx = finishedCouples.findIndex((e) => e.couple.id === selectedCoupleId);
+      if (idx >= 0) return idx;
     }
-    if (!finishedCouples.some((e) => e.couple.id === selectedCoupleId)) {
-      setSelectedCoupleId(finishedCouples[0].couple.id);
-    }
+    return 0;
   }, [finishedCouples, selectedCoupleId]);
+
+  const selectedEntry = selectedIndex >= 0 ? finishedCouples[selectedIndex] : null;
+  const deferredSelectedEntry = useDeferredValue(selectedEntry);
 
   // Close searchable couple dropdown on outside click or Escape
   useEffect(() => {
@@ -393,7 +608,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
   }, [dropdownOpen]);
 
   const filteredDropdownCouples = useMemo(() => {
-    const q = coupleSearch.trim().toLowerCase();
+    const q = deferredCoupleSearch.trim().toLowerCase();
     if (!q) return finishedCouples;
     return finishedCouples.filter((entry) => {
       const cp = entry.couple;
@@ -402,69 +617,21 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
         cp.brideLabel.toLowerCase().includes(q) ||
         cp.registrationNo.toLowerCase().includes(q) ||
         entry.municipalityName.toLowerCase().includes(q) ||
-        entry.pmoCert.cert.controlNumber.toLowerCase().includes(q) ||
-        (entry.pmcCert?.cert.controlNumber.toLowerCase().includes(q) ?? false)
+        entry.pmoCert.controlNumber.toLowerCase().includes(q) ||
+        (entry.pmcCert?.controlNumber.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [finishedCouples, coupleSearch]);
+  }, [finishedCouples, deferredCoupleSearch]);
 
   const sandboxFinishedCount = useMemo(
     () => finishedCouples.filter((e) => e.isSandbox).length,
     [finishedCouples]
   );
 
-  const selectedIndex = useMemo(
-    () => finishedCouples.findIndex((e) => e.couple.id === selectedCoupleId),
-    [finishedCouples, selectedCoupleId]
-  );
-
-  const selectedEntry = selectedIndex >= 0 ? finishedCouples[selectedIndex] : null;
-
-  // Generate QR data URLs for the selected couple's printed certificate(s)
-  useEffect(() => {
-    if (!selectedEntry) return;
-    const urlsNeeded = [
-      selectedEntry.pmoCert.snapshot.verificationUrl,
-      selectedEntry.pmcCert?.snapshot.verificationUrl,
-    ]
-      .filter((u): u is string => Boolean(u))
-      .filter((u) => !qrMap[u]);
-    if (urlsNeeded.length === 0) return;
-
-    let cancelled = false;
-    Promise.all(
-      urlsNeeded.map(async (url) => {
-        try {
-          const dataUrl = await QRCode.toDataURL(url, {
-            width: 220,
-            margin: 1,
-            color: { dark: '#0f172a', light: '#ffffff' },
-            errorCorrectionLevel: 'M',
-          });
-          return [url, dataUrl] as const;
-        } catch {
-          return [url, ''] as const;
-        }
-      })
-    ).then((pairs) => {
-      if (cancelled) return;
-      setQrMap((prev) => {
-        const next = { ...prev };
-        for (const [u, d] of pairs) {
-          if (d) next[u] = d;
-        }
-        return next;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedEntry, qrMap]);
-
   // Build ordered Part 1 -> Part 2 vertical rows for the selected couple
   const { tableRows, part1QuestionCount, part2QuestionCount, totalRowCount } = useMemo(() => {
-    if (!selectedEntry) {
+    const targetEntry = deferredSelectedEntry || selectedEntry;
+    if (!targetEntry) {
       return {
         tableRows: [] as TableRenderRow[],
         part1QuestionCount: 0,
@@ -473,16 +640,14 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       };
     }
 
-    const cp = selectedEntry.couple;
+    const cp = targetEntry.couple;
     const matchedForm =
-      forms.find((f) => f.municipalityId === cp.municipalityId) ||
-      forms.find((f) => f.municipalityId === 'all') ||
-      activeForm;
+      formsByMuniId.get(cp.municipalityId) || formsByMuniId.get('all') || activeForm;
     const fields = matchedForm?.fields || [];
     const part1Fields = fields.filter((f) => getFieldStage(f) === 'part1_pre_intake');
     const part2Fields = fields.filter((f) => getFieldStage(f) === 'part2_office_exam');
 
-    const qFilter = questionSearch.trim().toLowerCase();
+    const qFilter = deferredQuestionSearch.trim().toLowerCase();
     const rows: TableRenderRow[] = [];
 
     const appendStageRows = (
@@ -706,15 +871,54 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       part2QuestionCount: part2Fields.length,
       totalRowCount: dataRows,
     };
-  }, [selectedEntry, forms, activeForm, stageFilter, questionSearch]);
+  }, [deferredSelectedEntry, selectedEntry, formsByMuniId, activeForm, stageFilter, deferredQuestionSearch]);
 
+  // Lazily construct the printed certificate snapshot ONLY when the certificate modal is actually open
   const activeModalBundle: PrintedCertificateBundle | null = useMemo(() => {
-    if (!selectedEntry) return null;
-    if (activeCertType === 'counseling' && selectedEntry.pmcCert) {
-      return selectedEntry.pmcCert;
-    }
-    return selectedEntry.pmoCert;
-  }, [selectedEntry, activeCertType]);
+    if (!certModalOpen || !selectedEntry) return null;
+    const usePmc = activeCertType === 'counseling' && Boolean(selectedEntry.pmcCert);
+    const certType: CertificateType = usePmc ? 'counseling' : 'orientation';
+    const cert = usePmc ? selectedEntry.pmcCert! : selectedEntry.pmoCert;
+    const snapshot =
+      cert.printedSnapshot || buildFallbackSnapshot(selectedEntry.couple, certType, cert);
+    return {
+      certType,
+      cert,
+      printedAt: cert.printedAt!,
+      snapshot,
+      snapshotMunicipality: buildSnapshotMunicipality(selectedEntry.couple.municipalityId, snapshot),
+    };
+  }, [certModalOpen, selectedEntry, activeCertType, buildFallbackSnapshot]);
+
+  // Generate QR data URL LAZILY only when the certificate preview modal is opened
+  useEffect(() => {
+    if (!certModalOpen || !activeModalBundle) return;
+    const url = activeModalBundle.snapshot.verificationUrl;
+    if (!url || qrMapRef.current[url]) return;
+
+    let cancelled = false;
+    import('qrcode')
+      .then((mod) => {
+        const QRCodeLib = mod.default || mod;
+        return QRCodeLib.toDataURL(url, {
+          width: 220,
+          margin: 1,
+          color: { dark: '#0f172a', light: '#ffffff' },
+          errorCorrectionLevel: 'M',
+        });
+      })
+      .then((dataUrl) => {
+        if (cancelled || !dataUrl) return;
+        setQrMap((prev) => (prev[url] ? prev : { ...prev, [url]: dataUrl }));
+      })
+      .catch(() => {
+        // non-fatal QR load error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [certModalOpen, activeModalBundle]);
 
   const openCertificateModal = (certType: CertificateType) => {
     setActiveCertType(certType);
@@ -958,7 +1162,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                   {selectedEntry.pmcCert ? 'PMO Certificate' : 'View Printed Certificate'}
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
-                  {selectedEntry.pmoCert.cert.controlNumber}
+                  {selectedEntry.pmoCert.controlNumber}
                 </span>
               </button>
 
@@ -971,7 +1175,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                   <Award className="w-4 h-4 shrink-0" />
                   <span>PMC Certificate</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
-                    {selectedEntry.pmcCert.cert.controlNumber}
+                    {selectedEntry.pmcCert.controlNumber}
                   </span>
                 </button>
               )}
@@ -996,7 +1200,10 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
         </div>
       ) : (
         /* Main Vertical-Questions x Horizontal-Groom/Bride Matrix Card */
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+        <div
+          data-no-flip-children="true"
+          className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden"
+        >
           {/* Quick Filter Toolbar */}
           <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1136,189 +1343,14 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
-                {tableRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-10 px-4 text-center text-xs text-slate-500">
-                      No questions match your current filter.
-                    </td>
-                  </tr>
-                ) : (
-                  tableRows.map((row) => {
-                    if (row.kind === 'section') {
-                      const isPart2 = row.stage === 'part2';
-                      return (
-                        <tr
-                          key={row.key}
-                          className={
-                            isPart2
-                              ? 'bg-indigo-50/90 border-y border-indigo-200'
-                              : 'bg-sky-50/90 border-y border-sky-200'
-                          }
-                        >
-                          <td colSpan={3} className="py-2.5 px-4">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
-                                    isPart2
-                                      ? 'bg-indigo-700 text-white'
-                                      : 'bg-sky-700 text-white'
-                                  }`}
-                                >
-                                  {isPart2 ? 'Part 2' : 'Part 1'}
-                                </span>
-                                <span className="text-xs font-bold text-slate-900">
-                                  {row.title}
-                                </span>
-                              </div>
-                              <span className="text-[11px] text-slate-600">{row.subtitle}</span>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    }
-
-                    if (row.kind === 'matrix_header') {
-                      return (
-                        <tr key={row.key} className="bg-slate-50/90 border-t border-slate-200">
-                          <td colSpan={3} className="py-2.5 px-4">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-mono-tabular text-[10px] font-bold">
-                                {row.code}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900">
-                                {row.label}
-                              </span>
-                              <span className="text-[10px] text-slate-500">
-                                ({row.statementCount} statements
-                                {row.category ? ` · ${row.category}` : ''})
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    }
-
-                    if (row.kind === 'matrix_statement') {
-                      return (
-                        <tr
-                          key={row.key}
-                          className={
-                            row.differs
-                              ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
-                              : 'hover:bg-slate-50/60 transition-colors'
-                          }
-                        >
-                          <td className="py-2.5 pl-8 pr-4 align-top">
-                            <div className="flex items-start gap-2">
-                              <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 mt-0.5 shrink-0">
-                                {row.code}
-                              </span>
-                              <span className="text-xs text-slate-800 leading-snug">
-                                {row.statement}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4 align-top border-l border-slate-100">
-                            <div
-                              className={`font-semibold leading-snug ${
-                                row.groomRating.startsWith('—')
-                                  ? 'text-slate-400 font-normal'
-                                  : 'text-slate-900'
-                              }`}
-                            >
-                              {row.groomRating}
-                            </div>
-                            {row.groomReason && (
-                              <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                                Reason: {row.groomReason}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-4 align-top border-l border-slate-100">
-                            <div
-                              className={`font-semibold leading-snug ${
-                                row.brideRating.startsWith('—')
-                                  ? 'text-slate-400 font-normal'
-                                  : 'text-slate-900'
-                              }`}
-                            >
-                              {row.brideRating}
-                            </div>
-                            {row.brideReason && (
-                              <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                                Reason: {row.brideReason}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    }
-
-                    // Standard individual question row (or single-statement matrix)
-                    return (
-                      <tr
-                        key={row.key}
-                        className={
-                          row.differs
-                            ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
-                            : 'hover:bg-slate-50/60 transition-colors'
-                        }
-                      >
-                        <td className="py-3 px-4 align-top">
-                          <div className="flex items-start gap-2">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono-tabular text-[10px] font-bold shrink-0 mt-0.5">
-                              {row.code}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-slate-900 leading-snug">
-                                {row.label}
-                              </div>
-                              {row.category && (
-                                <div className="text-[10px] text-slate-400 mt-0.5">
-                                  {row.category}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 align-top border-l border-slate-100">
-                          <div
-                            className={`leading-snug break-words ${
-                              row.groomText.startsWith('—')
-                                ? 'text-slate-400'
-                                : 'text-slate-900 font-medium'
-                            }`}
-                          >
-                            {row.groomText}
-                          </div>
-                          {row.groomReason && (
-                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                              Reason: {row.groomReason}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 align-top border-l border-slate-100">
-                          <div
-                            className={`leading-snug break-words ${
-                              row.brideText.startsWith('—')
-                                ? 'text-slate-400'
-                                : 'text-slate-900 font-medium'
-                            }`}
-                          >
-                            {row.brideText}
-                          </div>
-                          {row.brideReason && (
-                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                              Reason: {row.brideReason}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
+              <tbody
+                className={`divide-y divide-slate-100 transition-opacity duration-150 ${
+                  deferredSelectedEntry && deferredSelectedEntry.couple.id !== selectedEntry.couple.id
+                    ? 'opacity-60'
+                    : 'opacity-100'
+                }`}
+              >
+                <QATableRows tableRows={tableRows} />
               </tbody>
             </table>
           </div>
@@ -1450,8 +1482,8 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                   isSandboxCert={Boolean(activeModalBundle.snapshot.isSandboxCert)}
                   readOnly={true}
                   selectedBlockId={null}
-                  onSelectBlock={() => {}}
-                  onUpdateBlock={() => {}}
+                  onSelectBlock={NOOP_SELECT_BLOCK}
+                  onUpdateBlock={NOOP_UPDATE_BLOCK}
                 />
               </div>
             </motion.div>

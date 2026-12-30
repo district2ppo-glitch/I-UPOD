@@ -226,7 +226,10 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
   );
 
   const part1Questions = useMemo(() => reportData.part1Fields || [], [reportData.part1Fields]);
-  const tokenCtx = useMemo(() => buildReportTokenContext(reportData), [reportData]);
+  const tokenCtx = useMemo(
+    () => buildReportTokenContext(reportData, { reportTitle: activeTemplate.name }),
+    [reportData, activeTemplate.name]
+  );
 
   useEffect(() => {
     if (!helperQuestionId && part1Questions.length > 0) {
@@ -489,21 +492,45 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
     setSelectedBlockId(null);
   };
 
-  const handleCreateNewReport = () => {
+  const handleCreateNewReport = async () => {
     const title = newReportName.trim() || `Custom PMOC Report ${library.reports.length + 1}`;
     const rec = createStarterCustomReportRecord(title, newReportPreset, preparedByName);
-    setDirty(true);
-    setLibrary((prev) => ({
-      ...prev,
+    const nextLib: CustomReportLibraryConfig = {
+      ...library,
       updatedAt: new Date().toISOString(),
-      reports: [...prev.reports, rec],
-    }));
+      reports: [...library.reports, rec],
+    };
+    const firstTitleBlock =
+      rec.template.pages[0]?.blocks.find(
+        (b) => b.kind === 'text' && (b.id === 'blk_title' || b.id === 'blk_hdr' || b.id === 'p1_letterhead')
+      ) || rec.template.pages[0]?.blocks[0];
+
+    setLibrary(nextLib);
     setSelectedReportId(rec.id);
     setActivePageIndex(0);
-    setSelectedBlockId(null);
+    setSelectedBlockId(firstTitleBlock?.id || null);
     setMode('edit');
     setShowNewDialog(false);
     setNewReportName('');
+
+    // Auto-save immediately so switching tabs or refreshing never loses the newly created custom report
+    setSaving(true);
+    setFeedback(null);
+    const res = await onSaveLibrary(nextLib);
+    setSaving(false);
+    if (!res.success) {
+      setDirty(true);
+      setFeedback({
+        type: 'err',
+        text: `Created "${title}" locally, but cloud save failed: ${res.error || 'Try clicking Save Formats.'}`,
+      });
+    } else {
+      setDirty(false);
+      setFeedback({
+        type: 'ok',
+        text: `Created & saved "${title}"! Your title is live on Page 1 — drag blocks onto the grid or edit text directly.`,
+      });
+    }
   };
 
   const handleDuplicateReport = () => {
@@ -739,8 +766,15 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
               <label className="block font-bold text-indigo-950 mb-1">New Custom Report Name</label>
               <input
                 type="text"
+                autoFocus
                 value={newReportName}
                 onChange={(e) => setNewReportName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCreateNewReport();
+                  }
+                }}
                 placeholder="e.g., POPCOM Semi-Annual Custom Brief"
                 className="w-full px-3 py-1.5 border border-indigo-300 rounded-lg bg-white text-slate-900"
               />
@@ -759,10 +793,11 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
             </div>
             <button
               type="button"
-              onClick={handleCreateNewReport}
-              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+              disabled={saving}
+              onClick={() => void handleCreateNewReport()}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold cursor-pointer"
             >
-              Create &amp; Edit
+              {saving ? 'Creating...' : 'Create & Edit'}
             </button>
             <button
               type="button"
@@ -1123,9 +1158,84 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
                   </div>
                 </div>
 
-                {/* Block Title */}
+                {/* TEXT BLOCK EDITOR — placed FIRST when a Text block is selected so editing visible title/text is unmistakable */}
+                {selectedBlock.kind === 'text' && (
+                  <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2">
+                    <label className="block font-bold text-sky-950 text-[11px]">
+                      Visible Text on Paper (supports {'{{report_title}}'}, {'{{tokens}}'} &amp; {'{{=formula}}'})
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={selectedBlock.text || ''}
+                      onChange={(e) => handleUpdateBlock(selectedBlock.id, { text: e.target.value })}
+                      placeholder="Type the heading or text you want displayed on the paper..."
+                      className="w-full px-2.5 py-1.5 border border-sky-300 rounded-lg bg-white text-slate-900 text-xs"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500">Size (pt)</label>
+                        <input
+                          type="number"
+                          min={7}
+                          max={28}
+                          value={selectedBlock.fontSizePt || 11}
+                          onChange={(e) =>
+                            handleUpdateBlock(selectedBlock.id, {
+                              fontSizePt: Number(e.target.value) || 11,
+                            })
+                          }
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white text-[11px] font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500">Align</label>
+                        <select
+                          value={selectedBlock.textAlign || 'left'}
+                          onChange={(e) =>
+                            handleUpdateBlock(selectedBlock.id, {
+                              textAlign: e.target.value as 'left' | 'center' | 'right',
+                            })
+                          }
+                          className="w-full px-1.5 py-1 border border-slate-300 rounded bg-white text-[11px]"
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500">Color</label>
+                        <input
+                          type="color"
+                          value={selectedBlock.color || '#0f172a'}
+                          onChange={(e) =>
+                            handleUpdateBlock(selectedBlock.id, { color: e.target.value })
+                          }
+                          className="w-full h-7 rounded border border-slate-300 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedBlock.fontWeight === 'bold'}
+                        onChange={(e) =>
+                          handleUpdateBlock(selectedBlock.id, {
+                            fontWeight: e.target.checked ? 'bold' : 'normal',
+                          })
+                        }
+                        className="accent-indigo-600"
+                      />
+                      <span>Bold Text</span>
+                    </label>
+                  </div>
+                )}
+
+                {/* Block Layer Label (Internal Inspector Name) */}
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Block Title</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {selectedBlock.kind === 'text' ? 'Layer Name (Internal Only)' : 'Block Title'}
+                  </label>
                   <input
                     type="text"
                     value={selectedBlock.label}
@@ -1527,18 +1637,7 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
                   </div>
                 )}
 
-                {/* TEXT BLOCK EDITOR */}
-                {selectedBlock.kind === 'text' && (
-                  <div className="space-y-2">
-                    <label className="block font-semibold text-slate-700">Text (supports {'{{tokens}}'} &amp; {'{{=formula}}'})</label>
-                    <textarea
-                      rows={4}
-                      value={selectedBlock.text || ''}
-                      onChange={(e) => handleUpdateBlock(selectedBlock.id, { text: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900"
-                    />
-                  </div>
-                )}
+                {/* TEXT BLOCK EDITOR moved to top of inspector for immediate visibility */}
 
                 {/* Shared Style Controls (Header Color / Font Size) */}
                 {(selectedBlock.kind === 'part1_question_table' ||

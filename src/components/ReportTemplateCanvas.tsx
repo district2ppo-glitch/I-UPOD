@@ -820,8 +820,13 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
   }, [readOnly]);
 
   const tokenCtx = useMemo(
-    () => buildReportTokenContext(report, { preparedBy, notedBy }),
-    [report, preparedBy, notedBy]
+    () =>
+      buildReportTokenContext(report, {
+        preparedBy,
+        notedBy,
+        reportTitle: template.name,
+      }),
+    [report, preparedBy, notedBy, template.name]
   );
 
   const { widthMm, heightMm } = useMemo(

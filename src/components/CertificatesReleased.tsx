@@ -1,5 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import QRCode from 'qrcode';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useIUPOD } from '../context/IUPODContext';
 import {
@@ -104,6 +110,113 @@ function buildSnapshotMunicipality(
   };
 }
 
+const INITIAL_VISIBLE_CERTS = 12;
+const LOAD_MORE_STEP = 12;
+const NOOP_SELECT_BLOCK = () => {};
+const NOOP_UPDATE_BLOCK = () => {};
+
+interface ReleasedCertificateCardProps {
+  entry: ReleasedCertificateEntry;
+  previewWidth: number;
+  onOpen: (entryId: string) => void;
+}
+
+const ReleasedCertificateCard = React.memo<ReleasedCertificateCardProps>(
+  ({ entry, previewWidth, onOpen }) => {
+    const isPmc = entry.certType === 'counseling';
+    const paperSpec = PAPER_SIZE_SPECS[entry.snapshot.layout.paperSize] || PAPER_SIZE_SPECS.a4;
+    const prevCount = entry.cert.previousCertificates?.length || 0;
+    const versionNum = entry.cert.versionNumber || prevCount + 1;
+
+    return (
+      <div
+        className="relative flex flex-col"
+        style={{ contentVisibility: 'auto', containIntrinsicSize: '320px 360px' }}
+      >
+        {prevCount > 0 && (
+          <div
+            aria-hidden="true"
+            className="absolute -bottom-1.5 inset-x-2 h-full rounded-xl bg-amber-50 border border-amber-300/80 shadow-2xs pointer-events-none"
+          />
+        )}
+        <button
+          type="button"
+          onClick={() => onOpen(entry.id)}
+          className="relative group bg-white border border-slate-200 hover:border-slate-400 rounded-xl overflow-hidden text-left transition cursor-pointer flex flex-col flex-1 focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+        >
+          {/* Miniature Actual Certificate Face */}
+          <div className="relative bg-slate-100/90 border-b border-slate-200 p-3 w-full aspect-[4/3] flex items-center justify-center overflow-hidden">
+            <div className="w-full h-full flex items-center justify-center pointer-events-none">
+              <CertificateCanvasEditor
+                layout={entry.snapshot.layout}
+                municipality={entry.snapshotMunicipality}
+                logoUrls={entry.snapshot.logoUrls}
+                coupleData={entry.snapshot.coupleData}
+                signatories={entry.snapshot.signatories}
+                issuedCert={entry.cert}
+                footerQrDataUrl=""
+                isSandboxCert={Boolean(entry.snapshot.isSandboxCert)}
+                readOnly={true}
+                compactThumbnail={true}
+                fixedStageWidth={previewWidth}
+                selectedBlockId={null}
+                onSelectBlock={NOOP_SELECT_BLOCK}
+                onUpdateBlock={NOOP_UPDATE_BLOCK}
+              />
+            </div>
+
+            {prevCount > 0 && (
+              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-sm">
+                <Layers className="w-3 h-3" />
+                <span>
+                  Amended v{versionNum} · {prevCount + 1} stacked
+                </span>
+              </span>
+            )}
+
+            {/* Hover / Mobile Tap Enlarge Cue */}
+            <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/15 transition-colors flex items-end justify-end p-2.5">
+              <span className="opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity bg-slate-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 shadow-sm">
+                <Maximize2 className="w-3 h-3" />
+                <span>{prevCount > 0 ? 'View Stacked Versions' : 'View Certificate'}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Unboxed Archival Metadata */}
+          <div className="p-4 space-y-1.5 flex-1 flex flex-col justify-between">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className={`font-bold ${isPmc ? 'text-sky-800' : 'text-emerald-800'}`}>
+                  {isPmc ? 'Counseling (PMC)' : 'Orientation (PMO)'}
+                </span>
+                <span className="font-mono-tabular text-slate-500">{entry.monthLabel}</span>
+              </div>
+
+              <h2 className="text-sm font-bold text-slate-900 leading-snug truncate">
+                {entry.couple.groomLabel} &amp; {entry.couple.brideLabel}
+              </h2>
+
+              <p className="text-[11px] font-mono-tabular text-slate-600 truncate">
+                {entry.cert.controlNumber}
+                {' · '}
+                {entry.snapshot.municipalityName}
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-tabular">
+              <span>Printed {formatVerificationDate(entry.printedAt)}</span>
+              <span className="capitalize">
+                {paperSpec.shortLabel} · {entry.snapshot.layout.orientation}
+              </span>
+            </div>
+          </div>
+        </button>
+      </div>
+    );
+  }
+);
+
 export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   onOpenVerifyCertificate,
 }) => {
@@ -127,13 +240,39 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [trackFilter, setTrackFilter] = useState<ReleasedTrackFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_CERTS);
   const [enlargedEntryId, setEnlargedEntryId] = useState<string | null>(null);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
+  const qrMapRef = useRef<Record<string, string>>({});
+  qrMapRef.current = qrMap;
   const [correctingEntry, setCorrectingEntry] = useState<ReleasedCertificateEntry | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<{
     type: 'ok' | 'warn';
     text: string;
   } | null>(null);
+
+  const galleryGridRef = useRef<HTMLDivElement | null>(null);
+  const [cardPreviewWidth, setCardPreviewWidth] = useState<number>(310);
+
+  // Measure gallery grid ONCE via a single shared ResizeObserver instead of N per-card observers
+  useEffect(() => {
+    const gridEl = galleryGridRef.current;
+    if (!gridEl) return;
+    const computeCardWidth = (gridWidth: number) => {
+      if (gridWidth <= 0) return;
+      const cols = gridWidth >= 1120 ? 3 : gridWidth >= 680 ? 2 : 1;
+      const gapTotal = (cols - 1) * 20;
+      const cardInner = Math.max(180, Math.round((gridWidth - gapTotal) / cols - 32));
+      setCardPreviewWidth((prev) => (Math.abs(prev - cardInner) > 4 ? cardInner : prev));
+    };
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width || gridEl.clientWidth;
+      computeCardWidth(w);
+    });
+    ro.observe(gridEl);
+    return () => ro.disconnect();
+  }, []);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
@@ -145,6 +284,40 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     [municipalities]
   );
 
+  // Pre-indexed lookup maps for O(1) fallback snapshot resolution
+  const sessionsById = useMemo(
+    () => new Map(sessions.map((s) => [s.id, s])),
+    [sessions]
+  );
+
+  const sessionsByCoupleId = useMemo(() => {
+    const map = new Map<string, PMOCSession>();
+    for (const s of sessions) {
+      for (const cid of s.enrolledCoupleIds) {
+        if (!map.has(cid)) map.set(cid, s);
+      }
+    }
+    return map;
+  }, [sessions]);
+
+  const formsByMuniId = useMemo(() => {
+    const map = new Map<string, (typeof forms)[number]>();
+    for (const f of forms) {
+      if (!map.has(f.municipalityId)) map.set(f.municipalityId, f);
+    }
+    return map;
+  }, [forms]);
+
+  const counselorsByMuniId = useMemo(() => {
+    const map = new Map<string, typeof counselors>();
+    for (const c of counselors) {
+      const arr = map.get(c.municipalityId);
+      if (arr) arr.push(c);
+      else map.set(c.municipalityId, [c]);
+    }
+    return map;
+  }, [counselors]);
+
   const scopedCouples = useMemo(() => {
     if (activeMunicipalityId === 'all') {
       if (isSuperAdmin) return couples;
@@ -153,74 +326,81 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     return couples.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
 
-  // Helper for rare legacy printed records lacking printedSnapshot
-  const buildFallbackSnapshot = (
-    cp: CoupleRecord,
-    certType: CertificateType,
-    cert: IssuedCertificate
-  ): ReleasedCertificateSnapshot => {
-    const muni = muniById.get(cp.municipalityId) || null;
-    const design: CertificateDesign = {
-      ...DEFAULT_CERTIFICATE_DESIGN,
-      ...(muni?.certificateDesign || {}),
-      validityDays: normalizeValidityDays(muni?.certificateDesign?.validityDays),
-    };
-    const layout = cert.customLayoutOverride
-      ? cert.customLayoutOverride
-      : getEffectiveCertificateLayout(design, certType, muni?.name || 'Iloilo');
-    const cpSession: PMOCSession | null =
-      (cp.scheduledSessionId
-        ? sessions.find((s) => s.id === cp.scheduledSessionId) || null
-        : null) ||
-      sessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) ||
-      null;
-    const matchedForm =
-      forms.find((f) => f.municipalityId === cp.municipalityId) ||
-      forms.find((f) => f.municipalityId === 'all') ||
-      activeForm;
-    const muniCounselors = counselors.filter((c) => c.municipalityId === cp.municipalityId);
-    const signatories = resolveInitialCertificateSignatories({
-      certType,
-      session: cpSession,
-      municipalityCounselors: muniCounselors,
-      allCounselors: counselors,
-      issuedCert: cert,
-    });
-    const isSandboxCert = Boolean(
-      cert.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
-    );
-    const coupleData = resolveCoupleCertificateData({
-      couple: cp,
-      formFields: matchedForm?.fields || [],
-      municipality: muni,
-      design,
-      certType,
-      session: cpSession,
-      issuedCert: cert,
-      signatories,
-      isSandboxCert,
-    });
+  // Helper for rare legacy printed records lacking printedSnapshot (O(1) map lookups)
+  const buildFallbackSnapshot = useCallback(
+    (
+      cp: CoupleRecord,
+      certType: CertificateType,
+      cert: IssuedCertificate
+    ): ReleasedCertificateSnapshot => {
+      const muni = muniById.get(cp.municipalityId) || null;
+      const design: CertificateDesign = {
+        ...DEFAULT_CERTIFICATE_DESIGN,
+        ...(muni?.certificateDesign || {}),
+        validityDays: normalizeValidityDays(muni?.certificateDesign?.validityDays),
+      };
+      const layout = cert.customLayoutOverride
+        ? cert.customLayoutOverride
+        : getEffectiveCertificateLayout(design, certType, muni?.name || 'Iloilo');
+      const cpSession: PMOCSession | null =
+        (cp.scheduledSessionId ? sessionsById.get(cp.scheduledSessionId) || null : null) ||
+        sessionsByCoupleId.get(cp.id) ||
+        null;
+      const matchedForm =
+        formsByMuniId.get(cp.municipalityId) || formsByMuniId.get('all') || activeForm;
+      const muniCounselors = counselorsByMuniId.get(cp.municipalityId) || [];
+      const signatories = resolveInitialCertificateSignatories({
+        certType,
+        session: cpSession,
+        municipalityCounselors: muniCounselors,
+        allCounselors: counselors,
+        issuedCert: cert,
+      });
+      const isSandboxCert = Boolean(
+        cert.isSandbox || cert.controlNumber.toUpperCase().startsWith('SANDBOX-')
+      );
+      const coupleData = resolveCoupleCertificateData({
+        couple: cp,
+        formFields: matchedForm?.fields || [],
+        municipality: muni,
+        design,
+        certType,
+        session: cpSession,
+        issuedCert: cert,
+        signatories,
+        isSandboxCert,
+      });
 
-    return {
-      layout,
-      logoUrls: [
-        muni?.logoUrl || undefined,
-        design.additionalLogoUrls?.[0] || undefined,
-        design.additionalLogoUrls?.[1] || undefined,
-      ],
-      municipalityName: muni?.name || 'Iloilo',
-      municipalityProvince: muni?.province || 'Iloilo',
-      municipalityDistrict: muni?.district || '',
-      municipalityLogoUrl: muni?.logoUrl,
-      coupleData,
-      signatories,
-      verificationUrl: buildCertificateVerificationUrl({
-        controlNumber: cert.controlNumber,
-        verificationHash: cert.verificationHash,
-      }),
-      isSandboxCert,
-    };
-  };
+      return {
+        layout,
+        logoUrls: [
+          muni?.logoUrl || undefined,
+          design.additionalLogoUrls?.[0] || undefined,
+          design.additionalLogoUrls?.[1] || undefined,
+        ],
+        municipalityName: muni?.name || 'Iloilo',
+        municipalityProvince: muni?.province || 'Iloilo',
+        municipalityDistrict: muni?.district || '',
+        municipalityLogoUrl: muni?.logoUrl,
+        coupleData,
+        signatories,
+        verificationUrl: buildCertificateVerificationUrl({
+          controlNumber: cert.controlNumber,
+          verificationHash: cert.verificationHash,
+        }),
+        isSandboxCert,
+      };
+    },
+    [
+      muniById,
+      sessionsById,
+      sessionsByCoupleId,
+      formsByMuniId,
+      activeForm,
+      counselorsByMuniId,
+      counselors,
+    ]
+  );
 
   // Collect every printed (non-revoked) PMO & PMC certificate in active scope
   const allReleasedEntries = useMemo<ReleasedCertificateEntry[]>(() => {
@@ -262,7 +442,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     }
 
     return entries.sort((a, b) => b.printedAt.localeCompare(a.printedAt));
-  }, [scopedCouples, muniById, sessions, counselors, forms, activeForm]);
+  }, [scopedCouples, buildFallbackSnapshot]);
 
   // Distinct archive months sorted newest first
   const availableMonths = useMemo(() => {
@@ -291,7 +471,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   }, [availableMonths, selectedMonth]);
 
   const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return allReleasedEntries.filter((entry) => {
       if (selectedMonth !== 'all' && entry.monthKey !== selectedMonth) return false;
       if (trackFilter !== 'all' && entry.certType !== trackFilter) return false;
@@ -305,7 +485,17 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         entry.monthLabel.toLowerCase().includes(q)
       );
     });
-  }, [allReleasedEntries, selectedMonth, trackFilter, searchQuery]);
+  }, [allReleasedEntries, selectedMonth, trackFilter, deferredSearchQuery]);
+
+  // Reset gallery batch size whenever filter/search changes
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_CERTS);
+  }, [selectedMonth, trackFilter, deferredSearchQuery, activeMunicipalityId]);
+
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount]
+  );
 
   const metrics = useMemo(() => {
     let pmo = 0;
@@ -322,55 +512,6 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     };
   }, [allReleasedEntries, availableMonths]);
 
-  // Generate QR data URLs for visible released certificates AND their superseded version stacks
-  useEffect(() => {
-    const rawUrls: string[] = [];
-    for (const e of filteredEntries) {
-      if (e.snapshot.verificationUrl) rawUrls.push(e.snapshot.verificationUrl);
-      for (const oldCert of e.cert.previousCertificates || []) {
-        const oldUrl =
-          oldCert.printedSnapshot?.verificationUrl ||
-          buildCertificateVerificationUrl({
-            controlNumber: oldCert.controlNumber,
-            verificationHash: oldCert.verificationHash,
-          });
-        if (oldUrl) rawUrls.push(oldUrl);
-      }
-    }
-    const urlsNeeded = Array.from(new Set(rawUrls.filter((url) => Boolean(url) && !qrMap[url])));
-    if (urlsNeeded.length === 0) return;
-
-    let cancelled = false;
-    Promise.all(
-      urlsNeeded.map(async (url) => {
-        try {
-          const dataUrl = await QRCode.toDataURL(url, {
-            width: 220,
-            margin: 1,
-            color: { dark: '#0f172a', light: '#ffffff' },
-            errorCorrectionLevel: 'M',
-          });
-          return [url, dataUrl] as const;
-        } catch {
-          return [url, ''] as const;
-        }
-      })
-    ).then((pairs) => {
-      if (cancelled) return;
-      setQrMap((prev) => {
-        const next = { ...prev };
-        for (const [u, d] of pairs) {
-          if (d) next[u] = d;
-        }
-        return next;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [filteredEntries, qrMap]);
-
   const enlargedEntry = useMemo(
     () =>
       enlargedEntryId
@@ -378,6 +519,70 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         : null,
     [enlargedEntryId, allReleasedEntries]
   );
+
+  const handleOpenEnlarged = useCallback((entryId: string) => {
+    setEnlargedEntryId(entryId);
+  }, []);
+
+  // Generate real scannable QR data URLs lazily ONLY when an enlarged certificate modal is open
+  // (avoids blocking the main thread on tab mount with N x QRCode.toDataURL calls for tiny thumbnails)
+  useEffect(() => {
+    if (!enlargedEntry) return;
+    const rawUrls: string[] = [];
+    if (enlargedEntry.snapshot.verificationUrl) {
+      rawUrls.push(enlargedEntry.snapshot.verificationUrl);
+    }
+    for (const oldCert of enlargedEntry.cert.previousCertificates || []) {
+      const oldUrl =
+        oldCert.printedSnapshot?.verificationUrl ||
+        buildCertificateVerificationUrl({
+          controlNumber: oldCert.controlNumber,
+          verificationHash: oldCert.verificationHash,
+        });
+      if (oldUrl) rawUrls.push(oldUrl);
+    }
+    const existing = qrMapRef.current;
+    const urlsNeeded = Array.from(new Set(rawUrls.filter((url) => Boolean(url) && !existing[url])));
+    if (urlsNeeded.length === 0) return;
+
+    let cancelled = false;
+    import('qrcode')
+      .then((mod) => {
+        const QRCodeLib = mod.default || mod;
+        return Promise.all(
+          urlsNeeded.map(async (url) => {
+            try {
+              const dataUrl = await QRCodeLib.toDataURL(url, {
+                width: 220,
+                margin: 1,
+                color: { dark: '#0f172a', light: '#ffffff' },
+                errorCorrectionLevel: 'M',
+              });
+              return [url, dataUrl] as const;
+            } catch {
+              return [url, ''] as const;
+            }
+          })
+        );
+      })
+      .then((pairs) => {
+        if (cancelled) return;
+        setQrMap((prev) => {
+          const next = { ...prev };
+          for (const [u, d] of pairs) {
+            if (d) next[u] = d;
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // non-fatal QR load error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [enlargedEntry]);
 
   // Close enlarged modal on Escape
   useEffect(() => {
@@ -533,104 +738,43 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
           </p>
         </div>
       ) : (
-        <div className="no-print grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {filteredEntries.map((entry) => {
-            const isPmc = entry.certType === 'counseling';
-            const paperSpec =
-              PAPER_SIZE_SPECS[entry.snapshot.layout.paperSize] || PAPER_SIZE_SPECS.a4;
-            const qrUrl = qrMap[entry.snapshot.verificationUrl] || '';
-            const prevCount = entry.cert.previousCertificates?.length || 0;
-            const versionNum = entry.cert.versionNumber || prevCount + 1;
+        <div className="no-print space-y-5" data-no-flip-children="true">
+          <div
+            ref={galleryGridRef}
+            data-no-flip-children="true"
+            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5"
+          >
+            {visibleEntries.map((entry) => (
+              <ReleasedCertificateCard
+                key={entry.id}
+                entry={entry}
+                previewWidth={cardPreviewWidth}
+                onOpen={handleOpenEnlarged}
+              />
+            ))}
+          </div>
 
-            return (
-              <div key={entry.id} className="relative flex flex-col">
-                {prevCount > 0 && (
-                  <div
-                    aria-hidden="true"
-                    className="absolute -bottom-1.5 inset-x-2 h-full rounded-xl bg-amber-50 border border-amber-300/80 shadow-2xs pointer-events-none"
-                  />
-                )}
+          {filteredEntries.length > visibleEntries.length && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + LOAD_MORE_STEP)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+              >
+                Show {Math.min(LOAD_MORE_STEP, filteredEntries.length - visibleEntries.length)} More
+                Certificates ({filteredEntries.length - visibleEntries.length} remaining)
+              </button>
+              {filteredEntries.length - visibleEntries.length > LOAD_MORE_STEP && (
                 <button
                   type="button"
-                  onClick={() => setEnlargedEntryId(entry.id)}
-                  className="relative group bg-white border border-slate-200 hover:border-slate-400 rounded-xl overflow-hidden text-left transition cursor-pointer flex flex-col flex-1 focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+                  onClick={() => setVisibleCount(filteredEntries.length)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer"
                 >
-                {/* Miniature Actual Certificate Face */}
-                <div className="relative bg-slate-100/90 border-b border-slate-200 p-3 w-full aspect-[4/3] flex items-center justify-center overflow-hidden">
-                  <div className="w-full h-full flex items-center justify-center pointer-events-none">
-                    <CertificateCanvasEditor
-                      layout={entry.snapshot.layout}
-                      municipality={entry.snapshotMunicipality}
-                      logoUrls={entry.snapshot.logoUrls}
-                      coupleData={entry.snapshot.coupleData}
-                      signatories={entry.snapshot.signatories}
-                      issuedCert={entry.cert}
-                      footerQrDataUrl={qrUrl}
-                      isSandboxCert={Boolean(entry.snapshot.isSandboxCert)}
-                      readOnly={true}
-                      compactThumbnail={true}
-                      selectedBlockId={null}
-                      onSelectBlock={() => {}}
-                      onUpdateBlock={() => {}}
-                    />
-                  </div>
-
-                  {prevCount > 0 && (
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-sm">
-                      <Layers className="w-3 h-3" />
-                      <span>
-                        Amended v{versionNum} · {prevCount + 1} stacked
-                      </span>
-                    </span>
-                  )}
-
-                  {/* Hover / Mobile Tap Enlarge Cue */}
-                  <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/15 transition-colors flex items-end justify-end p-2.5">
-                    <span className="opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity bg-slate-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 shadow-sm">
-                      <Maximize2 className="w-3 h-3" />
-                      <span>{prevCount > 0 ? 'View Stacked Versions' : 'View Certificate'}</span>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Unboxed Archival Metadata */}
-                <div className="p-4 space-y-1.5 flex-1 flex flex-col justify-between">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span
-                        className={`font-bold ${
-                          isPmc ? 'text-sky-800' : 'text-emerald-800'
-                        }`}
-                      >
-                        {isPmc ? 'Counseling (PMC)' : 'Orientation (PMO)'}
-                      </span>
-                      <span className="font-mono-tabular text-slate-500">
-                        {entry.monthLabel}
-                      </span>
-                    </div>
-
-                    <h2 className="text-sm font-bold text-slate-900 leading-snug truncate">
-                      {entry.couple.groomLabel} &amp; {entry.couple.brideLabel}
-                    </h2>
-
-                    <p className="text-[11px] font-mono-tabular text-slate-600 truncate">
-                      {entry.cert.controlNumber}
-                      {' · '}
-                      {entry.snapshot.municipalityName}
-                    </p>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-tabular">
-                    <span>Printed {formatVerificationDate(entry.printedAt)}</span>
-                    <span className="capitalize">
-                      {paperSpec.shortLabel} · {entry.snapshot.layout.orientation}
-                    </span>
-                  </div>
-                </div>
+                  Show All ({filteredEntries.length})
                 </button>
-              </div>
-            );
-          })}
+              )}
+            </div>
+          )}
         </div>
       )}
 
