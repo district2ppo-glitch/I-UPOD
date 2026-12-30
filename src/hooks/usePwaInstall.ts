@@ -37,19 +37,30 @@ function detectStandalone(): boolean {
   );
 }
 
-function detectAndroidChrome(): boolean {
-  if (typeof window === 'undefined') return false;
+function detectDevicePlatform(): 'android_chrome' | 'desktop_chromium' | 'other' {
+  if (typeof window === 'undefined') return 'other';
   const ua = window.navigator.userAgent || '';
   const isAndroid = /Android/i.test(ua);
+  const isIos = /iPad|iPhone|iPod/i.test(ua);
   const isChrome = /Chrome\/\d+/i.test(ua);
-  const isOtherBrowser = /EdgA|OPR|SamsungBrowser|Firefox|Brave|DuckDuckGo|wv\)/i.test(ua);
-  return isAndroid && isChrome && !isOtherBrowser;
+  const isEdge = /Edg\/\d+/i.test(ua);
+
+  if (isAndroid) {
+    const isOtherMobile = /EdgA|OPR|SamsungBrowser|Firefox|Brave|DuckDuckGo|wv\)/i.test(ua);
+    return isChrome && !isOtherMobile ? 'android_chrome' : 'other';
+  }
+  if (!isIos && (isChrome || isEdge)) {
+    return 'desktop_chromium';
+  }
+  return 'other';
 }
 
 export function usePwaInstall() {
   const [hasPrompt, setHasPrompt] = useState<boolean>(() => Boolean(deferredInstallPrompt));
   const [isInstalled, setIsInstalled] = useState<boolean>(() => detectStandalone());
-  const [isAndroidChrome] = useState<boolean>(() => detectAndroidChrome());
+  const [platform] = useState<'android_chrome' | 'desktop_chromium' | 'other'>(() =>
+    detectDevicePlatform()
+  );
 
   useEffect(() => {
     const sync = () => {
@@ -85,10 +96,14 @@ export function usePwaInstall() {
     }
   }, []);
 
+  const isSupportedPlatform = platform === 'android_chrome' || platform === 'desktop_chromium';
+
   return {
-    canInstall: hasPrompt && !isInstalled && isAndroidChrome,
+    canInstall: hasPrompt && !isInstalled && isSupportedPlatform,
     isInstalled,
-    isAndroidChrome: isAndroidChrome && !isInstalled,
+    platform,
+    isDesktop: platform === 'desktop_chromium',
+    isAndroidChrome: platform === 'android_chrome' && !isInstalled,
     triggerInstall,
   };
 }
