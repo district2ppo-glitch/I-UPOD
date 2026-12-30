@@ -318,7 +318,13 @@ export function isPhilippineContactField(
   if (field.type !== 'text' && field.type !== 'number') return false;
   const label = (field.label || '').trim().toLowerCase();
   if (!label) return false;
-  if (/\b(email|e-mail|person|name|address|relationship)\b/.test(label)) return false;
+  if (
+    /\b(email|e-mail|facebook|fb|messenger|instagram|tiktok|social|handle|username|account|url|link|person|name|address|relationship)\b/.test(
+      label
+    )
+  ) {
+    return false;
+  }
   return /\b(contact\s*(no\.?|number|#)?|mobile\s*(no\.?|number|#)?|cellphone\s*(no\.?|number|#)?|cell\s*(no\.?|number|#)|cp\s*(no\.?|number|#)|phone\s*(no\.?|number|#)?|tel\.?\s*(no\.?|number))\b/.test(
     label
   );

@@ -19,6 +19,10 @@ import {
 } from '../utils/certificateVerification';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
+  evaluateSessionAttendanceWindow,
+  getLocalTodayIso,
+} from '../utils/sessionScheduleUtils';
+import {
   countAccreditedCounselors,
   getEffectiveCertificateLayout,
   getMinimumCounselorCount,
@@ -44,6 +48,7 @@ import {
   ArrowRight,
   Award,
   Calendar,
+  CalendarClock,
   CheckCheck,
   CheckCircle2,
   ClipboardCheck,
@@ -53,6 +58,7 @@ import {
   FlaskConical,
   GripVertical,
   Loader2,
+  Lock,
   MapPin,
   Plus,
   Printer,
@@ -60,6 +66,8 @@ import {
   RotateCw,
   Save,
   Search,
+  ShieldAlert,
+  Unlock,
   UserCheck,
   UserMinus,
   Users,
@@ -120,6 +128,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     isEffectiveDistrictSupervisor,
     isTempDistrictSupervisor,
     isEffectiveSandboxMode,
+    isMunicipalityInSandbox,
     sessions,
     couples,
     counselors,
@@ -130,6 +139,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     canAssignCounselorsInMunicipality,
     enrollCoupleInSession,
     unenrollCoupleFromSession,
+    rescheduleCoupleSession,
     assignCounselorToSession,
     removeCounselorFromSession,
     updateCoupleAttendance,
@@ -860,21 +870,142 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     (cp) => !cp.intake.sessionAttendance?.orientationAttended
   ).length;
 
+  // Live clock tick (every 30s) while viewing a session so the 30-min-early attendance lock unlocks automatically
+  const [attendanceClockMs, setAttendanceClockMs] = useState<number>(() => Date.now());
+  const [superAdminOverrideSessions, setSuperAdminOverrideSessions] = useState<Record<string, boolean>>({});
+  const [confirmingOverrideSessionId, setConfirmingOverrideSessionId] = useState<string | null>(null);
+
+  // 1-Click Reschedule Couple modal state
+  const [rescheduleTarget, setRescheduleTarget] = useState<{
+    session: PMOCSession;
+    couple: CoupleRecord;
+  } | null>(null);
+  const [rescheduleReason, setRescheduleReason] = useState<string>('Absent / No-Show');
+  const [rescheduleCustomNote, setRescheduleCustomNote] = useState<string>('');
+  const [rescheduleBusy, setRescheduleBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!flippedSessionId) {
+      setConfirmingOverrideSessionId(null);
+      return;
+    }
+    setAttendanceClockMs(Date.now());
+    const id = window.setInterval(() => setAttendanceClockMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, [flippedSessionId]);
+
+  const flippedHasSuperAdminOverride = Boolean(
+    isSuperAdmin && flippedSession && superAdminOverrideSessions[flippedSession.id]
+  );
+
+  const flippedAttendanceWindow = useMemo(() => {
+    if (!flippedSession) {
+      return evaluateSessionAttendanceWindow(null);
+    }
+    const isSandboxSession = Boolean(
+      flippedSession.isSandbox ||
+        isEffectiveSandboxMode ||
+        isMunicipalityInSandbox(flippedSession.municipalityId)
+    );
+    return evaluateSessionAttendanceWindow(flippedSession, {
+      isSandbox: isSandboxSession,
+      superAdminOverride: flippedHasSuperAdminOverride,
+      now: new Date(attendanceClockMs),
+    });
+  }, [
+    flippedSession,
+    isEffectiveSandboxMode,
+    isMunicipalityInSandbox,
+    flippedHasSuperAdminOverride,
+    attendanceClockMs,
+  ]);
+
+  const rescheduleCandidateSessions = useMemo(() => {
+    if (!rescheduleTarget) return [];
+    const todayIso = getLocalTodayIso();
+    return sessions
+      .filter(
+        (s) =>
+          s.id !== rescheduleTarget.session.id &&
+          s.municipalityId === rescheduleTarget.session.municipalityId &&
+          Boolean(s.isSandbox) === Boolean(rescheduleTarget.session.isSandbox) &&
+          s.status !== 'Cancelled' &&
+          !s.pendingApproval &&
+          Boolean(s.date) &&
+          s.date >= todayIso &&
+          s.enrolledCoupleIds.length < s.maxCapacity
+      )
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [rescheduleTarget, sessions]);
+
+  const handleConfirmReschedule = async (targetSessionId: string | null) => {
+    if (!rescheduleTarget) return;
+    const combinedReason = rescheduleCustomNote.trim()
+      ? `${rescheduleReason} — ${rescheduleCustomNote.trim()}`
+      : rescheduleReason;
+    setRescheduleBusy(true);
+    setHubNotice(null);
+    const res = await rescheduleCoupleSession({
+      fromSessionId: rescheduleTarget.session.id,
+      coupleId: rescheduleTarget.couple.id,
+      targetSessionId,
+      reason: combinedReason,
+    });
+    setRescheduleBusy(false);
+    if (!res.success) {
+      setHubNotice({
+        type: 'err',
+        text: res.error || 'Could not reschedule couple.',
+      });
+      return;
+    }
+    const targetSession = targetSessionId
+      ? sessions.find((s) => s.id === targetSessionId) || null
+      : null;
+    setHubNotice({
+      type: 'ok',
+      text:
+        res.mode === 'moved' && targetSession
+          ? `Rescheduled ${rescheduleTarget.couple.groomLabel} & ${rescheduleTarget.couple.brideLabel} to ${targetSession.sessionCode} (${formatDateMmDdYyyy(targetSession.date)} · ${targetSession.startTime}). Their Live Couple Schedule has been updated automatically.`
+          : `Returned ${rescheduleTarget.couple.groomLabel} & ${rescheduleTarget.couple.brideLabel} to the Part 2 Completed queue for rescheduling (${combinedReason}).`,
+    });
+    setRescheduleTarget(null);
+    setRescheduleCustomNote('');
+  };
+
   const handleConfirmAllPmoInFlipped = async () => {
     if (!flippedSession || !canOperateCouplesInMuni(flippedSession.municipalityId)) return;
+    if (!flippedAttendanceWindow.allowed) {
+      setHubNotice({ type: 'err', text: flippedAttendanceWindow.message });
+      return;
+    }
     const unconfirmed = flippedEnrolledCouples.filter(
       (cp) => !cp.intake.sessionAttendance?.orientationAttended
     );
     if (unconfirmed.length === 0) return;
     setBusyBulkPmo(true);
     setHubNotice(null);
+    let confirmedCount = 0;
+    let firstErr: string | null = null;
     for (const cp of unconfirmed) {
-      await updateCoupleAttendance(cp.id, { orientationAttended: true });
+      const res = await updateCoupleAttendance(cp.id, {
+        orientationAttended: true,
+        superAdminOverride: flippedHasSuperAdminOverride,
+      });
+      if (res.success) {
+        confirmedCount += 1;
+      } else if (!firstErr && res.error) {
+        firstErr = res.error;
+      }
     }
     setBusyBulkPmo(false);
+    if (firstErr && confirmedCount === 0) {
+      setHubNotice({ type: 'err', text: firstErr });
+      return;
+    }
     setHubNotice({
       type: 'ok',
-      text: `Confirmed Morning Orientation (PMO) attendance for ${unconfirmed.length} couple(s) in ${flippedSession.sessionCode}. Their certificates are now in Ready to Print.`,
+      text: `Confirmed Morning Orientation (PMO) attendance for ${confirmedCount} couple(s) in ${flippedSession.sessionCode}. Their certificates are now in Ready to Print.`,
     });
   };
 
@@ -1592,6 +1723,22 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           </p>
                         )}
 
+                        {(cp.intake.rescheduleHistory?.length || 0) > 0 && (() => {
+                          const hist = cp.intake.rescheduleHistory!;
+                          const latest = hist[hist.length - 1];
+                          return (
+                            <p
+                              title={`Last missed: ${formatDateMmDdYyyy(latest.fromDate)} — ${latest.reason}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900"
+                            >
+                              <CalendarClock className="w-3 h-3 shrink-0" />
+                              <span>
+                                Rescheduled ({hist.length}×) · {latest.reason}
+                              </span>
+                            </p>
+                          );
+                        })()}
+
                         {hasConflict && (
                           <p className="text-[11px] font-semibold text-rose-700">
                             Conflict Detected · Resolve in Couples tab
@@ -2283,6 +2430,99 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
                 {/* LEFT MAIN COLUMN: MORNING ORIENTATION & AFTERNOON COUNSELING COUPLES */}
                 <div className="lg:col-span-8 overflow-y-auto p-6 space-y-6">
+                  {/* ATTENDANCE DATE & TIME LOCK STATUS BANNER */}
+                  <div
+                    className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                      flippedAttendanceWindow.reason === 'locked_before_schedule'
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : flippedAttendanceWindow.reason === 'super_admin_override'
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
+                        : flippedAttendanceWindow.reason === 'sandbox_bypass'
+                        ? 'bg-sky-50 border-sky-200 text-sky-950'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {flippedAttendanceWindow.reason === 'locked_before_schedule' ? (
+                        <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      ) : flippedAttendanceWindow.reason === 'super_admin_override' ? (
+                        <ShieldAlert className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                      ) : flippedAttendanceWindow.reason === 'sandbox_bypass' ? (
+                        <FlaskConical className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                      ) : (
+                        <Unlock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-bold leading-snug">
+                          {flippedAttendanceWindow.reason === 'locked_before_schedule'
+                            ? 'Attendance Checkboxes Locked Until Scheduled PMOC Date & Time'
+                            : flippedAttendanceWindow.reason === 'super_admin_override'
+                            ? 'Super Admin Early Attendance Override Active'
+                            : flippedAttendanceWindow.reason === 'sandbox_bypass'
+                            ? 'Sandbox Training Mode · Attendance Lock Bypassed'
+                            : 'Attendance Check-In Open'}
+                        </p>
+                        <p className="text-[11px] opacity-90 mt-0.5 leading-snug">
+                          {flippedAttendanceWindow.message}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isSuperAdmin && flippedAttendanceWindow.reason === 'locked_before_schedule' && (
+                      <div className="shrink-0 flex items-center gap-1.5 self-start sm:self-center">
+                        {confirmingOverrideSessionId === flippedSession.id ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSuperAdminOverrideSessions((prev) => ({
+                                  ...prev,
+                                  [flippedSession.id]: true,
+                                }));
+                                setConfirmingOverrideSessionId(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              Confirm Early Unlock
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmingOverrideSessionId(null)}
+                              className="px-2 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingOverrideSessionId(flippedSession.id)}
+                            className="px-2.5 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            <span>Super Admin Override</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {isSuperAdmin && flippedAttendanceWindow.reason === 'super_admin_override' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSuperAdminOverrideSessions((prev) => {
+                            const next = { ...prev };
+                            delete next[flippedSession.id];
+                            return next;
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-900 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                      >
+                        Re-Lock Attendance
+                      </button>
+                    )}
+                  </div>
+
                   {/* SECTION A: MORNING ORIENTATION (PMO) — ALL ENROLLED COUPLES */}
                   <div className="space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
@@ -2293,20 +2533,31 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         </h3>
                         <p className="text-xs text-slate-500">
                           {flippedCanMovePmc
-                            ? 'Confirm PMO attendance, or drag any enrolled couple down into Afternoon Counseling (PMC) to also include them for counseling.'
-                            : 'All couples enrolled in this session. Confirming PMO sends their certificate to Ready to Print.'}
+                            ? 'Confirm PMO attendance on session day, drag a couple to Afternoon PMC, or click Reschedule if a couple cannot attend.'
+                            : 'All couples enrolled in this session. Confirming PMO on session day sends their certificate to Ready to Print.'}
                         </p>
                       </div>
 
                       {flippedCanOperateCouples && flippedUnconfirmedPmoCount > 0 && (
                         <button
                           type="button"
-                          disabled={busyBulkPmo}
+                          disabled={busyBulkPmo || !flippedAttendanceWindow.allowed}
+                          title={
+                            flippedAttendanceWindow.allowed
+                              ? `Confirm PMO attendance for all ${flippedUnconfirmedPmoCount} unconfirmed couples`
+                              : flippedAttendanceWindow.message
+                          }
                           onClick={handleConfirmAllPmoInFlipped}
-                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 self-start sm:self-auto"
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto ${
+                            flippedAttendanceWindow.allowed
+                              ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer disabled:opacity-50'
+                              : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                          }`}
                         >
                           {busyBulkPmo ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : !flippedAttendanceWindow.allowed ? (
+                            <Lock className="w-3.5 h-3.5" />
                           ) : (
                             <CheckCheck className="w-3.5 h-3.5" />
                           )}
@@ -2400,6 +2651,14 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                       {' · '}PMO Released
                                     </span>
                                   )}
+                                  {(cp.intake.rescheduleHistory?.length || 0) > 0 && (
+                                    <span
+                                      title={`Previously rescheduled ${cp.intake.rescheduleHistory!.length} time(s)`}
+                                      className="font-sans font-semibold text-amber-800"
+                                    >
+                                      {' · '}Rescheduled ({cp.intake.rescheduleHistory!.length}×)
+                                    </span>
+                                  )}
                                 </p>
 
                                 {flippedCanOperateCouples && (
@@ -2449,44 +2708,86 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                                   </button>
                                 )}
 
-                                <label
-                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                    !flippedCanOperateCouples ? 'cursor-default' : 'cursor-pointer'
-                                  } ${
-                                    pmoChecked
-                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={!flippedCanOperateCouples || isBusyAtt}
-                                    checked={pmoChecked}
-                                    onChange={async (e) => {
-                                      setBusyAttendanceId(cp.id);
-                                      await updateCoupleAttendance(cp.id, {
-                                        orientationAttended: e.target.checked,
-                                      });
-                                      setBusyAttendanceId(null);
-                                    }}
-                                    className="w-4 h-4 accent-emerald-700"
-                                  />
-                                  <span>PMO Attended</span>
-                                </label>
+                                {(() => {
+                                  const pmcCertForRow = getActiveCertForTrack(cp, 'counseling');
+                                  const anyCertPrinted = Boolean(
+                                    pmoCert?.printedAt || pmcCertForRow?.printedAt
+                                  );
+                                  const pmoLockedBySchedule = !flippedAttendanceWindow.allowed;
+                                  const pmoDisabled =
+                                    !flippedCanOperateCouples ||
+                                    isBusyAtt ||
+                                    pmoLockedBySchedule ||
+                                    Boolean(pmoCert?.printedAt);
 
-                                {flippedCanOperateCouples && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      unenrollCoupleFromSession(flippedSession.id, cp.id)
-                                    }
-                                    className="px-2.5 py-2 border border-rose-200 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                    title="Return couple to Part 2 Completed queue"
-                                  >
-                                    <UserMinus className="w-3.5 h-3.5" />
-                                    <span>Return</span>
-                                  </button>
-                                )}
+                                  return (
+                                    <>
+                                      <label
+                                        title={
+                                          pmoCert?.printedAt
+                                            ? 'PMO certificate already printed and released'
+                                            : pmoLockedBySchedule
+                                            ? flippedAttendanceWindow.message
+                                            : 'Confirm Morning Orientation (PMO) attendance'
+                                        }
+                                        className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                          pmoDisabled
+                                            ? 'cursor-not-allowed opacity-70'
+                                            : 'cursor-pointer'
+                                        } ${
+                                          pmoChecked
+                                            ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                            : pmoLockedBySchedule
+                                            ? 'bg-slate-100 border-slate-200 text-slate-500'
+                                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {pmoLockedBySchedule && !pmoChecked ? (
+                                          <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                        ) : (
+                                          <input
+                                            type="checkbox"
+                                            disabled={pmoDisabled}
+                                            checked={pmoChecked}
+                                            onChange={async (e) => {
+                                              setBusyAttendanceId(cp.id);
+                                              const res = await updateCoupleAttendance(cp.id, {
+                                                orientationAttended: e.target.checked,
+                                                superAdminOverride: flippedHasSuperAdminOverride,
+                                              });
+                                              if (!res.success && res.error) {
+                                                setHubNotice({ type: 'err', text: res.error });
+                                              }
+                                              setBusyAttendanceId(null);
+                                            }}
+                                            className="w-4 h-4 accent-emerald-700"
+                                          />
+                                        )}
+                                        <span>PMO Attended</span>
+                                      </label>
+
+                                      {flippedCanOperateCouples && !anyCertPrinted && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusyAtt}
+                                          onClick={() => {
+                                            setRescheduleReason('Absent / No-Show');
+                                            setRescheduleCustomNote('');
+                                            setRescheduleTarget({
+                                              session: flippedSession,
+                                              couple: cp,
+                                            });
+                                          }}
+                                          className="px-2.5 py-2 border border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                          title="Couple cannot attend or no-show — move to another PMOC date or return to queue"
+                                        >
+                                          <CalendarClock className="w-3.5 h-3.5 text-amber-700" />
+                                          <span>Reschedule</span>
+                                        </button>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
                             </div>
                           );
@@ -2612,30 +2913,69 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-                                <label
-                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
-                                    !flippedCanOperateCouples ? 'cursor-default' : 'cursor-pointer'
-                                  } ${
-                                    pmcChecked
-                                      ? 'bg-sky-50 border-sky-300 text-sky-950'
-                                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={!flippedCanOperateCouples || isBusyAtt}
-                                    checked={pmcChecked}
-                                    onChange={async (e) => {
-                                      setBusyAttendanceId(cp.id);
-                                      await updateCoupleAttendance(cp.id, {
-                                        counselingAttended: e.target.checked,
-                                      });
-                                      setBusyAttendanceId(null);
-                                    }}
-                                    className="w-4 h-4 accent-sky-700"
-                                  />
-                                  <span>PMC Attended</span>
-                                </label>
+                                {(() => {
+                                  const pmoConfirmedForCouple = Boolean(att?.orientationAttended);
+                                  const pmcLockedBySchedule = !flippedAttendanceWindow.allowed;
+                                  const pmcNeedsPmoFirst = !pmoConfirmedForCouple && !pmcChecked;
+                                  const pmcDisabled =
+                                    !flippedCanOperateCouples ||
+                                    isBusyAtt ||
+                                    pmcLockedBySchedule ||
+                                    pmcNeedsPmoFirst ||
+                                    Boolean(pmcCert?.printedAt);
+
+                                  return (
+                                    <label
+                                      title={
+                                        pmcCert?.printedAt
+                                          ? 'PMC certificate already printed and released'
+                                          : pmcLockedBySchedule
+                                          ? flippedAttendanceWindow.message
+                                          : pmcNeedsPmoFirst
+                                          ? 'Confirm Morning Orientation (PMO) Attended first before checking PMC Attended'
+                                          : 'Confirm Afternoon Counseling (PMC) attendance'
+                                      }
+                                      className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-2 transition ${
+                                        pmcDisabled
+                                          ? 'cursor-not-allowed opacity-70'
+                                          : 'cursor-pointer'
+                                      } ${
+                                        pmcChecked
+                                          ? 'bg-sky-50 border-sky-300 text-sky-950'
+                                          : pmcLockedBySchedule || pmcNeedsPmoFirst
+                                          ? 'bg-slate-100 border-slate-200 text-slate-500'
+                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      {pmcLockedBySchedule && !pmcChecked ? (
+                                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                      ) : (
+                                        <input
+                                          type="checkbox"
+                                          disabled={pmcDisabled}
+                                          checked={pmcChecked}
+                                          onChange={async (e) => {
+                                            setBusyAttendanceId(cp.id);
+                                            const res = await updateCoupleAttendance(cp.id, {
+                                              counselingAttended: e.target.checked,
+                                              superAdminOverride: flippedHasSuperAdminOverride,
+                                            });
+                                            if (!res.success && res.error) {
+                                              setHubNotice({ type: 'err', text: res.error });
+                                            }
+                                            setBusyAttendanceId(null);
+                                          }}
+                                          className="w-4 h-4 accent-sky-700"
+                                        />
+                                      )}
+                                      <span>
+                                        {pmcNeedsPmoFirst && !pmcLockedBySchedule
+                                          ? 'PMC Attended (PMO First)'
+                                          : 'PMC Attended'}
+                                      </span>
+                                    </label>
+                                  );
+                                })()}
 
                                 {!isMandatory &&
                                   flippedCanMovePmc &&
@@ -3139,6 +3479,173 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         counselors={counselors}
         isSandboxMode={isEffectiveSandboxMode}
       />
+
+      {/* 1-Click Reschedule / No-Show Couple Modal */}
+      {rescheduleTarget && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reschedule Couple"
+          onClick={() => !rescheduleBusy && setRescheduleTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 bg-amber-50/70 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    Reschedule Scheduled Couple
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-700 truncate mt-0.5">
+                    {rescheduleTarget.couple.groomLabel} &amp; {rescheduleTarget.couple.brideLabel}
+                  </p>
+                  <p className="text-[11px] font-mono-tabular text-slate-500">
+                    Current: {rescheduleTarget.session.sessionCode} ·{' '}
+                    {formatDateMmDdYyyy(rescheduleTarget.session.date)} ({rescheduleTarget.session.startTime})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={rescheduleBusy}
+                onClick={() => setRescheduleTarget(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-amber-100 cursor-pointer"
+                aria-label="Close reschedule modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {/* Reason Selection */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-800">
+                  Reason for Rescheduling
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Absent / No-Show',
+                    'Cannot Attend / Conflict',
+                    'Medical / Emergency',
+                    'Requested New Date',
+                  ].map((r) => {
+                    const active = rescheduleReason === r;
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setRescheduleReason(r)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  value={rescheduleCustomNote}
+                  onChange={(e) => setRescheduleCustomNote(e.target.value)}
+                  placeholder="Optional remarks (e.g., partner on duty, typhoon, family emergency)..."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              {/* Option 1: Direct Move to Another Upcoming Session */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-800">
+                    Option 1 · Move Directly to Another Open Schedule
+                  </p>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {rescheduleCandidateSessions.length} available
+                  </span>
+                </div>
+
+                {rescheduleCandidateSessions.length === 0 ? (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-600">
+                    No other upcoming open PMOC schedules in this municipality yet. Use{' '}
+                    <strong>Return to Queue</strong> below so you can schedule them as soon as a new date is created.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {rescheduleCandidateSessions.map((target) => {
+                      const remaining = Math.max(
+                        0,
+                        target.maxCapacity - target.enrolledCoupleIds.length
+                      );
+                      return (
+                        <div
+                          key={target.id}
+                          className="p-3 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 flex items-center justify-between gap-3 transition"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 font-mono-tabular">
+                              {formatDateMmDdYyyy(target.date)} · {target.startTime} – {target.endTime}
+                            </p>
+                            <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                              {target.sessionCode} · {target.venue}
+                            </p>
+                            <p className="text-[10px] font-semibold text-emerald-700 mt-0.5">
+                              {remaining} slot{remaining === 1 ? '' : 's'} remaining ({target.enrolledCoupleIds.length}/{target.maxCapacity})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={rescheduleBusy}
+                            onClick={() => void handleConfirmReschedule(target.id)}
+                            className="px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+                          >
+                            {rescheduleBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            )}
+                            <span>Move Here</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Option 2: Return to Part 2 Queue */}
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <p className="text-xs font-bold text-slate-800">
+                  Option 2 · Return to Part 2 Completed Queue
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Removes this couple from {rescheduleTarget.session.sessionCode} and places them back in Column 1 with a <strong>Rescheduled</strong> badge until a new date is assigned. Their Live Couple Schedule updates automatically.
+                </p>
+                <button
+                  type="button"
+                  disabled={rescheduleBusy}
+                  onClick={() => void handleConfirmReschedule(null)}
+                  className="w-full py-2.5 px-3 border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-xs font-bold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {rescheduleBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <UserMinus className="w-3.5 h-3.5" />
+                  )}
+                  <span>Return to Part 2 Queue (Assign Date Later)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

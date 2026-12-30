@@ -1006,6 +1006,10 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           setLiveUpdateBanner(
             `New PMOC Schedule Assigned: ${formatDateMmDdYyyy(nextSession!.date)} · ${nextSession!.startTime} – ${nextSession!.endTime}`
           );
+        } else if (prevSig.sessionKey && !nextSig.sessionKey) {
+          setLiveUpdateBanner(
+            'Your previous PMOC session was marked for rescheduling. Your new schedule will appear here automatically once assigned.'
+          );
         } else if (prevSig.sessionKey && nextSig.sessionKey && prevSig.sessionKey !== nextSig.sessionKey) {
           setLiveUpdateBanner(
             `Schedule Updated by Office: ${formatDateMmDdYyyy(nextSession!.date)} · ${nextSession!.startTime} – ${nextSession!.endTime}`
@@ -2039,6 +2043,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
     for (const q of part2VisibleFields) {
       const val = part2Answers[q.id];
+      const isRequired = Boolean(q.required);
       const missingIdx = part2VisibleFields.findIndex((x) => x.id === q.id);
 
       if (q.type === 'address_ph_foreign') {
@@ -2046,7 +2051,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           part2Answers.__addressMeta && typeof part2Answers.__addressMeta === 'object'
             ? (part2Answers.__addressMeta as Record<string, StructuredAddressMeta | null>)
             : {};
-        const addrErr = validateStructuredAddress(metaBag[q.id], val, q.label);
+        const meta = metaBag[q.id];
+        const hasAddressInput =
+          (typeof val === 'string' && val.trim().length > 0) ||
+          Boolean(
+            meta &&
+              (meta.municipality ||
+                meta.barangay ||
+                meta.provinceOrCity ||
+                meta.foreignAddress)
+          );
+        if (!isRequired && !hasAddressInput) continue;
+        const addrErr = validateStructuredAddress(meta, val, q.label);
         if (addrErr) {
           if (missingIdx >= 0) setPart2StepIdx(missingIdx);
           setPart2Error(addrErr);
@@ -2060,8 +2076,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           part2Answers.__occupationMeta && typeof part2Answers.__occupationMeta === 'object'
             ? (part2Answers.__occupationMeta as Record<string, StructuredOccupationMeta | null>)
             : {};
+        const meta = occMetaBag[q.id];
+        const hasOccInput =
+          (typeof val === 'string' && val.trim().length > 0) ||
+          Boolean(meta && (meta.sector || meta.specificWork));
+        if (!isRequired && !hasOccInput) continue;
         const occErr = validateStructuredOccupation(
-          occMetaBag[q.id],
+          meta,
           val,
           q.label,
           q.guidedOptions
@@ -2079,8 +2100,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           part2Answers.__religionMeta && typeof part2Answers.__religionMeta === 'object'
             ? (part2Answers.__religionMeta as Record<string, StructuredReligionMeta | null>)
             : {};
+        const meta = relMetaBag[q.id];
+        const hasRelInput =
+          (typeof val === 'string' && val.trim().length > 0) ||
+          Boolean(meta && (meta.group || meta.specificReligion));
+        if (!isRequired && !hasRelInput) continue;
         const relErr = validateStructuredReligion(
-          relMetaBag[q.id],
+          meta,
           val,
           q.label,
           q.guidedOptions
@@ -2094,6 +2120,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       }
 
       if (q.type === 'likert_matrix') {
+        if (!isRequired) {
+          const parsed = parseMatrixAnswerValue(val);
+          const hasAnyMatrixEntry = Object.values(parsed).some(
+            (row) => Boolean(row?.rating?.trim()) || Boolean(row?.reason?.trim())
+          );
+          if (!hasAnyMatrixEntry) continue;
+        }
         const matrixErr = validateMatrixAnswer(q, val, q.label);
         if (matrixErr) {
           if (missingIdx >= 0) setPart2StepIdx(missingIdx);
@@ -2104,6 +2137,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       }
 
       if (isPhilippineContactField(q)) {
+        if (!isRequired && (val === undefined || val === null || String(val).trim() === '')) {
+          continue;
+        }
         const naVal = q.allowNotApplicable
           ? (q.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
           : undefined;
@@ -2121,6 +2157,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         val === null ||
         (Array.isArray(val) ? val.length === 0 : String(val).trim() === '');
       if (missing) {
+        if (!isRequired) continue;
         if (missingIdx >= 0) setPart2StepIdx(missingIdx);
         setPart2Error(`Please answer required question: "${q.label}"`);
         return;
@@ -3982,6 +4019,42 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             </div>
           )}
 
+          {/* Live Rescheduled Session Notice (automatically shown if office moved or queued couple for rescheduling) */}
+          {(couple.intake.rescheduleHistory?.length || 0) > 0 && (() => {
+            const hist = couple.intake.rescheduleHistory!;
+            const latest = hist[hist.length - 1];
+            const movedToCurrent = Boolean(
+              scheduledSession && latest.toSessionId && scheduledSession.id === latest.toSessionId
+            );
+            const waitingNewDate = !scheduledSession;
+            if (!movedToCurrent && !waitingNewDate) return null;
+            return (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-amber-950">
+                    {movedToCurrent
+                      ? 'Your PMOC Session Was Rescheduled'
+                      : 'Rescheduling in Progress'}
+                  </p>
+                  <p className="leading-relaxed text-amber-900/90">
+                    {movedToCurrent ? (
+                      <>
+                        Your previous schedule ({formatDateMmDdYyyy(latest.fromDate)}) was moved to{' '}
+                        <strong>{formatDateMmDdYyyy(scheduledSession!.date)}</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Your previous schedule ({formatDateMmDdYyyy(latest.fromDate)}) was cleared for rescheduling. Your new date and time will appear here automatically once assigned by the office.
+                      </>
+                    )}
+                    {latest.reason ? ` (${latest.reason})` : ''}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* HERO SECTION: CONFIRMED LIVE PMOC SCHEDULE OR QUEUED LIVE WAITING CARD */}
           {scheduledSession ? (
             <div className="bg-white border-2 border-emerald-400 rounded-2xl p-5 space-y-4 shadow-xs">
@@ -5342,26 +5415,37 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   type="button"
                   onClick={() => {
                     const val = part2Answers[currentQ.id];
+                    const isCurRequired = Boolean(currentQ.required);
                     if (currentQ.type === 'likert_matrix') {
-                      const matrixErr = validateMatrixAnswer(
-                        currentQ,
-                        val,
-                        getCleanApplicantLabel(currentQ.label)
+                      const parsed = parseMatrixAnswerValue(val);
+                      const hasAnyMatrixEntry = Object.values(parsed).some(
+                        (row) => Boolean(row?.rating?.trim()) || Boolean(row?.reason?.trim())
                       );
-                      if (matrixErr) {
-                        setPart2Error(matrixErr);
-                        return;
+                      if (isCurRequired || hasAnyMatrixEntry) {
+                        const matrixErr = validateMatrixAnswer(
+                          currentQ,
+                          val,
+                          getCleanApplicantLabel(currentQ.label)
+                        );
+                        if (matrixErr) {
+                          setPart2Error(matrixErr);
+                          return;
+                        }
                       }
                     } else if (isPhilippineContactField(currentQ)) {
-                      const naVal = currentQ.allowNotApplicable
-                        ? (currentQ.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
-                        : undefined;
-                      const phoneCheck = validatePhilippineMobileNumber(val, undefined, naVal);
-                      if (!phoneCheck.valid) {
-                        setPart2Error(phoneCheck.error || 'Please enter a valid 11-digit Philippine mobile number.');
-                        return;
+                      const isEmptyPhone =
+                        val === undefined || val === null || String(val).trim() === '';
+                      if (isCurRequired || !isEmptyPhone) {
+                        const naVal = currentQ.allowNotApplicable
+                          ? (currentQ.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None'
+                          : undefined;
+                        const phoneCheck = validatePhilippineMobileNumber(val, undefined, naVal);
+                        if (!phoneCheck.valid) {
+                          setPart2Error(phoneCheck.error || 'Please enter a valid 11-digit Philippine mobile number.');
+                          return;
+                        }
                       }
-                    } else if (currentQ.required) {
+                    } else if (isCurRequired) {
                       const missing =
                         val === undefined ||
                         val === null ||

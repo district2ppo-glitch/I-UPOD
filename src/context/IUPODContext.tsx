@@ -16,6 +16,7 @@ import {
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
+  CoupleRescheduleEntry,
   CoupleSessionAttendance,
   FormQuestionField,
   FormTemplate,
@@ -137,6 +138,7 @@ import {
 } from '../utils/bannerNoticeUtils';
 import {
   countUpcomingApprovedSessionsForMunicipality,
+  evaluateSessionAttendanceWindow,
   getLocalTodayIso,
   isPastDateIso,
   resolveAutoSessionTrack,
@@ -539,6 +541,12 @@ interface IUPODContextValue {
   ) => Promise<{ success: boolean; error?: string }>;
   enrollCoupleInSession: (sessionId: string, coupleId: string) => Promise<void>;
   unenrollCoupleFromSession: (sessionId: string, coupleId: string) => Promise<void>;
+  rescheduleCoupleSession: (params: {
+    fromSessionId: string;
+    coupleId: string;
+    targetSessionId?: string | null;
+    reason: string;
+  }) => Promise<{ success: boolean; mode?: 'moved' | 'returned_to_queue'; error?: string }>;
 
   // Certificate, Office Guide & Attendance actions
   updateMunicipalityLogo: (municipalityId: string, logoUrl: string | undefined) => Promise<{ success: boolean; error?: string }>;
@@ -554,6 +562,7 @@ interface IUPODContextValue {
       counselingAssigned?: boolean;
       counselingAttended?: boolean;
       attendanceNotes?: string;
+      superAdminOverride?: boolean;
     }
   ) => Promise<{ success: boolean; couple?: CoupleRecord; error?: string }>;
   issueCoupleCertificate: (
@@ -4917,6 +4926,161 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAllCouples((prev) => prev.map((c) => (c.id === coupleId ? updatedCouple : c)));
   };
 
+  const rescheduleCoupleSession = async (params: {
+    fromSessionId: string;
+    coupleId: string;
+    targetSessionId?: string | null;
+    reason: string;
+  }): Promise<{ success: boolean; mode?: 'moved' | 'returned_to_queue'; error?: string }> => {
+    if (isViewOnly || !currentUser) {
+      return {
+        success: false,
+        error: 'Only Municipal Encoder, Municipal Assistant, or Super Admin can reschedule couples.',
+      };
+    }
+    const fromSession = allSessions.find((s) => s.id === params.fromSessionId);
+    const couple = allCouples.find((c) => c.id === params.coupleId);
+    if (!fromSession || !couple) {
+      return { success: false, error: 'Session or couple record not found.' };
+    }
+    const muni = municipalities.find((m) => m.id === fromSession.municipalityId) || null;
+    if (!isSuperAdmin && !userCoversMunicipality(currentUser, muni)) {
+      return { success: false, error: 'You are not assigned to this municipality.' };
+    }
+
+    const pmoPrinted = Boolean(
+      couple.orientationCertificate &&
+        !couple.orientationCertificate.revokedAt &&
+        couple.orientationCertificate.printedAt
+    );
+    const pmcPrinted = Boolean(
+      couple.counselingCertificate &&
+        !couple.counselingCertificate.revokedAt &&
+        couple.counselingCertificate.printedAt
+    );
+    if (pmoPrinted || pmcPrinted) {
+      return {
+        success: false,
+        error: 'Cannot reschedule a couple whose PMOC certificate has already been printed and released.',
+      };
+    }
+
+    const cleanReason = params.reason.trim() || 'Unable to attend scheduled PMOC session';
+    const nowIso = new Date().toISOString();
+    const targetSession = params.targetSessionId
+      ? allSessions.find((s) => s.id === params.targetSessionId) || null
+      : null;
+
+    if (params.targetSessionId) {
+      if (!targetSession) {
+        return { success: false, error: 'Selected new PMOC schedule was not found.' };
+      }
+      if (targetSession.id === fromSession.id) {
+        return { success: false, error: 'Couple is already enrolled in that PMOC schedule.' };
+      }
+      if (targetSession.municipalityId !== fromSession.municipalityId) {
+        return { success: false, error: 'Target schedule must belong to the same municipality.' };
+      }
+      if (Boolean(targetSession.isSandbox) !== Boolean(fromSession.isSandbox)) {
+        return { success: false, error: 'Cannot move between Live and Sandbox schedules.' };
+      }
+      if (targetSession.status === 'Cancelled') {
+        return { success: false, error: 'Cannot reschedule into a cancelled session.' };
+      }
+      if (
+        !targetSession.enrolledCoupleIds.includes(couple.id) &&
+        targetSession.enrolledCoupleIds.length >= targetSession.maxCapacity
+      ) {
+        return {
+          success: false,
+          error: `${targetSession.sessionCode} is already at full capacity (${targetSession.maxCapacity} couples).`,
+        };
+      }
+    }
+
+    const nextFromIds = fromSession.enrolledCoupleIds.filter((id) => id !== couple.id);
+    const updatedFromSession: PMOCSession = {
+      ...fromSession,
+      enrolledCoupleIds: nextFromIds,
+      track: resolveAutoSessionTrack(fromSession.date, nextFromIds, allCouples),
+    };
+
+    const updatedTargetSession: PMOCSession | null = targetSession
+      ? (() => {
+          const nextToIds = targetSession.enrolledCoupleIds.includes(couple.id)
+            ? targetSession.enrolledCoupleIds
+            : [...targetSession.enrolledCoupleIds, couple.id];
+          return {
+            ...targetSession,
+            enrolledCoupleIds: nextToIds,
+            track: resolveAutoSessionTrack(targetSession.date, nextToIds, allCouples),
+          };
+        })()
+      : null;
+
+    const historyEntry: CoupleRescheduleEntry = {
+      fromSessionId: fromSession.id,
+      fromSessionCode: fromSession.sessionCode,
+      fromDate: fromSession.date,
+      toSessionId: updatedTargetSession?.id,
+      toSessionCode: updatedTargetSession?.sessionCode,
+      toDate: updatedTargetSession?.date,
+      reason: cleanReason,
+      rescheduledBy: currentUser.name || 'Municipal Staff',
+      rescheduledAt: nowIso,
+    };
+
+    const prevAtt = couple.intake.sessionAttendance;
+    const resetAttendance: CoupleSessionAttendance = {
+      orientationAttended: false,
+      orientationAttendedAt: undefined,
+      orientationVerifiedBy: undefined,
+      counselingAssigned: prevAtt?.counselingAssigned,
+      counselingAttended: false,
+      counselingAttendedAt: undefined,
+      counselingVerifiedBy: undefined,
+      attendanceNotes: prevAtt?.attendanceNotes,
+    };
+
+    const updatedCouple: CoupleRecord = {
+      ...couple,
+      scheduledSessionId: updatedTargetSession?.id,
+      status: updatedTargetSession ? 'Scheduled' : 'Verified & Ready',
+      intake: {
+        ...couple.intake,
+        sessionAttendance: resetAttendance,
+        rescheduleHistory: [...(couple.intake.rescheduleHistory || []), historyEntry],
+      },
+      updatedAt: nowIso,
+    };
+
+    const saves: Array<Promise<{ error?: string }>> = [
+      upsertSessionRemote(updatedFromSession),
+      upsertCoupleRemote(updatedCouple),
+    ];
+    if (updatedTargetSession) {
+      saves.push(upsertSessionRemote(updatedTargetSession));
+    }
+    const results = await Promise.all(saves);
+    const firstErr = results.find((r) => r.error)?.error;
+    if (firstErr) {
+      return { success: false, error: firstErr };
+    }
+
+    setAllSessions((prev) =>
+      prev.map((s) => {
+        if (s.id === updatedFromSession.id) return updatedFromSession;
+        if (updatedTargetSession && s.id === updatedTargetSession.id) return updatedTargetSession;
+        return s;
+      })
+    );
+    setAllCouples((prev) => prev.map((c) => (c.id === couple.id ? updatedCouple : c)));
+    return {
+      success: true,
+      mode: updatedTargetSession ? 'moved' : 'returned_to_queue',
+    };
+  };
+
   const updateMunicipalityLogo = async (municipalityId: string, logoUrl: string | undefined) => {
     return updateMunicipality(municipalityId, { logoUrl });
   };
@@ -4952,6 +5116,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       counselingAssigned?: boolean;
       counselingAttended?: boolean;
       attendanceNotes?: string;
+      superAdminOverride?: boolean;
     }
   ) => {
     if (isViewOnly) {
@@ -4967,17 +5132,81 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, error: 'You are not assigned to this couple’s municipality.' };
     }
 
-    const nowIso = new Date().toISOString();
-    const verifier = currentUser?.name || 'Municipal Staff';
     const prev: CoupleSessionAttendance = couple.intake.sessionAttendance || {
       orientationAttended: false,
       counselingAttended: false,
     };
 
+    const togglingAttendanceCheck =
+      patch.orientationAttended !== undefined || patch.counselingAttended !== undefined;
+
+    if (togglingAttendanceCheck) {
+      const assignedSession =
+        allSessions.find((s) => s.id === couple.scheduledSessionId) ||
+        allSessions.find((s) => s.enrolledCoupleIds.includes(couple.id)) ||
+        null;
+      const windowEval = evaluateSessionAttendanceWindow(assignedSession, {
+        isSandbox: Boolean(
+          couple.isSandbox ||
+            assignedSession?.isSandbox ||
+            isMunicipalityInSandbox(couple.municipalityId)
+        ),
+        superAdminOverride: Boolean(isSuperAdmin && patch.superAdminOverride),
+      });
+      if (!windowEval.allowed) {
+        return { success: false, error: windowEval.message };
+      }
+    }
+
+    const pmoPrinted = Boolean(
+      couple.orientationCertificate &&
+        !couple.orientationCertificate.revokedAt &&
+        couple.orientationCertificate.printedAt
+    );
+    const pmcPrinted = Boolean(
+      couple.counselingCertificate &&
+        !couple.counselingCertificate.revokedAt &&
+        couple.counselingCertificate.printedAt
+    );
+
+    if (patch.orientationAttended === false && pmoPrinted) {
+      return {
+        success: false,
+        error: 'Cannot uncheck PMO Attended after the PMO certificate has already been printed.',
+      };
+    }
+    if (patch.counselingAttended === false && pmcPrinted) {
+      return {
+        success: false,
+        error: 'Cannot uncheck PMC Attended after the PMC certificate has already been printed.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const verifier = currentUser?.name || 'Municipal Staff';
+
     const nextOrientation =
       patch.orientationAttended !== undefined ? patch.orientationAttended : prev.orientationAttended;
-    const nextCounseling =
+    let nextCounseling =
       patch.counselingAttended !== undefined ? patch.counselingAttended : prev.counselingAttended;
+
+    // Enforce PMO Attended before PMC Attended
+    if (patch.counselingAttended === true && !nextOrientation) {
+      return {
+        success: false,
+        error: 'Confirm Morning Orientation (PMO) Attended first before checking Afternoon Counseling (PMC) Attended.',
+      };
+    }
+    if (patch.orientationAttended === false && nextCounseling) {
+      if (pmcPrinted) {
+        return {
+          success: false,
+          error: 'Cannot uncheck PMO Attended because the Afternoon Counseling (PMC) certificate is already printed.',
+        };
+      }
+      nextCounseling = false;
+    }
+
     const nextCounselingAssigned =
       patch.counselingAssigned !== undefined
         ? patch.counselingAssigned
@@ -5003,13 +5232,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       counselingAssigned: nextCounselingAssigned,
       counselingAttended: nextCounseling,
       counselingAttendedAt:
-        patch.counselingAttended !== undefined
+        patch.counselingAttended !== undefined || (patch.orientationAttended === false && !nextCounseling)
           ? nextCounseling
             ? nowIso
             : undefined
           : prev.counselingAttendedAt,
       counselingVerifiedBy:
-        patch.counselingAttended !== undefined
+        patch.counselingAttended !== undefined || (patch.orientationAttended === false && !nextCounseling)
           ? nextCounseling
             ? verifier
             : undefined
@@ -6021,6 +6250,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         removeCounselorFromSession,
         enrollCoupleInSession,
         unenrollCoupleFromSession,
+        rescheduleCoupleSession,
         updateMunicipalityLogo,
         updateCertificateDesign,
         updateMunicipalityApplicantGuide,

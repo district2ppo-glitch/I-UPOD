@@ -204,7 +204,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
         return {
           ...f,
           stage: stg,
-          required: true,
+          required: Boolean(f.required),
           label: f.label.trim() || `Untitled Question ${idx + 1}`,
           mustMatchPartner:
             stg === 'part1_pre_intake' && f.audience === 'both' ? f.mustMatchPartner : false,

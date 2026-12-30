@@ -474,6 +474,18 @@ export interface CoupleSessionAttendance {
   attendanceNotes?: string;
 }
 
+export interface CoupleRescheduleEntry {
+  fromSessionId: string;
+  fromSessionCode: string;
+  fromDate: string;
+  toSessionId?: string;
+  toSessionCode?: string;
+  toDate?: string;
+  reason: string;
+  rescheduledBy: string;
+  rescheduledAt: string;
+}
+
 export interface CoupleIntakeSubmission {
   groomName?: string;
   brideName?: string;
@@ -498,6 +510,8 @@ export interface CoupleIntakeSubmission {
   part2BrideAnswers?: Record<string, any>;
   // Session attendance verified by Encoder or Assistant before certificate issuance
   sessionAttendance?: CoupleSessionAttendance;
+  // Audit trail of missed / rescheduled sessions (also visible as live update on couple phone)
+  rescheduleHistory?: CoupleRescheduleEntry[];
 }
 
 export type CertificateType = 'orientation' | 'counseling';
