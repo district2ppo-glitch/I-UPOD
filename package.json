@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@aivangogh/ph-address": "^2026.2.4",
+    "@remixicon/react": "^4.9.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/canvas-confetti": "^1.9.0",

@@ -22,7 +22,6 @@ import { IupodOfficialLogo } from './IupodOfficialLogo';
 
 export type AppTab =
   | 'statistics'
-  | 'form_builder'
   | 'couples'
   | 'pmoc_hub'
   | 'certificates_released'
@@ -32,7 +31,6 @@ export type AppTab =
   | 'counselors'
   | 'certificates'
   | 'assistant_access'
-  | 'staff_assignments'
   | 'reminders'
   | 'facts_almanac'
   | 'monitoring'
@@ -158,11 +156,6 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: true,
     },
     {
-      id: 'form_builder',
-      label: 'Form Builder',
-      visible: isSuperAdmin,
-    },
-    {
       id: 'couples',
       label: 'Couple Pending',
       visible: true,
@@ -198,7 +191,7 @@ export function useVisibleNavItems(): DockNavItem[] {
     },
     {
       id: 'consolidated_reports',
-      label: 'Reports',
+      label: isSuperAdmin ? 'Reports & Forms' : 'Reports',
       visible: true,
     },
     {
@@ -227,11 +220,6 @@ export function useVisibleNavItems(): DockNavItem[] {
       visible: isMunicipalEncoder,
     },
     {
-      id: 'staff_assignments',
-      label: 'Staff Assignments',
-      visible: isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor,
-    },
-    {
       id: 'reminders',
       label: 'Reminders',
       visible: canManageBannerNotices,
@@ -248,16 +236,19 @@ export function useVisibleNavItems(): DockNavItem[] {
     },
     {
       id: 'admin_setup',
-      label: 'Municipalities & Staff',
-      visible: isSuperAdmin,
-      badgeCount: pendingGoLiveRequestsCount > 0 ? pendingGoLiveRequestsCount : undefined,
+      label: isSuperAdmin ? 'Municipalities & Staff' : 'Staff Assignments',
+      visible: isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor,
+      badgeCount:
+        isSuperAdmin && pendingGoLiveRequestsCount > 0
+          ? pendingGoLiveRequestsCount
+          : undefined,
       badgeTitle:
-        pendingGoLiveRequestsCount > 0
+        isSuperAdmin && pendingGoLiveRequestsCount > 0
           ? `${pendingGoLiveRequestsCount} pending Go-Live ${
               pendingGoLiveRequestsCount === 1 ? 'request' : 'requests'
             }`
           : undefined,
-      badgeUrgent: pendingGoLiveRequestsCount > 0,
+      badgeUrgent: isSuperAdmin && pendingGoLiveRequestsCount > 0,
     },
   ];
 

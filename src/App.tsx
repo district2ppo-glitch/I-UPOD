@@ -28,9 +28,6 @@ const CertificateVerificationPortal = lazy(() =>
 const StatisticsDashboard = lazy(() =>
   import('./components/StatisticsDashboard').then((m) => ({ default: m.StatisticsDashboard }))
 );
-const FormBuilder = lazy(() =>
-  import('./components/FormBuilder').then((m) => ({ default: m.FormBuilder }))
-);
 const CouplesAndResolver = lazy(() =>
   import('./components/CouplesAndResolver').then((m) => ({ default: m.CouplesAndResolver }))
 );
@@ -162,7 +159,6 @@ function useSystemPrefersDark(): boolean {
 
 const TAB_ORDER: AppTab[] = [
   'statistics',
-  'form_builder',
   'couples',
   'pmoc_hub',
   'certificates_released',
@@ -172,7 +168,6 @@ const TAB_ORDER: AppTab[] = [
   'counselors',
   'certificates',
   'assistant_access',
-  'staff_assignments',
   'reminders',
   'facts_almanac',
   'monitoring',
@@ -1331,10 +1326,6 @@ function MainShell() {
               <Suspense fallback={<LazyViewFallback />}>
                 {currentTab === 'statistics' && <StatisticsDashboard />}
 
-                {currentTab === 'form_builder' && isSuperAdmin && (
-                  <FormBuilder onGoToCouples={() => handleSelectTab('couples')} />
-                )}
-
                 {currentTab === 'couples' && (
                   <CouplesAndResolver
                     onOpenPhoneSimulator={(code, party, kioskMode) =>
@@ -1383,7 +1374,9 @@ function MainShell() {
                   />
                 )}
 
-                {currentTab === 'consolidated_reports' && <ConsolidatedReportsTab />}
+                {currentTab === 'consolidated_reports' && (
+                  <ConsolidatedReportsTab onGoToCouples={() => handleSelectTab('couples')} />
+                )}
 
                 {currentTab === 'schedules' && <MunicipalScheduler />}
 
@@ -1404,11 +1397,6 @@ function MainShell() {
                   <MunicipalAssistantManager />
                 )}
 
-                {currentTab === 'staff_assignments' &&
-                  (isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
-                    <StaffAssignmentsConsole />
-                  )}
-
                 {currentTab === 'reminders' && canManageBannerNotices && (
                   <StaffRemindersConsole />
                 )}
@@ -1421,9 +1409,12 @@ function MainShell() {
                   <SuperAdminMonitoringTab />
                 )}
 
-                {currentTab === 'admin_setup' && isSuperAdmin && (
-                  <SuperAdminConsole initialTab={adminInitialTab} />
-                )}
+                {currentTab === 'admin_setup' &&
+                  (isSuperAdmin ? (
+                    <SuperAdminConsole initialTab={adminInitialTab} />
+                  ) : isProvinceManager || isEffectiveDistrictSupervisor ? (
+                    <StaffAssignmentsConsole />
+                  ) : null)}
               </Suspense>
             </TransformerPage>
           </AnimatePresence>

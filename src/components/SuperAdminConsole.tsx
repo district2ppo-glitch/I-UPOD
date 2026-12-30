@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { ILOILO_MUNICIPALITY_CATALOG } from '../data/iloiloPresets';
@@ -23,6 +23,10 @@ import {
   userHasProvinceWideScope,
 } from '../utils/staffScopeUtils';
 import { DistrictSandboxControlPanel } from './DistrictSandboxControlPanel';
+
+const StaffAssignmentsConsole = lazy(() =>
+  import('./StaffAssignmentsConsole').then((m) => ({ default: m.StaffAssignmentsConsole }))
+);
 import {
   Building2,
   UserPlus,
@@ -47,11 +51,18 @@ import {
   Copy,
   Check,
   Lock,
+  Loader2,
   FlaskConical,
   Cake,
 } from 'lucide-react';
 
-export type AdminSectionTab = 'staff' | 'municipalities' | 'districts' | 'sandbox' | 'system';
+export type AdminSectionTab =
+  | 'staff'
+  | 'assignments'
+  | 'municipalities'
+  | 'districts'
+  | 'sandbox'
+  | 'system';
 
 const DISTRICTS_ONLY = ILOILO_DISTRICT_LIST.filter((d) => d !== 'All Districts');
 
@@ -139,6 +150,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
     municipalities,
     users,
     liveRequests,
+    temporaryAssignments,
+    counselorLendings,
     isMunicipalityInSandbox,
     superAdminIconUrl,
     updateSuperAdminIcon,
@@ -740,6 +753,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
     setCheckingDb(false);
   };
 
+  const activeAssignmentsCount = temporaryAssignments.length + counselorLendings.length;
+
   const navTabs: Array<{
     id: AdminSectionTab;
     label: string;
@@ -747,6 +762,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
     Icon: React.FC<{ className?: string }>;
   }> = [
     { id: 'staff', label: 'Staff Pool', count: staffAccounts.length, Icon: Users },
+    {
+      id: 'assignments',
+      label: 'Staff Assignments',
+      count: activeAssignmentsCount > 0 ? activeAssignmentsCount : undefined,
+      Icon: UserPlus,
+    },
     { id: 'municipalities', label: 'Municipalities', count: municipalities.length, Icon: Building2 },
     { id: 'districts', label: 'District Coverage', count: DISTRICTS_ONLY.length, Icon: Compass },
     {
@@ -2528,6 +2549,22 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
             })}
           </div>
         </div>
+      )}
+
+      {/* =====================================================================
+          TAB: STAFF ASSIGNMENTS & COUNSELOR LENDING
+         ===================================================================== */}
+      {activeTab === 'assignments' && (
+        <Suspense
+          fallback={
+            <div className="min-h-[35vh] flex flex-col items-center justify-center gap-2.5 p-8 text-slate-600 bg-white border border-slate-200 rounded-xl">
+              <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+              <span className="text-sm font-medium">Loading Staff Assignments...</span>
+            </div>
+          }
+        >
+          <StaffAssignmentsConsole />
+        </Suspense>
       )}
 
       {/* =====================================================================

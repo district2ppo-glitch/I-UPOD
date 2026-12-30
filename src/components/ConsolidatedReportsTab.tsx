@@ -1,10 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
 import { CustomReportsBuilderPanel } from './CustomReportsBuilderPanel';
-import { Building2, FileSpreadsheet, MapPin, PenTool } from 'lucide-react';
+import { Building2, FileSpreadsheet, FileText, Loader2, MapPin, PenTool } from 'lucide-react';
 
-export const ConsolidatedReportsTab: React.FC = () => {
+const FormBuilder = lazy(() =>
+  import('./FormBuilder').then((m) => ({ default: m.FormBuilder }))
+);
+
+interface ConsolidatedReportsTabProps {
+  onGoToCouples?: () => void;
+}
+
+export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
+  onGoToCouples,
+}) => {
   const {
     currentUser,
     municipalities,
@@ -31,7 +41,11 @@ export const ConsolidatedReportsTab: React.FC = () => {
     saveCustomReportLibrary,
   } = useIUPOD();
 
-  const [reportViewMode, setReportViewMode] = useState<'standard' | 'custom_builder'>('standard');
+  const [reportViewMode, setReportViewMode] = useState<
+    'standard' | 'custom_builder' | 'form_builder'
+  >('standard');
+  const activeSection =
+    reportViewMode === 'form_builder' && !isSuperAdmin ? 'standard' : reportViewMode;
 
   const hasMultiMuniScope =
     isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor;
@@ -189,14 +203,14 @@ export const ConsolidatedReportsTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Sub-Tab Switcher: Standard Official Report vs Custom Formatted Reports & Formula Builder */}
+      {/* Section Switcher: Official Report, Custom Reports & Format Builder, and Form Builder (Super Admin) */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2.5 shadow-2xs">
         <div className="inline-flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setReportViewMode('standard')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
-              reportViewMode === 'standard'
+              activeSection === 'standard'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
@@ -208,7 +222,7 @@ export const ConsolidatedReportsTab: React.FC = () => {
             type="button"
             onClick={() => setReportViewMode('custom_builder')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
-              reportViewMode === 'custom_builder'
+              activeSection === 'custom_builder'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
@@ -218,18 +232,34 @@ export const ConsolidatedReportsTab: React.FC = () => {
               {isSuperAdmin ? 'Custom Reports & Format Builder' : 'Custom Reports'}
             </span>
           </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setReportViewMode('form_builder')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
+                activeSection === 'form_builder'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="w-4 h-4" />
+              <span>Form Builder</span>
+            </button>
+          )}
         </div>
 
         <span className="text-[11px] text-slate-500 px-2">
-          {reportViewMode === 'standard'
+          {activeSection === 'standard'
             ? 'Standard PPO/POPCOM monthly, semi-annual & yearly consolidation'
-            : isSuperAdmin
-            ? 'Super Admin Builder: drag/resize Part 1 tables, Municipality comparisons & live formulas'
-            : 'Custom multi-page formats auto-computed for your scope & period'}
+            : activeSection === 'custom_builder'
+            ? isSuperAdmin
+              ? 'Super Admin Builder: drag/resize Part 1 tables, Municipality comparisons & live formulas'
+              : 'Custom multi-page formats auto-computed for your scope & period'
+            : 'Configure Part 1 & Part 2 questionnaire fields, logic, and report groupings'}
         </span>
       </div>
 
-      {reportViewMode === 'standard' ? (
+      {activeSection === 'standard' ? (
         <OfficialPMOCReportModal
           inline
           scopeControls={scopeControls}
@@ -248,7 +278,7 @@ export const ConsolidatedReportsTab: React.FC = () => {
           preparedByRole={preparedByRole}
           isSandboxMode={isEffectiveSandboxMode}
         />
-      ) : (
+      ) : activeSection === 'custom_builder' ? (
         <CustomReportsBuilderPanel
           scopeControls={scopeControls}
           scopedMunicipalities={scopedMunicipalities}
@@ -268,6 +298,17 @@ export const ConsolidatedReportsTab: React.FC = () => {
           savedLibrary={customReportLibrary}
           onSaveLibrary={saveCustomReportLibrary}
         />
+      ) : (
+        <Suspense
+          fallback={
+            <div className="min-h-[35vh] flex flex-col items-center justify-center gap-2.5 p-8 text-slate-600 bg-white border border-slate-200 rounded-2xl">
+              <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+              <span className="text-sm font-medium">Loading Form Builder...</span>
+            </div>
+          }
+        >
+          <FormBuilder onGoToCouples={onGoToCouples || (() => {})} />
+        </Suspense>
       )}
     </div>
   );

@@ -12,12 +12,10 @@ import {
   ClipboardCheck,
   FileBadge2,
   FileSpreadsheet,
-  FileText,
   ListChecks,
   Megaphone,
   UserCheck,
   UserCog,
-  UserPlus,
   Users,
 } from 'lucide-react';
 
@@ -35,7 +33,6 @@ const TAB_ICONS: Record<
   React.ComponentType<{ className?: string; style?: React.CSSProperties }>
 > = {
   statistics: BarChart3,
-  form_builder: FileText,
   couples: Users,
   pmoc_hub: ClipboardCheck,
   certificates_released: FileBadge2,
@@ -45,7 +42,6 @@ const TAB_ICONS: Record<
   counselors: UserCheck,
   certificates: Award,
   assistant_access: UserCog,
-  staff_assignments: UserPlus,
   reminders: Megaphone,
   facts_almanac: BookOpen,
   monitoring: Activity,
