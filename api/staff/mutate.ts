@@ -926,12 +926,37 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'upsertAppBranding') {
       const deny = requireRoles(actor, ['super_admin']);
       if (deny) return respond({ error: deny }, 403);
+      const { data: existingRow } = await admin
+        .from('questionnaire_configs')
+        .select('categories')
+        .eq('id', 'app_branding')
+        .maybeSingle();
+      const prevCategories =
+        existingRow?.categories && typeof existingRow.categories === 'object'
+          ? existingRow.categories
+          : {};
+      const nextIconUrl =
+        payload && 'superAdminIconUrl' in payload
+          ? payload.superAdminIconUrl || null
+          : prevCategories.superAdminIconUrl ?? null;
+      const nextPublicDashboard =
+        payload && 'publicDashboard' in payload
+          ? {
+              enabled: Boolean(payload.publicDashboard?.enabled),
+              showLoginButton: payload.publicDashboard?.showLoginButton !== false,
+              updatedAt: new Date().toISOString(),
+              updatedBy: actor.name || 'Super Admin',
+            }
+          : prevCategories.publicDashboard ?? { enabled: false, showLoginButton: true };
+
       const { error } = await admin.from('questionnaire_configs').upsert(
         {
           id: 'app_branding',
           categories: {
+            ...prevCategories,
             isAppBranding: true,
-            superAdminIconUrl: payload?.superAdminIconUrl || null,
+            superAdminIconUrl: nextIconUrl,
+            publicDashboard: nextPublicDashboard,
           },
           updated_at: new Date().toISOString(),
         },

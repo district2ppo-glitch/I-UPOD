@@ -44,6 +44,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  GripVertical,
   Layers,
   Loader2,
   Minus,
@@ -276,7 +277,10 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
     }));
   };
 
-  const handleAddBlock = (kind: ReportCanvasBlockKind) => {
+  const handleAddBlock = (
+    kind: ReportCanvasBlockKind,
+    dropPos?: { xPct: number; yPct: number }
+  ) => {
     const id = `blk_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const firstQ = part1Questions[0];
     const base: ReportCanvasBlock = {
@@ -408,6 +412,16 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
         wPct: 90,
         hPct: 0.4,
         bgColor: '#0f172a',
+      };
+    }
+
+    if (dropPos) {
+      const targetX = Math.max(0, Math.min(100 - created.wPct, dropPos.xPct - created.wPct / 2));
+      const targetY = Math.max(0, Math.min(100 - created.hPct, dropPos.yPct - created.hPct / 2));
+      created = {
+        ...created,
+        xPct: Number(targetX.toFixed(1)),
+        yPct: Number(targetY.toFixed(1)),
       };
     }
 
@@ -957,98 +971,122 @@ export const CustomReportsBuilderPanel: React.FC<CustomReportsBuilderPanelProps>
               </div>
             </div>
 
-            {/* Add Movable Blocks Palette */}
+            {/* Draggable Block Palette (Drag directly onto paper grid OR click to add) */}
             <div className="space-y-1.5">
-              <p className="font-bold text-slate-900 uppercase text-[10.5px] tracking-wider">
-                Drop Movable Blocks
-              </p>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('part1_question_table')}
-                className="w-full px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-950 font-bold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Sparkles className="w-4 h-4 text-teal-700 shrink-0" />
-                <span>+ Part 1 Question Table</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('municipality_breakdown_table')}
-                className="w-full px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-950 font-bold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Building2 className="w-4 h-4 text-blue-700 shrink-0" />
-                <span>+ Municipality Table</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('formula_box')}
-                className="w-full px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 font-bold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Calculator className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>+ Auto-Formula KPI Box</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('crosstab_table')}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-semibold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Table2 className="w-4 h-4 text-slate-600 shrink-0" />
-                <span>+ Part 1 Standard Crosstab</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('indicator_table')}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-semibold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Table2 className="w-4 h-4 text-slate-600 shrink-0" />
-                <span>+ Part 1 Counts / Summary</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddBlock('custom_table')}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-semibold flex items-center gap-2 cursor-pointer text-left"
-              >
-                <Calculator className="w-4 h-4 text-indigo-600 shrink-0" />
-                <span>+ Custom Formula Grid</span>
-              </button>
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleAddBlock('text')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Type className="w-3.5 h-3.5" />
-                  <span>Text</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddBlock('logo')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>Seal</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddBlock('divider')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                  <span>Line</span>
-                </button>
+              <div className="flex items-center justify-between gap-1">
+                <p className="font-bold text-slate-900 uppercase text-[10.5px] tracking-wider">
+                  Drag Onto Grid (or Click)
+                </p>
+                <span className="text-[10px] font-semibold text-indigo-700">Freeform</span>
               </div>
+              {(
+                [
+                  {
+                    kind: 'part1_question_table' as ReportCanvasBlockKind,
+                    label: 'Part 1 Question Table',
+                    cls: 'bg-teal-50 hover:bg-teal-100 border-teal-200 text-teal-950 font-bold',
+                    Icon: Sparkles,
+                    iconCls: 'text-teal-700',
+                  },
+                  {
+                    kind: 'municipality_breakdown_table' as ReportCanvasBlockKind,
+                    label: 'Municipality Table',
+                    cls: 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-950 font-bold',
+                    Icon: Building2,
+                    iconCls: 'text-blue-700',
+                  },
+                  {
+                    kind: 'formula_box' as ReportCanvasBlockKind,
+                    label: 'Auto-Formula KPI Box',
+                    cls: 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-950 font-bold',
+                    Icon: Calculator,
+                    iconCls: 'text-amber-700',
+                  },
+                  {
+                    kind: 'crosstab_table' as ReportCanvasBlockKind,
+                    label: 'Part 1 Standard Crosstab',
+                    cls: 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800 font-semibold',
+                    Icon: Table2,
+                    iconCls: 'text-slate-600',
+                  },
+                  {
+                    kind: 'indicator_table' as ReportCanvasBlockKind,
+                    label: 'Part 1 Counts / Summary',
+                    cls: 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800 font-semibold',
+                    Icon: Table2,
+                    iconCls: 'text-slate-600',
+                  },
+                  {
+                    kind: 'custom_table' as ReportCanvasBlockKind,
+                    label: 'Custom Formula Grid',
+                    cls: 'bg-indigo-50/70 hover:bg-indigo-100 border-indigo-200 text-indigo-950 font-bold',
+                    Icon: Calculator,
+                    iconCls: 'text-indigo-600',
+                  },
+                ] as const
+              ).map(({ kind, label, cls, Icon, iconCls }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-iupod-report-block', `report-block:${kind}`);
+                    e.dataTransfer.setData('text/plain', `report-block:${kind}`);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={() => handleAddBlock(kind)}
+                  title="Drag directly onto any position on the report grid, or click to add"
+                  className={`w-full px-2.5 py-2 rounded-xl border flex items-center gap-2 cursor-grab active:cursor-grabbing text-left transition ${cls}`}
+                >
+                  <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <Icon className={`w-4 h-4 shrink-0 ${iconCls}`} />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                {(
+                  [
+                    { kind: 'text' as ReportCanvasBlockKind, label: 'Text', Icon: Type },
+                    { kind: 'logo' as ReportCanvasBlockKind, label: 'Seal', Icon: Shield },
+                    { kind: 'divider' as ReportCanvasBlockKind, label: 'Line', Icon: Minus },
+                  ] as const
+                ).map(({ kind, label, Icon }) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-iupod-report-block', `report-block:${kind}`);
+                      e.dataTransfer.setData('text/plain', `report-block:${kind}`);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => handleAddBlock(kind)}
+                    title={`Drag ${label} onto the report grid or click to add`}
+                    className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center justify-center gap-1 cursor-grab active:cursor-grabbing"
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10.5px] text-slate-500 leading-snug pt-1">
+                Tip: Drag any block straight onto the grid, double-click Text on the paper to edit inline, or use arrow keys to nudge.
+              </p>
             </div>
           </div>
 
-          {/* CENTER: Interactive Drag & Resize Canvas */}
+          {/* CENTER: Interactive Drag & Resize Canvas (Certificate-Style Format Grid) */}
           <div className="xl:col-span-6 bg-slate-100 border border-slate-200 rounded-2xl p-3 overflow-x-auto">
             <ReportTemplateCanvas
               template={activeTemplate}
               report={reportData}
               singleMunicipality={singleMuni}
               activePageIndex={safePageIndex}
+              readOnly={false}
               selectedBlockId={selectedBlockId}
               onSelectBlock={setSelectedBlockId}
               onUpdateBlock={handleUpdateBlock}
+              onDropNewBlock={(kind, xPct, yPct) => handleAddBlock(kind, { xPct, yPct })}
             />
           </div>
 

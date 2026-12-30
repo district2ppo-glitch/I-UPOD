@@ -17,6 +17,7 @@ import {
   isMatrixAnswerObject,
   parseMatrixAnswerValue,
 } from '../utils/pmocUtils';
+import { isQuestionIncludedInDashboard } from '../utils/dashboardPrivacyUtils';
 import {
   StructuredAddressMeta,
   getAddressAnalyticsLabels,
@@ -300,18 +301,18 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
     return ids;
   }, [couples]);
 
-  // Prioritize the exact up-to-date activeForm Part 1 Intake questions only
-  // (Part 2 Supervised Exam questions stay confidential outside the dashboard analytics list).
+  // Show all Part 1 & Part 2 questions explicitly enabled via Form Builder's "Include in Dashboard"
+  // checkbox (protected PII fields are always excluded automatically).
   const allQuestions = useMemo(() => {
     const map = new Map<string, FormQuestionField>();
     for (const f of activeForm.fields) {
-      if ((f.stage || 'part1_pre_intake') === 'part2_office_exam') continue;
+      if (!isQuestionIncludedInDashboard(f)) continue;
       map.set(f.id, f);
     }
     for (const tmpl of forms) {
       if (tmpl.id === activeForm.id) continue;
       for (const f of tmpl.fields) {
-        if ((f.stage || 'part1_pre_intake') === 'part2_office_exam') continue;
+        if (!isQuestionIncludedInDashboard(f)) continue;
         if (!map.has(f.id) && answeredFieldIds.has(f.id)) {
           map.set(f.id, f);
         }
@@ -1210,8 +1211,8 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {answeredCount > 0
-              ? `${answeredCount} of ${allQuestions.length} form questions have recorded answers in ${scopeLabel}.`
-              : `No question answers recorded in ${scopeLabel} yet.`}
+              ? `${answeredCount} of ${allQuestions.length} dashboard-enabled Part 1 & Part 2 questions have recorded answers in ${scopeLabel} (managed via Form Builder · PII auto-hidden).`
+              : `No answers recorded yet for dashboard-enabled Part 1 & Part 2 questions in ${scopeLabel}.`}
           </p>
         </div>
 
@@ -1278,7 +1279,36 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
             <span>Filter:</span>
           </div>
 
-          {/* Part 2 Supervised Exam questions are excluded from dashboard analytics */}
+          {/* Stage Filter Pills (Part 1 & Part 2 Dashboard-Enabled Questions) */}
+          {(stageCounts.part1 > 0 || stageCounts.part2 > 0) && (
+            <div className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
+              {(
+                [
+                  { id: 'all', label: `All (${stageCounts.part1 + stageCounts.part2})` },
+                  { id: 'part1_pre_intake', label: `Part 1 (${stageCounts.part1})` },
+                  { id: 'part2_office_exam', label: `Part 2 (${stageCounts.part2})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedStage(tab.id);
+                    setSelectedQuestionId('all');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    selectedStage === tab.id
+                      ? tab.id === 'part2_office_exam'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {availableCategories.length > 2 && (
             <select

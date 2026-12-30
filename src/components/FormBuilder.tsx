@@ -50,7 +50,13 @@ import {
   ExternalLink,
   Eye,
   Layers,
+  BarChart3,
+  Shield,
 } from 'lucide-react';
+import {
+  isQuestionIncludedInDashboard,
+  isSensitivePiiQuestion,
+} from '../utils/dashboardPrivacyUtils';
 import { FormReviewPreviewModal } from './FormReviewPreviewModal';
 import { ReportGroupingEditor } from './ReportGroupingEditor';
 
@@ -205,6 +211,9 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
           ...f,
           stage: stg,
           required: Boolean(f.required),
+          includeInDashboard: isSensitivePiiQuestion(f)
+            ? false
+            : isQuestionIncludedInDashboard(f),
           label: f.label.trim() || `Untitled Question ${idx + 1}`,
           mustMatchPartner:
             stg === 'part1_pre_intake' && f.audience === 'both' ? f.mustMatchPartner : false,
@@ -468,21 +477,22 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
 
       {/* Stage Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setStageFilter('all')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
-              stageFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            All Questions ({draft.fields.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setStageFilter('part1_pre_intake')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
-              stageFilter === 'part1_pre_intake'
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setStageFilter('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
+                stageFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Questions ({draft.fields.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStageFilter('part1_pre_intake')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
+                stageFilter === 'part1_pre_intake'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -500,6 +510,63 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
           >
             Part 2 · In-Office Exam ({part2Count})
           </button>
+          </div>
+          {(() => {
+            const p1Eligible = draft.fields.filter(
+              (f) => getFieldStage(f) === 'part1_pre_intake' && !isSensitivePiiQuestion(f)
+            );
+            const p2Eligible = draft.fields.filter(
+              (f) => getFieldStage(f) === 'part2_office_exam' && !isSensitivePiiQuestion(f)
+            );
+            const p1Dash = p1Eligible.filter((f) => isQuestionIncludedInDashboard(f)).length;
+            const p2Dash = p2Eligible.filter((f) => isQuestionIncludedInDashboard(f)).length;
+
+            const setStageDashboardAll = (stage: FormStage, value: boolean) => {
+              updateDraft((prev) => ({
+                ...prev,
+                fields: prev.fields.map((f) => {
+                  if (getFieldStage(f) !== stage || isSensitivePiiQuestion(f)) return f;
+                  return { ...f, includeInDashboard: value };
+                }),
+              }));
+            };
+
+            return (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  title="Non-PII Part 1 & Part 2 questions checked for Staff & Public Dashboards"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-semibold text-teal-900"
+                >
+                  <BarChart3 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span>
+                    Public &amp; Staff Dashboard: Part 1 ({p1Dash}/{p1Eligible.length}) · Part 2 ({p2Dash}/{p2Eligible.length})
+                  </span>
+                </span>
+                {stageFilter !== 'part2_office_exam' && p1Eligible.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStageDashboardAll('part1_pre_intake', p1Dash < p1Eligible.length)
+                    }
+                    className="px-2 py-1 rounded-md border border-teal-200 bg-white hover:bg-teal-50 text-[11px] font-semibold text-teal-800 cursor-pointer"
+                  >
+                    {p1Dash < p1Eligible.length ? 'Check All Part 1' : 'Uncheck Part 1'}
+                  </button>
+                )}
+                {stageFilter !== 'part1_pre_intake' && p2Eligible.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStageDashboardAll('part2_office_exam', p2Dash < p2Eligible.length)
+                    }
+                    className="px-2 py-1 rounded-md border border-sky-200 bg-white hover:bg-sky-50 text-[11px] font-semibold text-sky-800 cursor-pointer"
+                  >
+                    {p2Dash < p2Eligible.length ? 'Check All Part 2' : 'Uncheck Part 2'}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <p className="text-xs text-slate-500">
@@ -1878,6 +1945,44 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onGoToCouples }) => {
                         />
                         <span className="text-xs text-slate-600">Required</span>
                       </label>
+
+                      {/* Include in Dashboard Toggle (with automatic PII protection) */}
+                      {(() => {
+                        const piiLocked = isSensitivePiiQuestion(field);
+                        const dashChecked = !piiLocked && isQuestionIncludedInDashboard(field);
+                        if (piiLocked) {
+                          return (
+                            <span
+                              title="Personal info (Name, Birthdate, Contact, Facebook, Email, Address) is automatically blocked from Staff & Public Dashboards."
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 select-none"
+                            >
+                              <Shield className="w-3 h-3 shrink-0" />
+                              <span>Private PII (Hidden from Dashboard)</span>
+                            </span>
+                          );
+                        }
+                        return (
+                          <label
+                            title="When checked, aggregate statistics for this Part 1 or Part 2 question appear on both Staff and Public Dashboards."
+                            className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md border cursor-pointer select-none transition ${
+                              dashChecked
+                                ? 'bg-teal-50 border-teal-200 text-teal-900'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={dashChecked}
+                              onChange={(e) =>
+                                updateField(field.id, { includeInDashboard: e.target.checked })
+                              }
+                              className="accent-teal-700 w-3.5 h-3.5 rounded"
+                            />
+                            <BarChart3 className="w-3 h-3 shrink-0 text-teal-700" />
+                            <span className="text-xs font-semibold">Public &amp; Staff Dashboard</span>
+                          </label>
+                        );
+                      })()}
 
                       {(field.type === 'text' ||
                         field.type === 'textarea' ||

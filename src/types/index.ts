@@ -423,6 +423,8 @@ export interface FormQuestionField {
   conditionalDisplay?: ConditionalDisplayRule;
   conditionalAlerts?: ConditionalAlertRule[];
   reportGrouping?: ReportGroupingConfig;
+  /** Controlled in Form Builder: when true (and not a protected PII field), shown on Staff & Public Dashboards */
+  includeInDashboard?: boolean;
 }
 
 export interface FormTemplate {
@@ -614,6 +616,96 @@ export type BannerNoticeScopeMode =
   | 'districts'
   | 'municipalities'
   | 'mixed';
+
+export interface PublicDashboardConfig {
+  enabled: boolean;
+  showLoginButton: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface PublicDashboardOptionCount {
+  label: string;
+  groom: number;
+  bride: number;
+  total: number;
+}
+
+export interface PublicDashboardMatrixStatementStat {
+  statement: string;
+  totalResponses: number;
+  ratings: PublicDashboardOptionCount[];
+}
+
+export interface PublicDashboardQuestionStat {
+  id: string;
+  label: string;
+  stage: FormStage;
+  category: QuestionCategory;
+  type: QuestionType;
+  groomResponses: number;
+  brideResponses: number;
+  totalRespondents: number;
+  suppressedForPrivacy: boolean;
+  options: PublicDashboardOptionCount[];
+  matrixStatements?: PublicDashboardMatrixStatementStat[];
+}
+
+export interface PublicDashboardPayload {
+  enabled: boolean;
+  generatedAt: string;
+  filters: {
+    year: string;
+    month: string;
+    district: string;
+    municipalityId: string;
+  };
+  availableYears: number[];
+  municipalities: Array<{
+    id: string;
+    name: string;
+    district: string;
+  }>;
+  kpis: {
+    totalCouples: number;
+    completedPmoc: number;
+    certificatesIssued: number;
+    scheduledCouples: number;
+    activeMunicipalities: number;
+    totalMunicipalities: number;
+    avgGroomAge: number | null;
+    avgBrideAge: number | null;
+    youthCouplesCount: number;
+    youthCouplesPct: number;
+    part2CompletedCouples: number;
+  };
+  monthlyTrend: Array<{
+    month: number;
+    label: string;
+    couples: number;
+    certificates: number;
+  }>;
+  ageBrackets: Array<{
+    label: string;
+    groom: number;
+    bride: number;
+  }>;
+  districtStats: Array<{
+    district: string;
+    couples: number;
+    completed: number;
+    certificates: number;
+  }>;
+  municipalityStats: Array<{
+    municipalityId: string;
+    name: string;
+    district: string;
+    couples: number;
+    completed: number;
+    certificates: number;
+  }>;
+  questionStats: PublicDashboardQuestionStat[];
+}
 
 export interface StaffBannerNotice {
   id: string;

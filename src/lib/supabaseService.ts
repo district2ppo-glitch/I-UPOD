@@ -2,6 +2,7 @@ import { supabase, isSupabaseConfigured } from './supabase';
 import {
   ApiNotConfiguredError,
   fetchPublicBootstrapApi,
+  fetchPublicDashboardApi,
   fetchPublicIntakeBundleApi,
   fetchPublicMunicipalitiesApi,
   fetchPublicMunicipalityApi,
@@ -34,6 +35,8 @@ import {
   MunicipalityApplicantGuide,
   PMOCSession,
   PublicBirthdayHighlight,
+  PublicDashboardConfig,
+  PublicDashboardPayload,
   LiveGoDecision,
   LiveGoRequest,
   SandboxConfig,
@@ -91,6 +94,7 @@ export interface RemoteState {
   benchmarkSessions?: PMOCSession[];
   forms: FormTemplate[];
   superAdminIconUrl?: string;
+  publicDashboardConfig?: PublicDashboardConfig;
   almanacSyncedAt?: string;
   staffCredentialVault?: StaffCredentialVaultPayload;
   encoderAssistantVaults?: Record<string, EncoderAssistantVault>;
@@ -510,6 +514,7 @@ export interface PublicBootstrapState {
   staffScopeMarkers: User[];
   sandboxConfig: SandboxConfig;
   superAdminIconUrl?: string;
+  publicDashboardConfig?: PublicDashboardConfig;
   todayBirthdays?: PublicBirthdayHighlight[];
   almanacSyncedAt?: string;
 }
@@ -534,6 +539,7 @@ export async function fetchPublicBootstrapRemote(): Promise<{
           staffScopeMarkers: res.data.staffScopeMarkers,
           sandboxConfig: res.data.sandboxConfig,
           superAdminIconUrl: res.data.superAdminIconUrl,
+          publicDashboardConfig: res.data.publicDashboardConfig,
           todayBirthdays: res.data.todayBirthdays || [],
           almanacSyncedAt: res.data.almanacSyncedAt,
         },
@@ -589,6 +595,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
           benchmarkSessions: res.data.benchmarkSessions,
           forms: res.data.forms,
           superAdminIconUrl: res.data.superAdminIconUrl,
+          publicDashboardConfig: res.data.publicDashboardConfig,
           almanacSyncedAt: res.data.almanacSyncedAt,
           staffCredentialVault: res.data.staffCredentialVault,
           encoderAssistantVaults: res.data.encoderAssistantVaults,
@@ -639,6 +646,18 @@ export async function fetchAllStateFromSupabase(): Promise<{
       brandingRow.categories.superAdminIconUrl.trim()
         ? brandingRow.categories.superAdminIconUrl
         : undefined;
+    const publicDashboardConfig: PublicDashboardConfig = {
+      enabled: Boolean(brandingRow?.categories?.publicDashboard?.enabled),
+      showLoginButton: brandingRow?.categories?.publicDashboard?.showLoginButton !== false,
+      updatedAt:
+        typeof brandingRow?.categories?.publicDashboard?.updatedAt === 'string'
+          ? brandingRow.categories.publicDashboard.updatedAt
+          : undefined,
+      updatedBy:
+        typeof brandingRow?.categories?.publicDashboard?.updatedBy === 'string'
+          ? brandingRow.categories.publicDashboard.updatedBy
+          : undefined,
+    };
 
     const almanacRow = (formRes.data || []).find(
       (r: any) => r.id === 'app_almanac_facts' || r.categories?.isAlmanacRepository
@@ -744,6 +763,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
           .map(mapFormFromRow)
           .filter((f): f is FormTemplate => f !== null),
         superAdminIconUrl,
+        publicDashboardConfig,
         almanacSyncedAt,
         staffCredentialVault,
         encoderAssistantVaults: mergedEncoderVaults,
@@ -2620,6 +2640,7 @@ export async function upsertFormTemplateRemote(form: FormTemplate): Promise<{ er
 
 export async function upsertAppBrandingRemote(params: {
   superAdminIconUrl?: string;
+  publicDashboard?: PublicDashboardConfig;
 }): Promise<{ error?: string }> {
   try {
     return await staffMutateApi('upsertAppBranding', params);
@@ -2627,18 +2648,54 @@ export async function upsertAppBrandingRemote(params: {
     if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
   }
 
+  const { data: existingRow } = await supabase
+    .from('questionnaire_configs')
+    .select('categories')
+    .eq('id', 'app_branding')
+    .maybeSingle();
+  const prevCat =
+    existingRow?.categories && typeof existingRow.categories === 'object'
+      ? existingRow.categories
+      : {};
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {
       id: 'app_branding',
       categories: {
+        ...prevCat,
         isAppBranding: true,
-        superAdminIconUrl: params.superAdminIconUrl || null,
+        superAdminIconUrl:
+          'superAdminIconUrl' in params
+            ? params.superAdminIconUrl || null
+            : prevCat.superAdminIconUrl ?? null,
+        publicDashboard:
+          'publicDashboard' in params
+            ? params.publicDashboard
+            : prevCat.publicDashboard ?? { enabled: false, showLoginButton: true },
       },
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
   );
   return error ? { error: error.message } : {};
+}
+
+export async function fetchPublicDashboardRemote(filters?: {
+  year?: string;
+  month?: string;
+  district?: string;
+  municipalityId?: string;
+}): Promise<{ success: boolean; data?: PublicDashboardPayload; error?: string }> {
+  try {
+    return await fetchPublicDashboardApi(filters);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { success: false, error: err?.message || 'Could not load public dashboard.' };
+    }
+    return {
+      success: false,
+      error: 'Public dashboard API requires the deployed server endpoint.',
+    };
+  }
 }
 
 export async function upsertAlmanacRepositoryRemote(

@@ -91,6 +91,18 @@ export async function GET(): Promise<Response> {
       brandingRow.categories.superAdminIconUrl.trim()
         ? brandingRow.categories.superAdminIconUrl
         : undefined;
+    const publicDashboardConfig = {
+      enabled: Boolean(brandingRow?.categories?.publicDashboard?.enabled),
+      showLoginButton: brandingRow?.categories?.publicDashboard?.showLoginButton !== false,
+      updatedAt:
+        typeof brandingRow?.categories?.publicDashboard?.updatedAt === 'string'
+          ? brandingRow.categories.publicDashboard.updatedAt
+          : undefined,
+      updatedBy:
+        typeof brandingRow?.categories?.publicDashboard?.updatedBy === 'string'
+          ? brandingRow.categories.publicDashboard.updatedBy
+          : undefined,
+    };
 
     const sandboxRow = configs.find((r: any) => r.id === 'app_sandbox_config');
     const sandboxConfig = normalizeSandboxConfig(sandboxRow?.categories, sandboxRow?.updated_at);
@@ -107,6 +119,7 @@ export async function GET(): Promise<Response> {
           staffScopeMarkers,
           sandboxConfig,
           superAdminIconUrl,
+          publicDashboardConfig,
           todayBirthdays,
           almanac: almanacRow?.categories || null,
           almanacSyncedAt: almanacRow?.updated_at || almanacRow?.categories?.updatedAt || undefined,

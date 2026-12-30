@@ -26,6 +26,11 @@ const CertificateVerificationPortal = lazy(() =>
     default: m.CertificateVerificationPortal,
   }))
 );
+const PublicDashboardPortal = lazy(() =>
+  import('./components/PublicDashboardPortal').then((m) => ({
+    default: m.PublicDashboardPortal,
+  }))
+);
 const StatisticsDashboard = lazy(() =>
   import('./components/StatisticsDashboard').then((m) => ({ default: m.StatisticsDashboard }))
 );
@@ -985,6 +990,42 @@ function MainShell() {
       ? getThemeById('slate')
       : null;
 
+  // Public Zero-PII Statistics Dashboard routing (?dashboard=public)
+  const [publicDashboardOpen, setPublicDashboardOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('dashboard') || '').trim().toLowerCase() === 'public';
+  });
+
+  useEffect(() => {
+    const syncPublicDashboardFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      setPublicDashboardOpen((params.get('dashboard') || '').trim().toLowerCase() === 'public');
+    };
+    window.addEventListener('popstate', syncPublicDashboardFromUrl);
+    return () => window.removeEventListener('popstate', syncPublicDashboardFromUrl);
+  }, []);
+
+  const openPublicDashboardView = () => {
+    setPublicDashboardOpen(true);
+    window.history.replaceState({}, '', `${window.location.pathname}?dashboard=public`);
+  };
+
+  if (publicDashboardOpen) {
+    return (
+      <Suspense fallback={<LazyViewFallback label="Loading Public PMOC Dashboard..." />}>
+        <PublicDashboardPortal
+          onExit={() => {
+            setPublicDashboardOpen(false);
+            if (window.location.search.includes('dashboard=')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (verifySession) {
     const portal = (
       <Suspense fallback={<LazyViewFallback label="Loading certificate verification..." />}>
@@ -1090,6 +1131,7 @@ function MainShell() {
           onVerifyCertificate={(query) => {
             openVerificationView(query, null);
           }}
+          onOpenPublicDashboard={openPublicDashboardView}
           onBeginLogoCardTransition={handleBeginLogoCardTransition}
         />
       </Suspense>

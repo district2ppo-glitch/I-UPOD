@@ -32,6 +32,7 @@ import {
   Cake,
   Calendar,
   Award,
+  BarChart3,
 } from 'lucide-react';
 import {
   clearSavedRecentCouple,
@@ -49,6 +50,7 @@ interface AuthPortalProps {
   onLaunchPhoneIntake: (code: string, party?: 'groom' | 'bride' | null) => void;
   onLaunchProvincialApply?: () => void;
   onVerifyCertificate?: (query: string) => void;
+  onOpenPublicDashboard?: () => void;
   onBeginLogoCardTransition?: (originRect: LogoOriginRect) => Promise<void>;
 }
 
@@ -450,6 +452,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   onLaunchPhoneIntake,
   onLaunchProvincialApply,
   onVerifyCertificate,
+  onOpenPublicDashboard,
   onBeginLogoCardTransition,
 }) => {
   const {
@@ -462,6 +465,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     todayBirthdays,
     isMunicipalityInSandbox,
     superAdminIconUrl,
+    publicDashboardConfig,
     almanacVersion,
     registerSuperAdmin,
     loginByScopeAndPassword,
@@ -1270,7 +1274,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="bg-white/95 border-b border-slate-200/90"
       >
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <button
             ref={headerLogoRef}
             type="button"
@@ -1296,6 +1300,19 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               className="h-10 sm:h-11 w-auto group-hover:opacity-90 transition-opacity"
             />
           </button>
+
+          {publicDashboardConfig?.enabled &&
+            publicDashboardConfig.showLoginButton &&
+            onOpenPublicDashboard && (
+              <button
+                type="button"
+                onClick={onOpenPublicDashboard}
+                className="px-3 sm:px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50/90 hover:bg-teal-100 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span>Public Statistics</span>
+              </button>
+            )}
         </div>
       </header>
 

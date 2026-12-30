@@ -3,6 +3,7 @@ import type {
   ConsolidatedReportTemplate,
   Municipality,
   ReportCanvasBlock,
+  ReportCanvasBlockKind,
   ReportTemplatePage,
 } from '../types';
 import type { OfficialPMOCReportData } from '../utils/officialReportExport';
@@ -74,6 +75,8 @@ export interface ReportTemplateCanvasProps {
     patch: Partial<ReportCanvasBlock>,
     commitHistory?: boolean
   ) => void;
+  /** Called when a new block kind is dragged from the palette and dropped directly onto the paper grid */
+  onDropNewBlock?: (kind: ReportCanvasBlockKind, xPct: number, yPct: number) => void;
 }
 
 const BuiltinReportTableRenderer: React.FC<{
@@ -784,18 +787,37 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
   selectedBlockId = null,
   onSelectBlock,
   onUpdateBlock,
+  onDropNewBlock,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   const [stageWidth, setStageWidth] = useState<number>(760);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
-  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [showGrid, setShowGrid] = useState<boolean>(!readOnly);
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
-  const [snapGuides, setSnapGuides] = useState<{ vCenter: boolean; hCenter: boolean }>({
+  const [inlineEditingId, setInlineEditingId] = useState<string | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ xPct: number; yPct: number } | null>(null);
+  const [snapGuides, setSnapGuides] = useState<{
+    vCenter: boolean;
+    hCenter: boolean;
+    vEdgePct: number | null;
+    hEdgePct: number | null;
+  }>({
     vCenter: false,
     hCenter: false,
+    vEdgePct: null,
+    hEdgePct: null,
   });
+
+  useEffect(() => {
+    if (!readOnly) {
+      setShowGrid(true);
+    } else {
+      setInlineEditingId(null);
+      setDropPreview(null);
+    }
+  }, [readOnly]);
 
   const tokenCtx = useMemo(
     () => buildReportTokenContext(report, { preparedBy, notedBy }),
@@ -875,6 +897,7 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
 
   const startDrag = (e: React.PointerEvent, block: ReportCanvasBlock) => {
     if (readOnly || block.locked || !onUpdateBlock) return;
+    if (inlineEditingId === block.id) return;
     if (e.button !== 0) return;
     e.stopPropagation();
     onSelectBlock?.(block.id);
@@ -888,6 +911,10 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
     const origY = block.yPct;
     let moved = false;
 
+    const siblingBlocks = (activePage?.blocks || []).filter(
+      (b) => b.visible && b.id !== block.id
+    );
+
     const handleMove = (ev: PointerEvent) => {
       const dxPct = ((ev.clientX - startX) / rect.width) * 100;
       const dyPct = ((ev.clientY - startY) / rect.height) * 100;
@@ -897,8 +924,11 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
       let nextY = origY + dyPct;
       let vCenter = false;
       let hCenter = false;
+      let vEdgePct: number | null = null;
+      let hEdgePct: number | null = null;
 
       if (snapEnabled) {
+        // Snap to page center
         const centerX = nextX + block.wPct / 2;
         if (Math.abs(centerX - 50) < 1.1) {
           nextX = 50 - block.wPct / 2;
@@ -909,8 +939,50 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
           nextY = 50 - block.hPct / 2;
           hCenter = true;
         }
+
+        // Smart snap to sibling edges (left/right/top/bottom alignment)
+        if (!vCenter) {
+          for (const sib of siblingBlocks) {
+            if (Math.abs(nextX - sib.xPct) < 0.85) {
+              nextX = sib.xPct;
+              vEdgePct = sib.xPct;
+              break;
+            }
+            const rightEdge = nextX + block.wPct;
+            const sibRight = sib.xPct + sib.wPct;
+            if (Math.abs(rightEdge - sibRight) < 0.85) {
+              nextX = sibRight - block.wPct;
+              vEdgePct = sibRight;
+              break;
+            }
+          }
+        }
+        if (!hCenter) {
+          for (const sib of siblingBlocks) {
+            if (Math.abs(nextY - sib.yPct) < 0.85) {
+              nextY = sib.yPct;
+              hEdgePct = sib.yPct;
+              break;
+            }
+            const botEdge = nextY + block.hPct;
+            const sibBot = sib.yPct + sib.hPct;
+            if (Math.abs(botEdge - sibBot) < 0.85) {
+              nextY = sibBot - block.hPct;
+              hEdgePct = sibBot;
+              break;
+            }
+          }
+        }
+
+        // Snap to 2% format grid when grid is visible and no center/edge snap won
+        if (showGrid && !vCenter && vEdgePct === null) {
+          nextX = Math.round(nextX / 2) * 2;
+        }
+        if (showGrid && !hCenter && hEdgePct === null) {
+          nextY = Math.round(nextY / 2) * 2;
+        }
       }
-      setSnapGuides({ vCenter, hCenter });
+      setSnapGuides({ vCenter, hCenter, vEdgePct, hEdgePct });
 
       const clamped = clampReportBlockGeometry({ ...block, xPct: nextX, yPct: nextY });
       onUpdateBlock(block.id, { xPct: clamped.xPct, yPct: clamped.yPct }, false);
@@ -919,7 +991,7 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
     const handleUp = () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
-      setSnapGuides({ vCenter: false, hCenter: false });
+      setSnapGuides({ vCenter: false, hCenter: false, vEdgePct: null, hEdgePct: null });
       if (moved) {
         onUpdateBlock(block.id, {}, true);
       }
@@ -927,6 +999,54 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+  };
+
+  const handleSheetDragOver = (e: React.DragEvent) => {
+    if (readOnly || !onDropNewBlock) return;
+    const types = Array.from(e.dataTransfer.types || []);
+    if (
+      !types.includes('application/x-iupod-report-block') &&
+      !types.includes('text/plain')
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) return;
+    const rect = sheetEl.getBoundingClientRect();
+    let xPct = ((e.clientX - rect.left) / rect.width) * 100;
+    let yPct = ((e.clientY - rect.top) / rect.height) * 100;
+    if (snapEnabled && showGrid) {
+      xPct = Math.round(xPct / 2) * 2;
+      yPct = Math.round(yPct / 2) * 2;
+    }
+    xPct = Math.max(0, Math.min(98, Number(xPct.toFixed(1))));
+    yPct = Math.max(0, Math.min(98, Number(yPct.toFixed(1))));
+    setDropPreview({ xPct, yPct });
+  };
+
+  const handleSheetDrop = (e: React.DragEvent) => {
+    if (readOnly || !onDropNewBlock) return;
+    const rawKind =
+      e.dataTransfer.getData('application/x-iupod-report-block') ||
+      e.dataTransfer.getData('text/plain');
+    setDropPreview(null);
+    if (!rawKind || !rawKind.startsWith('report-block:')) return;
+    e.preventDefault();
+    const kind = rawKind.slice('report-block:'.length) as ReportCanvasBlockKind;
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) return;
+    const rect = sheetEl.getBoundingClientRect();
+    let xPct = ((e.clientX - rect.left) / rect.width) * 100;
+    let yPct = ((e.clientY - rect.top) / rect.height) * 100;
+    if (snapEnabled && showGrid) {
+      xPct = Math.round(xPct / 2) * 2;
+      yPct = Math.round(yPct / 2) * 2;
+    }
+    xPct = Math.max(0, Math.min(95, Number(xPct.toFixed(1))));
+    yPct = Math.max(0, Math.min(95, Number(yPct.toFixed(1))));
+    onDropNewBlock(kind, xPct, yPct);
   };
 
   const startResize = (e: React.PointerEvent, block: ReportCanvasBlock, handle: ResizeHandle) => {
@@ -995,8 +1115,19 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
       >
         <div
           ref={isInteractive ? sheetRef : undefined}
-          onClick={() => isInteractive && onSelectBlock?.(null)}
-          className="report-template-print-page relative bg-white shadow-lg border border-slate-300 overflow-hidden select-none"
+          onDragOver={isInteractive ? handleSheetDragOver : undefined}
+          onDragLeave={isInteractive ? () => setDropPreview(null) : undefined}
+          onDrop={isInteractive ? handleSheetDrop : undefined}
+          onClick={() => {
+            if (!isInteractive) return;
+            setInlineEditingId(null);
+            onSelectBlock?.(null);
+          }}
+          className={`report-template-print-page relative bg-white shadow-lg border overflow-hidden select-none transition-colors ${
+            dropPreview
+              ? 'border-indigo-500 ring-4 ring-indigo-300/40'
+              : 'border-slate-300'
+          }`}
           style={{
             width: `${widthPx}px`,
             height: `${heightPx}px`,
@@ -1027,21 +1158,52 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
             />
           )}
 
-          {/* Snap center guides */}
+          {/* Snap center & edge alignment guides */}
           {isInteractive && snapGuides.vCenter && (
-            <div className="no-print absolute top-0 bottom-0 left-1/2 w-[1.5px] bg-sky-500/80 pointer-events-none z-50" />
+            <div className="no-print absolute top-0 bottom-0 left-1/2 w-[1.5px] bg-sky-500/85 pointer-events-none z-50" />
           )}
           {isInteractive && snapGuides.hCenter && (
-            <div className="no-print absolute left-0 right-0 top-1/2 h-[1.5px] bg-sky-500/80 pointer-events-none z-50" />
+            <div className="no-print absolute left-0 right-0 top-1/2 h-[1.5px] bg-sky-500/85 pointer-events-none z-50" />
+          )}
+          {isInteractive && snapGuides.vEdgePct !== null && (
+            <div
+              className="no-print absolute top-0 bottom-0 w-[1.5px] bg-emerald-500/80 pointer-events-none z-50"
+              style={{ left: `${snapGuides.vEdgePct}%` }}
+            />
+          )}
+          {isInteractive && snapGuides.hEdgePct !== null && (
+            <div
+              className="no-print absolute left-0 right-0 h-[1.5px] bg-emerald-500/80 pointer-events-none z-50"
+              style={{ top: `${snapGuides.hEdgePct}%` }}
+            />
+          )}
+
+          {/* Live Drop-Target Crosshair when dragging a new block from the palette */}
+          {isInteractive && dropPreview && (
+            <div
+              className="no-print absolute pointer-events-none z-50"
+              style={{ left: `${dropPreview.xPct}%`, top: `${dropPreview.yPct}%` }}
+            >
+              <div className="-translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold shadow-lg whitespace-nowrap">
+                Drop here · {dropPreview.xPct}% , {dropPreview.yPct}%
+              </div>
+            </div>
           )}
 
           {/* Canvas Blocks */}
           {sortedBlocks.map((block) => {
             const isSelected = isInteractive && selectedBlockId === block.id;
+            const isInlineEditing = isInteractive && inlineEditingId === block.id && block.kind === 'text';
             return (
               <div
                 key={block.id}
                 onPointerDown={(e) => isInteractive && startDrag(e, block)}
+                onDoubleClick={(e) => {
+                  if (!isInteractive || block.locked || block.kind !== 'text') return;
+                  e.stopPropagation();
+                  onSelectBlock?.(block.id);
+                  setInlineEditingId(block.id);
+                }}
                 onClick={(e) => {
                   if (!isInteractive) return;
                   e.stopPropagation();
@@ -1051,6 +1213,8 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
                   isInteractive
                     ? block.locked
                       ? 'cursor-default'
+                      : isInlineEditing
+                      ? 'cursor-text'
                       : 'cursor-move hover:outline hover:outline-1 hover:outline-sky-400/80'
                     : ''
                 } ${
@@ -1066,18 +1230,50 @@ export const ReportTemplateCanvas: React.FC<ReportTemplateCanvasProps> = ({
                   zIndex: isSelected ? 40 : block.zIndex,
                 }}
               >
-                <ReportBlockContent
-                  block={block}
-                  report={report}
-                  tokenCtx={tokenCtx}
-                  singleMunicipality={singleMunicipality}
-                />
+                {isInlineEditing ? (
+                  <textarea
+                    autoFocus
+                    value={block.text || ''}
+                    onChange={(e) => onUpdateBlock?.(block.id, { text: e.target.value }, false)}
+                    onBlur={() => {
+                      onUpdateBlock?.(block.id, {}, true);
+                      setInlineEditingId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        onUpdateBlock?.(block.id, {}, true);
+                        setInlineEditingId(null);
+                      }
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="w-full h-full resize-none bg-white/95 outline-none border border-sky-500 rounded p-1 select-text"
+                    style={{
+                      fontFamily: FONT_FAMILY_CSS[block.fontFamily || 'sans'],
+                      fontSize: `${Math.round((block.fontSizePt || 10) * 1.33)}px`,
+                      fontWeight: FONT_WEIGHT_CSS[block.fontWeight || 'normal'],
+                      fontStyle: block.fontStyle || 'normal',
+                      textAlign: block.textAlign || 'left',
+                      color: block.color || '#0f172a',
+                      textTransform: block.uppercase ? 'uppercase' : 'none',
+                      lineHeight: 1.35,
+                    }}
+                  />
+                ) : (
+                  <ReportBlockContent
+                    block={block}
+                    report={report}
+                    tokenCtx={tokenCtx}
+                    singleMunicipality={singleMunicipality}
+                  />
+                )}
 
                 {isSelected && !block.locked && (
                   <>
                     <div className="no-print absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-sky-700 text-white text-[9px] font-semibold whitespace-nowrap inline-flex items-center gap-1 pointer-events-none shadow">
                       <Move className="w-2.5 h-2.5" />
-                      <span>{block.label}</span>
+                      <span>
+                        {block.label} · {Math.round(block.xPct)}%,{Math.round(block.yPct)}% ({Math.round(block.wPct)}×{Math.round(block.hPct)}%)
+                      </span>
                     </div>
                     {(Object.keys(HANDLE_STYLES) as ResizeHandle[]).map((h) => (
                       <div

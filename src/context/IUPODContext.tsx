@@ -28,6 +28,7 @@ import {
   PartnerResolution,
   PMOCSession,
   PublicBirthdayHighlight,
+  PublicDashboardConfig,
   ReleasedCertificateSnapshot,
   SandboxConfig,
   StaffBannerNotice,
@@ -406,6 +407,10 @@ interface IUPODContextValue {
     error?: string;
   }>;
   superAdminIconUrl: string | undefined;
+  publicDashboardConfig: PublicDashboardConfig;
+  updatePublicDashboardConfig: (
+    next: Partial<PublicDashboardConfig>
+  ) => Promise<{ success: boolean; error?: string }>;
   updateSuperAdminIcon: (iconUrl: string | undefined) => Promise<{ success: boolean; error?: string }>;
   consolidatedReportTemplate: ConsolidatedReportTemplate | null;
   saveConsolidatedReportTemplate: (
@@ -663,6 +668,10 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [workspaceMode, setWorkspaceModeState] = useState<'live' | 'sandbox'>('sandbox');
   const userToggledWorkspaceRef = useRef<boolean>(false);
   const [superAdminIconUrl, setSuperAdminIconUrl] = useState<string | undefined>(undefined);
+  const [publicDashboardConfig, setPublicDashboardConfig] = useState<PublicDashboardConfig>({
+    enabled: false,
+    showLoginButton: true,
+  });
   const [staffCredentialVault, setStaffCredentialVault] =
     useState<StaffCredentialVaultPayload | null>(null);
   const [encoderAssistantVaults, setEncoderAssistantVaults] = useState<
@@ -760,6 +769,9 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSandboxConfigUpdatedAt(sc?.updatedAt || null);
       setSandboxConfigUpdatedBy(sc?.updatedBy);
       setSuperAdminIconUrl(boot.data.superAdminIconUrl);
+      if (boot.data.publicDashboardConfig) {
+        setPublicDashboardConfig(boot.data.publicDashboardConfig);
+      }
       setPublicTodayBirthdays(boot.data.todayBirthdays || []);
       if (boot.data.almanacSyncedAt) {
         setAlmanacSyncedAt(boot.data.almanacSyncedAt);
@@ -875,6 +887,9 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
             setCustomReportLibrary(res.data.customReportLibrary ?? null);
             setSuperAdminIconUrl(res.data.superAdminIconUrl);
+            if (res.data.publicDashboardConfig) {
+              setPublicDashboardConfig(res.data.publicDashboardConfig);
+            }
             const remoteVault = res.data.staffCredentialVault || null;
             const remoteEncoderVaults = res.data.encoderAssistantVaults || {};
             setStaffCredentialVault(remoteVault);
@@ -2681,6 +2696,23 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const { error } = await upsertAppBrandingRemote({ superAdminIconUrl: iconUrl });
     if (error) return { success: false, error };
     setSuperAdminIconUrl(iconUrl);
+    return { success: true };
+  };
+
+  const updatePublicDashboardConfig = async (next: Partial<PublicDashboardConfig>) => {
+    if (!isSuperAdmin) return { success: false, error: 'Super Admin access required.' };
+    const merged: PublicDashboardConfig = {
+      enabled: next.enabled !== undefined ? Boolean(next.enabled) : publicDashboardConfig.enabled,
+      showLoginButton:
+        next.showLoginButton !== undefined
+          ? Boolean(next.showLoginButton)
+          : publicDashboardConfig.showLoginButton,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.name || 'Super Admin',
+    };
+    const { error } = await upsertAppBrandingRemote({ publicDashboard: merged });
+    if (error) return { success: false, error };
+    setPublicDashboardConfig(merged);
     return { success: true };
   };
 
@@ -6174,6 +6206,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMultipleDistrictsSandboxMode,
         purgeSandboxData,
         superAdminIconUrl,
+        publicDashboardConfig,
+        updatePublicDashboardConfig,
         updateSuperAdminIcon,
         almanacVersion,
         almanacSyncedAt,

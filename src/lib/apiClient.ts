@@ -5,6 +5,8 @@ import type {
   Municipality,
   PMOCSession,
   PublicBirthdayHighlight,
+  PublicDashboardConfig,
+  PublicDashboardPayload,
   SandboxConfig,
   User,
 } from '../types';
@@ -76,6 +78,7 @@ export interface PublicBootstrapPayload {
     staffScopeMarkers: User[];
     sandboxConfig: SandboxConfig;
     superAdminIconUrl?: string;
+    publicDashboardConfig?: PublicDashboardConfig;
     todayBirthdays?: PublicBirthdayHighlight[];
     almanac?: any;
     almanacSyncedAt?: string;
@@ -85,6 +88,21 @@ export interface PublicBootstrapPayload {
 
 export async function fetchPublicBootstrapApi(): Promise<PublicBootstrapPayload> {
   return apiRequest<PublicBootstrapPayload>('/api/public/bootstrap');
+}
+
+export async function fetchPublicDashboardApi(params?: {
+  year?: string;
+  month?: string;
+  district?: string;
+  municipalityId?: string;
+}): Promise<{ success: boolean; data?: PublicDashboardPayload; error?: string }> {
+  const qs = new URLSearchParams();
+  if (params?.year) qs.set('year', params.year);
+  if (params?.month) qs.set('month', params.month);
+  if (params?.district) qs.set('district', params.district);
+  if (params?.municipalityId) qs.set('municipalityId', params.municipalityId);
+  const query = qs.toString();
+  return apiRequest(`/api/public/dashboard${query ? `?${query}` : ''}`);
 }
 
 export async function fetchSessionApi(): Promise<{
