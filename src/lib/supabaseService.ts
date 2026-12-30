@@ -23,6 +23,7 @@ import {
   CalendarNotesConfig,
   CertificateDesign,
   ConsolidatedReportTemplate,
+  CustomReportLibraryConfig,
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
@@ -98,6 +99,7 @@ export interface RemoteState {
   bannerNoticesConfig: BannerNoticesConfig;
   calendarNotesConfig: CalendarNotesConfig;
   reportTemplate?: ConsolidatedReportTemplate | null;
+  customReportLibrary?: CustomReportLibraryConfig | null;
 }
 
 export function getDefaultApplicantGuide(
@@ -485,7 +487,8 @@ function mapFormFromRow(row: any): FormTemplate | null {
     payload.isStaffDelegationConfig ||
     payload.isBannerNoticesConfig ||
     payload.isCalendarNotesConfig ||
-    payload.isReportTemplateConfig
+    payload.isReportTemplateConfig ||
+    payload.isCustomReportsLibrary
   ) {
     return null;
   }
@@ -720,6 +723,15 @@ export async function fetchAllStateFromSupabase(): Promise<{
         ? (reportTemplateRow.categories.reportTemplate as ConsolidatedReportTemplate)
         : null;
 
+    const customReportsRow = (formRes.data || []).find(
+      (r: any) => r.id === 'app_custom_reports_library' || r.categories?.isCustomReportsLibrary
+    );
+    const customReportLibrary: CustomReportLibraryConfig | null =
+      customReportsRow?.categories?.customReportLibrary &&
+      Array.isArray(customReportsRow.categories.customReportLibrary.reports)
+        ? (customReportsRow.categories.customReportLibrary as CustomReportLibraryConfig)
+        : null;
+
     return {
       success: true,
       data: {
@@ -740,6 +752,7 @@ export async function fetchAllStateFromSupabase(): Promise<{
         bannerNoticesConfig,
         calendarNotesConfig,
         reportTemplate,
+        customReportLibrary,
       },
     };
   } catch (err: any) {
@@ -2362,6 +2375,36 @@ export async function upsertReportTemplateRemote(
   const { error } = await supabase.from('questionnaire_configs').upsert(
     {
       id: 'app_report_template_config',
+      categories: payload,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+export async function upsertCustomReportLibraryRemote(
+  library: CustomReportLibraryConfig
+): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('upsertCustomReportLibrary', library);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) return { error: err?.message || 'Save failed.' };
+  }
+
+  const updatedAt = library.updatedAt || new Date().toISOString();
+  const payload = {
+    isCustomReportsLibrary: true,
+    customReportLibrary: {
+      ...library,
+      updatedAt,
+    },
+    updatedAt,
+    updatedBy: library.updatedBy || 'Super Admin',
+  };
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_custom_reports_library',
       categories: payload,
       updated_at: updatedAt,
     },

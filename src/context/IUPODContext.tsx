@@ -12,6 +12,7 @@ import {
   CertificateSignatorySnapshot,
   CertificateType,
   ConsolidatedReportTemplate,
+  CustomReportLibraryConfig,
   Counselor,
   CounselorLendingRecord,
   CoupleRecord,
@@ -59,6 +60,7 @@ import {
   upsertBannerNoticesConfigRemote,
   upsertCalendarNotesConfigRemote,
   upsertReportTemplateRemote,
+  upsertCustomReportLibraryRemote,
   upsertCounselorRemote,
   upsertCoupleRemote,
   upsertDelegationConfigRemote,
@@ -403,6 +405,10 @@ interface IUPODContextValue {
   saveConsolidatedReportTemplate: (
     template: ConsolidatedReportTemplate
   ) => Promise<{ success: boolean; error?: string }>;
+  customReportLibrary: CustomReportLibraryConfig | null;
+  saveCustomReportLibrary: (
+    library: CustomReportLibraryConfig
+  ) => Promise<{ success: boolean; error?: string }>;
   almanacVersion: number;
   almanacSyncedAt: string | null;
   saveAlmanacRepository: (
@@ -662,6 +668,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [almanacSyncedAt, setAlmanacSyncedAt] = useState<string | null>(null);
   const [consolidatedReportTemplate, setConsolidatedReportTemplate] =
     useState<ConsolidatedReportTemplate | null>(null);
+  const [customReportLibrary, setCustomReportLibrary] =
+    useState<CustomReportLibraryConfig | null>(null);
   const [publicTodayBirthdays, setPublicTodayBirthdays] = useState<PublicBirthdayHighlight[]>([]);
   const [userThemeId, setUserThemeIdState] = useState<string>('ocean');
 
@@ -826,6 +834,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const cnc = res.data.calendarNotesConfig;
       setCalendarNotes(cnc?.notes || []);
       setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
+      setCustomReportLibrary(res.data.customReportLibrary ?? null);
       setSuperAdminIconUrl(res.data.superAdminIconUrl);
       const remoteVault = res.data.staffCredentialVault || null;
       const remoteEncoderVaults = res.data.encoderAssistantVaults || {};
@@ -1296,19 +1305,16 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
 
       try {
-        const session = await fetchSessionApi();
+        // Auto-logout on every page refresh/reload: clear any prior server session cookie
+        // and never auto-restore a signed-in staff session across reloads.
+        setCurrentUser(null);
+        await logoutApi().catch((err) => {
+          if (err instanceof ApiNotConfiguredError) {
+            throw err;
+          }
+        });
         if (cancelled) return;
         setApiSecurityMode(getApiSecurityMode());
-        if (session.authenticated && session.user) {
-          setCurrentUser(session.user);
-          await refreshAll(true);
-          return;
-        }
-        if (session.reason === 'idle') {
-          setIdleLogoutNotice(
-            'Your previous staff session was signed out automatically after 25 minutes of inactivity.'
-          );
-        }
         if (isPublicStandaloneUrl) {
           setLoading(false);
           setSyncing(false);
@@ -1350,6 +1356,28 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelled = true;
     };
   }, [loadPublicBootstrap, refreshAll]);
+
+  // Also clear the server session cookie immediately when the tab is reloaded or closed
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePageHide = () => {
+      if (!currentUserRef.current) return;
+      if (getApiSecurityMode() !== 'secured') return;
+      try {
+        void fetch('/api/auth/session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: true,
+        });
+      } catch {
+        // ignore unload errors
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
 
   const wakeFromIdleScreensaver = useCallback(() => {
     lastActivityRef.current = Date.now();
@@ -5987,6 +6015,21 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const res = await upsertReportTemplateRemote(nextTemplate);
           if (res.error) return { success: false, error: res.error };
           setConsolidatedReportTemplate(nextTemplate);
+          return { success: true };
+        },
+        customReportLibrary,
+        saveCustomReportLibrary: async (library: CustomReportLibraryConfig) => {
+          if (currentUser?.role !== 'super_admin') {
+            return { success: false, error: 'Only Super Admin can save Custom Report Formats.' };
+          }
+          const nextLib: CustomReportLibraryConfig = {
+            ...library,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser.name,
+          };
+          const res = await upsertCustomReportLibraryRemote(nextLib);
+          if (res.error) return { success: false, error: res.error };
+          setCustomReportLibrary(nextLib);
           return { success: true };
         },
       }}

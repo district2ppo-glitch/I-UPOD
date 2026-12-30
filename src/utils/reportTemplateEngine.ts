@@ -1,9 +1,17 @@
 import type {
   ConsolidatedReportTemplate,
+  CoupleRecord,
+  CustomReportLibraryConfig,
+  CustomReportTemplateRecord,
+  FormQuestionField,
   ReportCanvasBlock,
   ReportTemplatePage,
 } from '../types';
-import type { OfficialPMOCReportData } from './officialReportExport';
+import {
+  createXlsxBlob,
+  type OfficialPMOCReportData,
+  type XlsxSheetSpec,
+} from './officialReportExport';
 import { formatDateMmDdYyyy } from './dateFormat';
 
 export interface ReportTableSourceOption {
@@ -306,14 +314,16 @@ function tokenizeFormula(expr: string): LexToken[] {
 
 export function evaluateNumericFormula(
   rawExpr: string,
-  ctx: ReportTokenContext
+  ctx: ReportTokenContext,
+  report?: OfficialPMOCReportData
 ): { value: number; error: string | null } {
   const trimmed = String(rawExpr || '').trim();
   if (!trimmed) return { value: 0, error: null };
 
-  // Strip leading '=' and expand {{token}} -> numeric literal
+  // Strip leading '=' and expand dynamic Part 1 / Municipality functions + {{token}} -> numeric literal
   const stripped = trimmed.startsWith('=') ? trimmed.slice(1).trim() : trimmed;
-  const expanded = stripped.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
+  const withDynamicFns = report ? expandDynamicPart1Functions(stripped, report) : stripped;
+  const expanded = withDynamicFns.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
     const num = ctx.numbers[key];
     return Number.isFinite(num) ? String(num) : '0';
   });
@@ -439,19 +449,20 @@ export function formatFormulaNumber(
 export function resolveReportTextOrFormula(
   rawText: string,
   ctx: ReportTokenContext,
-  decimals = 1
+  decimals = 1,
+  report?: OfficialPMOCReportData
 ): string {
   const text = String(rawText ?? '');
   const trimmed = text.trim();
   if (trimmed.startsWith('=')) {
-    const { value } = evaluateNumericFormula(trimmed, ctx);
+    const { value } = evaluateNumericFormula(trimmed, ctx, report);
     const isInteger = Math.abs(value - Math.round(value)) < 1e-9;
     return formatFormulaNumber(value, isInteger ? 0 : decimals);
   }
 
   // Inline formula expressions {{= ...}}
   const withFormulas = text.replace(/\{\{\s*=([^}]+)\}\}/g, (_, inner: string) => {
-    const { value } = evaluateNumericFormula(`=${inner}`, ctx);
+    const { value } = evaluateNumericFormula(`=${inner}`, ctx, report);
     const isInteger = Math.abs(value - Math.round(value)) < 1e-9;
     return formatFormulaNumber(value, isInteger ? 0 : decimals);
   });
@@ -1033,4 +1044,793 @@ export function normalizeReportTemplateConfig(
         : updatedAt || new Date().toISOString(),
     updatedBy: typeof candidate.updatedBy === 'string' ? candidate.updatedBy : undefined,
   };
+}
+
+// ============================================================================
+// DYNAMIC PART 1 QUESTION TABLES, MUNICIPALITY BREAKDOWNS & FORMULA FUNCTIONS
+// ============================================================================
+
+function normalizePart1AnswerValues(raw: any): string[] {
+  if (raw === null || raw === undefined) return [];
+  if (Array.isArray(raw)) {
+    return raw.flatMap((item) => normalizePart1AnswerValues(item));
+  }
+  if (typeof raw === 'object') {
+    if (typeof raw.municipality === 'string' && raw.municipality.trim()) {
+      return [raw.municipality.trim()];
+    }
+    if (typeof raw.subChoice === 'string' && raw.subChoice.trim()) {
+      return [raw.subChoice.trim()];
+    }
+    if (typeof raw.category === 'string' && raw.category.trim()) {
+      return [raw.category.trim()];
+    }
+    if (typeof raw.label === 'string' && raw.label.trim()) {
+      return [raw.label.trim()];
+    }
+    return [];
+  }
+  const str = String(raw).trim();
+  return str ? [str] : [];
+}
+
+function getPartnerAnswersForQuestion(
+  couple: CoupleRecord,
+  questionId: string,
+  party: 'groom' | 'bride'
+): string[] {
+  const resolved = couple.intake?.resolutions?.[questionId];
+  if (resolved && resolved.resolvedValue !== undefined && resolved.resolvedValue !== null) {
+    return normalizePart1AnswerValues(resolved.resolvedValue);
+  }
+  const raw =
+    party === 'groom'
+      ? couple.intake?.groomAnswers?.[questionId]
+      : couple.intake?.brideAnswers?.[questionId];
+  return normalizePart1AnswerValues(raw);
+}
+
+export function getPart1QuestionOptionChoices(field?: FormQuestionField | null): string[] {
+  if (!field) return [];
+  if (Array.isArray(field.options) && field.options.length > 0) {
+    return field.options.filter(Boolean);
+  }
+  if (Array.isArray(field.guidedOptions) && field.guidedOptions.length > 0) {
+    const out: string[] = [];
+    for (const g of field.guidedOptions) {
+      if (g.value) out.push(g.value);
+      if (Array.isArray(g.subOptions)) {
+        for (const sub of g.subOptions) {
+          if (sub) out.push(sub);
+        }
+      }
+    }
+    return Array.from(new Set(out));
+  }
+  return [];
+}
+
+export interface DynamicPart1TableResult {
+  questionId: string;
+  title: string;
+  rows: Array<{ label: string; male: number; female: number; total: number; percent: number }>;
+  totalMale: number;
+  totalFemale: number;
+  grandTotal: number;
+}
+
+export function computePart1QuestionTable(
+  report: OfficialPMOCReportData,
+  questionId?: string,
+  fallbackLabel?: string
+): DynamicPart1TableResult {
+  const fields = report.part1Fields || [];
+  const field = fields.find((f) => f.id === questionId) || fields[0] || null;
+  const targetId = questionId || field?.id || '';
+  const title = fallbackLabel?.trim() || field?.label || 'Part 1 Question Breakdown';
+  const qualified = report.qualifiedCoupleRecords || [];
+
+  const counts = new Map<string, { male: number; female: number }>();
+  const ensure = (label: string) => {
+    let cur = counts.get(label);
+    if (!cur) {
+      cur = { male: 0, female: 0 };
+      counts.set(label, cur);
+    }
+    return cur;
+  };
+
+  if (field && Array.isArray(field.options)) {
+    for (const opt of field.options) {
+      if (opt && opt.trim()) ensure(opt.trim());
+    }
+  }
+
+  let totalMale = 0;
+  let totalFemale = 0;
+
+  for (const cp of qualified) {
+    const allowGroom = !field || field.audience !== 'bride_only';
+    const allowBride = !field || field.audience !== 'groom_only';
+
+    if (allowGroom) {
+      const vals = getPartnerAnswersForQuestion(cp, targetId, 'groom');
+      for (const v of vals) {
+        ensure(v).male += 1;
+        totalMale += 1;
+      }
+    }
+    if (allowBride) {
+      const vals = getPartnerAnswersForQuestion(cp, targetId, 'bride');
+      for (const v of vals) {
+        ensure(v).female += 1;
+        totalFemale += 1;
+      }
+    }
+  }
+
+  const grandTotal = totalMale + totalFemale;
+  const rows = Array.from(counts.entries())
+    .map(([label, c]) => {
+      const total = c.male + c.female;
+      return {
+        label,
+        male: c.male,
+        female: c.female,
+        total,
+        percent: grandTotal > 0 ? (total / grandTotal) * 100 : 0,
+      };
+    })
+    .filter((r) => r.total > 0 || (field?.options && field.options.length <= 12));
+
+  return {
+    questionId: targetId,
+    title,
+    rows,
+    totalMale,
+    totalFemale,
+    grandTotal,
+  };
+}
+
+export interface DynamicMunicipalityBreakdownResult {
+  title: string;
+  showGenderCols: boolean;
+  rows: Array<{
+    municipalityId: string;
+    municipalityName: string;
+    district: string;
+    male: number;
+    female: number;
+    total: number;
+    percent: number;
+  }>;
+  totalMale: number;
+  totalFemale: number;
+  grandTotal: number;
+}
+
+export function computeMunicipalityBreakdownTable(
+  report: OfficialPMOCReportData,
+  block: Pick<
+    ReportCanvasBlock,
+    | 'label'
+    | 'municipalityMetricMode'
+    | 'part1QuestionId'
+    | 'municipalityOptionValue'
+    | 'municipalityGenderFilter'
+  >
+): DynamicMunicipalityBreakdownResult {
+  const mode = block.municipalityMetricMode || 'couples';
+  const genderFilter = block.municipalityGenderFilter || 'both';
+  const qualified = report.qualifiedCoupleRecords || [];
+  const muniRows = report.municipalityRows || [];
+
+  if (mode === 'part1_option' && block.part1QuestionId) {
+    const field = (report.part1Fields || []).find((f) => f.id === block.part1QuestionId);
+    const optNeedle = (block.municipalityOptionValue || '').trim().toLowerCase();
+    const byMuni = new Map<string, { male: number; female: number }>();
+    for (const mr of muniRows) byMuni.set(mr.municipalityId, { male: 0, female: 0 });
+
+    for (const cp of qualified) {
+      const bucket = byMuni.get(cp.municipalityId);
+      if (!bucket) continue;
+      if (genderFilter !== 'female') {
+        const gVals = getPartnerAnswersForQuestion(cp, block.part1QuestionId, 'groom');
+        const matched = optNeedle
+          ? gVals.some((v) => v.toLowerCase() === optNeedle || v.toLowerCase().includes(optNeedle))
+          : gVals.length > 0;
+        if (matched) bucket.male += 1;
+      }
+      if (genderFilter !== 'male') {
+        const bVals = getPartnerAnswersForQuestion(cp, block.part1QuestionId, 'bride');
+        const matched = optNeedle
+          ? bVals.some((v) => v.toLowerCase() === optNeedle || v.toLowerCase().includes(optNeedle))
+          : bVals.length > 0;
+        if (matched) bucket.female += 1;
+      }
+    }
+
+    let totalMale = 0;
+    let totalFemale = 0;
+    for (const v of byMuni.values()) {
+      totalMale += v.male;
+      totalFemale += v.female;
+    }
+    const grandTotal = totalMale + totalFemale;
+
+    const rows = muniRows.map((mr) => {
+      const v = byMuni.get(mr.municipalityId) || { male: 0, female: 0 };
+      const tot = v.male + v.female;
+      return {
+        municipalityId: mr.municipalityId,
+        municipalityName: mr.municipalityName,
+        district: mr.district,
+        male: v.male,
+        female: v.female,
+        total: tot,
+        percent: grandTotal > 0 ? (tot / grandTotal) * 100 : 0,
+      };
+    });
+
+    return {
+      title:
+        block.label ||
+        `${field?.label || 'Part 1'} (${block.municipalityOptionValue || 'All'}) by Municipality`,
+      showGenderCols: genderFilter === 'both',
+      rows,
+      totalMale,
+      totalFemale,
+      grandTotal,
+    };
+  }
+
+  const byMuni = new Map<string, number>();
+  for (const mr of muniRows) byMuni.set(mr.municipalityId, 0);
+
+  if (mode === 'couples') {
+    for (const mr of muniRows) byMuni.set(mr.municipalityId, mr.qualifiedCouples);
+  } else if (mode === 'individuals') {
+    for (const mr of muniRows) byMuni.set(mr.municipalityId, mr.qualifiedCouples * 2);
+  } else if (mode === 'pmo_certs') {
+    for (const mr of muniRows) byMuni.set(mr.municipalityId, mr.pmoCertsReleased);
+  } else if (mode === 'pmc_certs') {
+    for (const mr of muniRows) byMuni.set(mr.municipalityId, mr.pmcCertsReleased);
+  } else if (mode === 'living_in') {
+    for (const cp of qualified) {
+      const ans =
+        cp.intake?.groomAnswers?.q_living_in ||
+        cp.intake?.brideAnswers?.q_living_in ||
+        '';
+      if (/^yes/i.test(String(ans).trim())) {
+        byMuni.set(cp.municipalityId, (byMuni.get(cp.municipalityId) || 0) + 1);
+      }
+    }
+  } else if (mode === 'dont_want_pregnancy') {
+    for (const cp of qualified) {
+      const ans = String(cp.intake?.brideAnswers?.q_pregnancy_desire || '').toLowerCase();
+      if (ans.includes("don't want") || ans.includes('do not want') || ans.includes('no longer')) {
+        byMuni.set(cp.municipalityId, (byMuni.get(cp.municipalityId) || 0) + 1);
+      }
+    }
+  }
+
+  let grandTotal = 0;
+  for (const v of byMuni.values()) grandTotal += v;
+
+  const titleByMode: Record<string, string> = {
+    couples: 'Qualified Couples by Municipality',
+    individuals: 'Individuals Served by Municipality',
+    living_in: 'Currently Living-In Couples by Municipality',
+    dont_want_pregnancy: 'Brides Not Wanting Pregnancy by Municipality',
+    pmo_certs: 'PMO Certificates Released by Municipality',
+    pmc_certs: 'PMC Certificates Released by Municipality',
+  };
+
+  return {
+    title: block.label || titleByMode[mode] || 'Municipality Breakdown',
+    showGenderCols: false,
+    rows: muniRows.map((mr) => {
+      const total = byMuni.get(mr.municipalityId) || 0;
+      return {
+        municipalityId: mr.municipalityId,
+        municipalityName: mr.municipalityName,
+        district: mr.district,
+        male: 0,
+        female: 0,
+        total,
+        percent: grandTotal > 0 ? (total / grandTotal) * 100 : 0,
+      };
+    }),
+    totalMale: 0,
+    totalFemale: 0,
+    grandTotal,
+  };
+}
+
+function expandDynamicPart1Functions(expr: string, report: OfficialPMOCReportData): string {
+  const qualified = report.qualifiedCoupleRecords || [];
+
+  const countForQuestion = (qId: string, option: string, gender: string): { count: number; base: number } => {
+    const optNeedle = option.trim().toLowerCase();
+    const g = gender.trim().toLowerCase() || 'both';
+    let count = 0;
+    let base = 0;
+    for (const cp of qualified) {
+      if (g !== 'female') {
+        const vals = getPartnerAnswersForQuestion(cp, qId, 'groom');
+        if (vals.length > 0) base += 1;
+        if (
+          optNeedle
+            ? vals.some((v) => v.toLowerCase() === optNeedle || v.toLowerCase().includes(optNeedle))
+            : vals.length > 0
+        ) {
+          count += 1;
+        }
+      }
+      if (g !== 'male') {
+        const vals = getPartnerAnswersForQuestion(cp, qId, 'bride');
+        if (vals.length > 0) base += 1;
+        if (
+          optNeedle
+            ? vals.some((v) => v.toLowerCase() === optNeedle || v.toLowerCase().includes(optNeedle))
+            : vals.length > 0
+        ) {
+          count += 1;
+        }
+      }
+    }
+    return { count, base };
+  };
+
+  let out = expr.replace(
+    /\bQCOUNT\(\s*["']([^"']+)["']\s*(?:,\s*["']([^"']*)["']\s*)?(?:,\s*["']([^"']*)["']\s*)?\)/gi,
+    (_, qId: string, opt = '', gender = 'both') => String(countForQuestion(qId, opt, gender).count)
+  );
+
+  out = out.replace(
+    /\bQPCT\(\s*["']([^"']+)["']\s*(?:,\s*["']([^"']*)["']\s*)?(?:,\s*["']([^"']*)["']\s*)?\)/gi,
+    (_, qId: string, opt = '', gender = 'both') => {
+      const res = countForQuestion(qId, opt, gender);
+      const pctVal = res.base > 0 ? (res.count / res.base) * 100 : 0;
+      return pctVal.toFixed(4);
+    }
+  );
+
+  out = out.replace(/\bMCOUNT\(\s*["']([^"']+)["']\s*\)/gi, (_, muniName: string) => {
+    const needle = muniName.trim().toLowerCase();
+    const row = (report.municipalityRows || []).find(
+      (m) =>
+        m.municipalityName.toLowerCase() === needle ||
+        m.municipalityId.toLowerCase() === needle
+    );
+    return String(row ? row.qualifiedCouples : 0);
+  });
+
+  return out;
+}
+
+export function createStarterCustomReportRecord(
+  name: string,
+  preset: 'executive_part1' | 'municipality_comparison' | 'blank',
+  updatedBy?: string
+): CustomReportTemplateRecord {
+  const nowIso = new Date().toISOString();
+  const id = `custom_rpt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  if (preset === 'blank') {
+    return {
+      id,
+      description: 'Blank multi-page custom report ready for your own tables and formulas.',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      updatedBy,
+      template: {
+        version: 1,
+        name,
+        paperSize: 'a4',
+        orientation: 'portrait',
+        marginMm: 8,
+        showPageNumbers: true,
+        updatedAt: nowIso,
+        updatedBy,
+        pages: [
+          {
+            id: 'page_1',
+            title: 'Page 1 — Custom Report',
+            blocks: [
+              {
+                id: 'blk_title',
+                kind: 'text',
+                label: 'Report Title',
+                xPct: 5,
+                yPct: 3,
+                wPct: 90,
+                hPct: 7,
+                zIndex: 10,
+                visible: true,
+                text: `${name}\n{{scope_title}} · {{period_label}} ({{date_range}})`,
+                fontFamily: 'sans',
+                fontSizePt: 13,
+                fontWeight: 'bold',
+                textAlign: 'center',
+                color: '#0f172a',
+              },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  if (preset === 'municipality_comparison') {
+    return {
+      id,
+      description: 'Municipality-by-Municipality accomplishment & Part 1 comparison with live KPI formulas.',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      updatedBy,
+      template: {
+        version: 1,
+        name,
+        paperSize: 'a4',
+        orientation: 'landscape',
+        marginMm: 8,
+        showPageNumbers: true,
+        updatedAt: nowIso,
+        updatedBy,
+        pages: [
+          {
+            id: 'page_1',
+            title: 'Page 1 — Municipality Comparison',
+            blocks: [
+              {
+                id: 'blk_hdr',
+                kind: 'text',
+                label: 'Report Header',
+                xPct: 4,
+                yPct: 3,
+                wPct: 92,
+                hPct: 9,
+                zIndex: 10,
+                visible: true,
+                text: 'PROVINCE OF ILOILO · PROVINCIAL POPULATION OFFICE\n{{scope_title}} — MUNICIPALITY PMOC COMPARISON ({{period_label}})',
+                fontFamily: 'sans',
+                fontSizePt: 12,
+                fontWeight: 'bold',
+                textAlign: 'center',
+                color: '#0f172a',
+              },
+              {
+                id: 'blk_kpi1',
+                kind: 'formula_box',
+                label: 'Couples KPI',
+                xPct: 4,
+                yPct: 14,
+                wPct: 22,
+                hPct: 11,
+                zIndex: 12,
+                visible: true,
+                formulaTitle: 'Qualified Couples',
+                formulaExpression: '={{qualified_couples}}',
+                formulaDecimals: 0,
+                formulaSubtext: '{{qualified_individuals}} Individuals',
+                bgColor: '#f0fdfa',
+                borderColor: '#0d9488',
+                borderWidthPx: 1,
+                borderRadiusPx: 8,
+                color: '#0f766e',
+              },
+              {
+                id: 'blk_kpi2',
+                kind: 'formula_box',
+                label: 'Living-In % KPI',
+                xPct: 27.5,
+                yPct: 14,
+                wPct: 22,
+                hPct: 11,
+                zIndex: 12,
+                visible: true,
+                formulaTitle: 'Living-In Rate',
+                formulaExpression: '=PCT({{living_in_yes}}, {{qualified_couples}})',
+                formulaSuffix: '%',
+                formulaDecimals: 1,
+                formulaSubtext: '{{living_in_yes}} couples cohabiting',
+                bgColor: '#eff6ff',
+                borderColor: '#2563eb',
+                borderWidthPx: 1,
+                borderRadiusPx: 8,
+                color: '#1d4ed8',
+              },
+              {
+                id: 'blk_kpi3',
+                kind: 'formula_box',
+                label: 'Dont Want Pregnancy KPI',
+                xPct: 51,
+                yPct: 14,
+                wPct: 22,
+                hPct: 11,
+                zIndex: 12,
+                visible: true,
+                formulaTitle: 'Brides Avoiding Pregnancy',
+                formulaExpression: '={{bride_dont_want_pregnancy}}',
+                formulaDecimals: 0,
+                formulaSubtext: 'Part 1 Maternal Indicator',
+                bgColor: '#fff1f2',
+                borderColor: '#e11d48',
+                borderWidthPx: 1,
+                borderRadiusPx: 8,
+                color: '#be123c',
+              },
+              {
+                id: 'blk_kpi4',
+                kind: 'formula_box',
+                label: 'FP Intent % KPI',
+                xPct: 74.5,
+                yPct: 14,
+                wPct: 21.5,
+                hPct: 11,
+                zIndex: 12,
+                visible: true,
+                formulaTitle: 'FP Intention Rate',
+                formulaExpression: '=PCT({{fp_intend_total}}, {{qualified_individuals}})',
+                formulaSuffix: '%',
+                formulaDecimals: 1,
+                formulaSubtext: '{{fp_intend_total}} intending',
+                bgColor: '#fefce8',
+                borderColor: '#ca8a04',
+                borderWidthPx: 1,
+                borderRadiusPx: 8,
+                color: '#a16207',
+              },
+              {
+                id: 'blk_muni_couples',
+                kind: 'municipality_breakdown_table',
+                label: 'Couples Served by Municipality',
+                xPct: 4,
+                yPct: 28,
+                wPct: 45,
+                hPct: 62,
+                zIndex: 10,
+                visible: true,
+                municipalityMetricMode: 'couples',
+                tableCompact: true,
+                tableHeaderBg: '#0f172a',
+                tableHeaderColor: '#ffffff',
+                tableFontSizePt: 8,
+              },
+              {
+                id: 'blk_muni_livingin',
+                kind: 'municipality_breakdown_table',
+                label: 'Living-In Couples by Municipality',
+                xPct: 51,
+                yPct: 28,
+                wPct: 45,
+                hPct: 62,
+                zIndex: 10,
+                visible: true,
+                municipalityMetricMode: 'living_in',
+                tableCompact: true,
+                tableHeaderBg: '#1e3a8a',
+                tableHeaderColor: '#ffffff',
+                tableFontSizePt: 8,
+              },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  const baseTpl = createDefaultConsolidatedReportTemplate();
+  return {
+    id,
+    description: 'Editable multi-page Part 1 crosstab & KPI formula layout for Monthly, Semi-Annual, and Yearly reporting.',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    updatedBy,
+    template: {
+      ...baseTpl,
+      name,
+      updatedAt: nowIso,
+      updatedBy,
+    },
+  };
+}
+
+export function createDefaultCustomReportLibrary(): CustomReportLibraryConfig {
+  const nowIso = new Date().toISOString();
+  return {
+    reports: [
+      createStarterCustomReportRecord('PPO Custom Executive & Part 1 Report', 'executive_part1'),
+      createStarterCustomReportRecord('Municipality Comparison & Formula Sheet', 'municipality_comparison'),
+    ],
+    updatedAt: nowIso,
+  };
+}
+
+export function normalizeCustomReportLibraryConfig(
+  raw: any,
+  updatedAt?: string
+): CustomReportLibraryConfig {
+  const list = Array.isArray(raw?.reports) ? raw.reports : [];
+  const normalized: CustomReportTemplateRecord[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const tpl = normalizeReportTemplateConfig(item?.template, item?.updatedAt || updatedAt);
+    if (!tpl) continue;
+    normalized.push({
+      id: typeof item?.id === 'string' && item.id ? item.id : `custom_rpt_${i + 1}`,
+      description: typeof item?.description === 'string' ? item.description : undefined,
+      template: tpl,
+      createdAt: typeof item?.createdAt === 'string' ? item.createdAt : updatedAt || new Date().toISOString(),
+      updatedAt: typeof item?.updatedAt === 'string' ? item.updatedAt : updatedAt || new Date().toISOString(),
+      updatedBy: typeof item?.updatedBy === 'string' ? item.updatedBy : undefined,
+    });
+  }
+  if (normalized.length === 0) {
+    return createDefaultCustomReportLibrary();
+  }
+  return {
+    reports: normalized,
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : updatedAt || new Date().toISOString(),
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
+
+export function downloadCustomReportXlsx(
+  template: ConsolidatedReportTemplate,
+  report: OfficialPMOCReportData,
+  overrides?: { preparedBy?: string; notedBy?: string }
+): void {
+  const ctx = buildReportTokenContext(report, overrides);
+  const sheets: XlsxSheetSpec[] = [];
+
+  const kpiRows: XlsxSheetSpec['rows'] = [
+    { cells: [template.name], style: 'title' },
+    {
+      cells: [
+        `Scope: ${report.scopeTitle} (${report.scopeLevel})`,
+        `Period: ${report.periodLabel}`,
+        `Range: ${formatDateMmDdYyyy(report.startDateIso)} – ${formatDateMmDdYyyy(report.endDateIso)}`,
+      ],
+      style: 'normal',
+    },
+    { cells: [''], style: 'normal' },
+    { cells: ['Page', 'Formula Box / KPI', 'Formula Expression', 'Computed Value', 'Note'], style: 'header' },
+  ];
+
+  for (let pIdx = 0; pIdx < template.pages.length; pIdx++) {
+    const page = template.pages[pIdx];
+    for (const blk of page.blocks) {
+      if (!blk.visible) continue;
+      if (blk.kind === 'formula_box') {
+        const { value } = evaluateNumericFormula(blk.formulaExpression || '0', ctx, report);
+        const formatted = `${blk.formulaPrefix || ''}${formatFormulaNumber(
+          value,
+          blk.formulaDecimals ?? 0
+        )}${blk.formulaSuffix || ''}`;
+        kpiRows.push({
+          cells: [
+            `Page ${pIdx + 1}`,
+            resolveReportTextOrFormula(blk.formulaTitle || blk.label, ctx, 1, report),
+            blk.formulaExpression || '',
+            formatted,
+            resolveReportTextOrFormula(blk.formulaSubtext || '', ctx, 1, report),
+          ],
+        });
+      }
+    }
+  }
+  sheets.push({ name: 'Summary & Formulas', rows: kpiRows, colWidths: [12, 32, 36, 18, 30] });
+
+  let tableIdx = 1;
+  for (const page of template.pages) {
+    for (const blk of page.blocks) {
+      if (!blk.visible) continue;
+
+      if (blk.kind === 'crosstab_table' && blk.tableSourceId?.startsWith('crosstab:')) {
+        const tbl = report.part1Crosstabs.find(
+          (t) => t.id === blk.tableSourceId!.slice('crosstab:'.length)
+        );
+        if (!tbl) continue;
+        sheets.push({
+          name: `${tableIdx++}. ${tbl.title.slice(0, 26)}`,
+          rows: [
+            { cells: [tbl.title], style: 'title' },
+            { cells: ['Category', 'Male', 'Female', 'Total', '%'], style: 'header' },
+            ...tbl.rows.map((r) => ({
+              cells: [r.label, r.male, r.female, r.total, `${r.percent.toFixed(1)}%`],
+            })),
+            {
+              cells: ['TOTAL', tbl.totalMale, tbl.totalFemale, tbl.grandTotal, tbl.grandTotal > 0 ? '100%' : '0%'],
+              style: 'total',
+            },
+          ],
+          colWidths: [36, 12, 12, 12, 12],
+        });
+      } else if (blk.kind === 'indicator_table' && blk.tableSourceId?.startsWith('counts:')) {
+        const grp = report.part1Counts.find(
+          (g) => g.id === blk.tableSourceId!.slice('counts:'.length)
+        );
+        if (!grp) continue;
+        sheets.push({
+          name: `${tableIdx++}. ${grp.title.slice(0, 26)}`,
+          rows: [
+            { cells: [grp.title], style: 'title' },
+            { cells: ['Indicator', 'Count', 'Unit', '% of Base'], style: 'header' },
+            ...grp.items.map((it) => ({
+              cells: [it.label, it.count, it.unit, `${it.percentOfBase.toFixed(1)}%`],
+            })),
+          ],
+          colWidths: [48, 12, 14, 14],
+        });
+      } else if (blk.kind === 'part1_question_table') {
+        const res = computePart1QuestionTable(report, blk.part1QuestionId, blk.part1QuestionLabel || blk.label);
+        sheets.push({
+          name: `${tableIdx++}. ${res.title.slice(0, 26)}`,
+          rows: [
+            { cells: [res.title], style: 'title' },
+            { cells: ['Answer Choice', 'Male', 'Female', 'Total', '%'], style: 'header' },
+            ...res.rows.map((r) => ({
+              cells: [r.label, r.male, r.female, r.total, `${r.percent.toFixed(1)}%`],
+            })),
+            {
+              cells: ['TOTAL', res.totalMale, res.totalFemale, res.grandTotal, res.grandTotal > 0 ? '100%' : '0%'],
+              style: 'total',
+            },
+          ],
+          colWidths: [38, 12, 12, 12, 12],
+        });
+      } else if (blk.kind === 'municipality_breakdown_table') {
+        const res = computeMunicipalityBreakdownTable(report, blk);
+        const hdr = res.showGenderCols
+          ? ['Municipality', 'District', 'Male', 'Female', 'Total', '%']
+          : ['Municipality', 'District', 'Count', '%'];
+        sheets.push({
+          name: `${tableIdx++}. ${res.title.slice(0, 26)}`,
+          rows: [
+            { cells: [res.title], style: 'title' },
+            { cells: hdr, style: 'header' },
+            ...res.rows.map((r) => ({
+              cells: res.showGenderCols
+                ? [r.municipalityName, r.district, r.male, r.female, r.total, `${r.percent.toFixed(1)}%`]
+                : [r.municipalityName, r.district, r.total, `${r.percent.toFixed(1)}%`],
+            })),
+            {
+              cells: res.showGenderCols
+                ? ['TOTAL', '', res.totalMale, res.totalFemale, res.grandTotal, res.grandTotal > 0 ? '100%' : '0%']
+                : ['TOTAL', '', res.grandTotal, res.grandTotal > 0 ? '100%' : '0%'],
+              style: 'total',
+            },
+          ],
+          colWidths: res.showGenderCols ? [26, 26, 10, 10, 12, 10] : [28, 28, 12, 12],
+        });
+      } else if (blk.kind === 'custom_table' && blk.customColumns?.length) {
+        sheets.push({
+          name: `${tableIdx++}. ${blk.label.slice(0, 26)}`,
+          rows: [
+            { cells: [blk.label], style: 'title' },
+            { cells: blk.customColumns, style: 'header' },
+            ...(blk.customRows || []).map((row) => ({
+              cells: row.map((cell) => resolveReportTextOrFormula(cell.text, ctx, 1, report)),
+            })),
+          ],
+          colWidths: blk.customColumns.map(() => 22),
+        });
+      }
+    }
+  }
+
+  const blob = createXlsxBlob(sheets);
+  const safeName = template.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+  const safeScope = report.scopeTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `iUPOD_${safeName}_${safeScope}_${report.startDateIso}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

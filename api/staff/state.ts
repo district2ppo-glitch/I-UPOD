@@ -287,6 +287,15 @@ export async function GET(request: Request): Promise<Response> {
       reportTemplateRow?.updated_at
     );
 
+    const customReportsRow = configs.find(
+      (r: any) => r.id === 'app_custom_reports_library' || r.categories?.isCustomReportsLibrary
+    );
+    const customReportLibrary =
+      customReportsRow?.categories?.customReportLibrary &&
+      Array.isArray(customReportsRow.categories.customReportLibrary.reports)
+        ? customReportsRow.categories.customReportLibrary
+        : null;
+
     // Server-side scope filtering for couples & sessions (defense-in-depth per LGU/District)
     const isProvincialFullScope =
       activeUser.role === 'super_admin' ||
@@ -455,6 +464,7 @@ export async function GET(request: Request): Promise<Response> {
           bannerNoticesConfig,
           calendarNotesConfig,
           reportTemplate,
+          customReportLibrary,
         },
       },
       {

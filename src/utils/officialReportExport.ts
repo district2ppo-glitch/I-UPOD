@@ -165,6 +165,8 @@ export interface OfficialPMOCReportData {
   municipalityRows: MunicipalityReportRow[];
   counselorRows: CounselorWorkloadRow[];
   coupleRows: CoupleRegisterRow[];
+  qualifiedCoupleRecords?: CoupleRecord[];
+  part1Fields?: FormQuestionField[];
 }
 
 export function resolvePeriodRange(
@@ -1781,6 +1783,13 @@ export function buildOfficialPMOCReport(params: {
     municipalityRows,
     counselorRows,
     coupleRows,
+    qualifiedCoupleRecords: qualifiedCouples,
+    part1Fields: (
+      formFields ||
+      forms?.find((f) => f.municipalityId === 'all')?.fields ||
+      forms?.[0]?.fields ||
+      []
+    ).filter((f) => !f.stage || f.stage === 'part1_pre_intake'),
   };
 }
 
@@ -1954,7 +1963,7 @@ function colIndexToLetter(index: number): string {
   return out;
 }
 
-interface XlsxSheetSpec {
+export interface XlsxSheetSpec {
   name: string;
   rows: { cells: (string | number)[]; style?: 'title' | 'header' | 'total' | 'normal' }[];
   colWidths?: number[];
@@ -2104,7 +2113,7 @@ function buildZipBytes(entries: { path: string; content: string }[]): Uint8Array
   return out;
 }
 
-function createXlsxBlob(sheets: XlsxSheetSpec[]): Blob {
+export function createXlsxBlob(sheets: XlsxSheetSpec[]): Blob {
   const safeSheets = sheets.map((s, idx) => ({
     ...s,
     name:

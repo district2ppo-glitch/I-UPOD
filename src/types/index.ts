@@ -670,6 +670,8 @@ export type ReportCanvasBlockKind =
   | 'formula_box'
   | 'crosstab_table'
   | 'indicator_table'
+  | 'part1_question_table'
+  | 'municipality_breakdown_table'
   | 'custom_table'
   | 'logo'
   | 'divider';
@@ -719,6 +721,19 @@ export interface ReportCanvasBlock {
   tableHeaderBg?: string;
   tableHeaderColor?: string;
   tableFontSizePt?: number;
+  // Dynamic Part 1 Question Table & Municipality Comparison Table bindings
+  part1QuestionId?: string;
+  part1QuestionLabel?: string;
+  municipalityMetricMode?:
+    | 'couples'
+    | 'individuals'
+    | 'living_in'
+    | 'dont_want_pregnancy'
+    | 'pmo_certs'
+    | 'pmc_certs'
+    | 'part1_option';
+  municipalityOptionValue?: string;
+  municipalityGenderFilter?: 'both' | 'male' | 'female';
   // Custom Editable Formula Grid Table
   customColumns?: string[];
   customRows?: ReportCustomTableCell[][];
@@ -743,6 +758,21 @@ export interface ConsolidatedReportTemplate {
   marginMm: number;
   showPageNumbers?: boolean;
   pages: ReportTemplatePage[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface CustomReportTemplateRecord {
+  id: string;
+  description?: string;
+  template: ConsolidatedReportTemplate;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface CustomReportLibraryConfig {
+  reports: CustomReportTemplateRecord[];
   updatedAt: string;
   updatedBy?: string;
 }

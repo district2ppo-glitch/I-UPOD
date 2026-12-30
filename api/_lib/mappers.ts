@@ -475,7 +475,8 @@ export function mapFormFromRow(row: any): FormTemplate | null {
     payload.isStaffDelegationConfig ||
     payload.isBannerNoticesConfig ||
     payload.isCalendarNotesConfig ||
-    payload.isReportTemplateConfig
+    payload.isReportTemplateConfig ||
+    payload.isCustomReportsLibrary
   ) {
     return null;
   }

@@ -1069,6 +1069,34 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
+    if (action === 'upsertCustomReportLibrary') {
+      const deny = requireRoles(actor, ['super_admin']);
+      if (deny) return respond({ error: deny }, 403);
+      const lib = payload;
+      if (!lib || typeof lib !== 'object' || !Array.isArray(lib.reports)) {
+        return respond({ error: 'Invalid custom report library payload.' }, 400);
+      }
+      const updatedAt = lib.updatedAt || new Date().toISOString();
+      const { error } = await admin.from('questionnaire_configs').upsert(
+        {
+          id: 'app_custom_reports_library',
+          categories: {
+            isCustomReportsLibrary: true,
+            customReportLibrary: {
+              ...lib,
+              updatedAt,
+              updatedBy: actor.name,
+            },
+            updatedAt,
+            updatedBy: actor.name,
+          },
+          updated_at: updatedAt,
+        },
+        { onConflict: 'id' }
+      );
+      return respond(error ? { error: error.message } : {}, error ? 500 : 200);
+    }
+
     if (action === 'purgeSandboxRecords') {
       const deny = requireRoles(actor, ['super_admin']);
       if (deny) return respond({ error: deny }, 403);

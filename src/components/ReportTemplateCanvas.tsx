@@ -9,6 +9,8 @@ import type { OfficialPMOCReportData } from '../utils/officialReportExport';
 import {
   buildReportTokenContext,
   clampReportBlockGeometry,
+  computeMunicipalityBreakdownTable,
+  computePart1QuestionTable,
   evaluateNumericFormula,
   formatFormulaNumber,
   resolveReportTextOrFormula,
@@ -468,7 +470,7 @@ const ReportBlockContent: React.FC<{
   }
 
   if (block.kind === 'formula_box') {
-    const { value, error } = evaluateNumericFormula(block.formulaExpression || '0', tokenCtx);
+    const { value, error } = evaluateNumericFormula(block.formulaExpression || '0', tokenCtx, report);
     const formatted = error
       ? 'ERR'
       : formatFormulaNumber(
@@ -477,9 +479,9 @@ const ReportBlockContent: React.FC<{
           block.formulaPrefix || '',
           block.formulaSuffix || ''
         );
-    const resolvedTitle = resolveReportTextOrFormula(block.formulaTitle || block.label, tokenCtx);
+    const resolvedTitle = resolveReportTextOrFormula(block.formulaTitle || block.label, tokenCtx, 1, report);
     const resolvedSub = block.formulaSubtext
-      ? resolveReportTextOrFormula(block.formulaSubtext, tokenCtx)
+      ? resolveReportTextOrFormula(block.formulaSubtext, tokenCtx, 1, report)
       : '';
     return (
       <div
@@ -517,6 +519,174 @@ const ReportBlockContent: React.FC<{
     return <BuiltinReportTableRenderer block={block} report={report} />;
   }
 
+  if (block.kind === 'part1_question_table') {
+    const fontSizePx = Math.max(8, Math.round((block.tableFontSizePt || 8) * 1.32));
+    const headerBg = block.tableHeaderBg || '#0f172a';
+    const headerColor = block.tableHeaderColor || '#ffffff';
+    const cellPad = block.tableCompact !== false ? '2px 5px' : '4px 7px';
+    const res = computePart1QuestionTable(
+      report,
+      block.part1QuestionId,
+      block.part1QuestionLabel || block.label
+    );
+    return (
+      <div className="w-full h-full flex flex-col border border-slate-300 rounded overflow-hidden bg-white">
+        <div
+          className="font-bold px-2 py-1 leading-tight truncate shrink-0"
+          style={{ backgroundColor: headerBg, color: headerColor, fontSize: `${fontSizePx + 0.5}px` }}
+        >
+          {res.title}
+        </div>
+        <div className="flex-1 overflow-hidden">
+          <table className="w-full border-collapse text-left" style={{ fontSize: `${fontSizePx}px` }}>
+            <thead>
+              <tr className="bg-slate-100 border-b border-slate-300 font-bold text-slate-800">
+                <th style={{ padding: cellPad }}>Part 1 Response</th>
+                <th style={{ padding: cellPad }} className="text-right">Male</th>
+                <th style={{ padding: cellPad }} className="text-right">Female</th>
+                <th style={{ padding: cellPad }} className="text-right">Total</th>
+                <th style={{ padding: cellPad }} className="text-right">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {res.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} style={{ padding: cellPad }} className="text-center text-slate-400">
+                    No responses recorded in period
+                  </td>
+                </tr>
+              ) : (
+                res.rows.map((r) => (
+                  <tr key={r.label} className="border-b border-slate-200">
+                    <td style={{ padding: cellPad }} className="text-slate-900 font-medium truncate max-w-[165px]">
+                      {r.label}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-sky-900">
+                      {r.male}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-rose-900">
+                      {r.female}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular font-bold text-slate-900">
+                      {r.total}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-slate-600">
+                      {r.percent.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {res.rows.length > 0 && (
+              <tfoot>
+                <tr className="bg-slate-100 border-t border-slate-300 font-bold text-slate-900">
+                  <td style={{ padding: cellPad }}>TOTAL</td>
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.totalMale}</td>
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.totalFemale}</td>
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.grandTotal}</td>
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">
+                    {res.grandTotal > 0 ? '100%' : '0%'}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (block.kind === 'municipality_breakdown_table') {
+    const fontSizePx = Math.max(8, Math.round((block.tableFontSizePt || 8) * 1.32));
+    const headerBg = block.tableHeaderBg || '#1e3a8a';
+    const headerColor = block.tableHeaderColor || '#ffffff';
+    const cellPad = block.tableCompact !== false ? '2px 5px' : '4px 7px';
+    const res = computeMunicipalityBreakdownTable(report, block);
+    return (
+      <div className="w-full h-full flex flex-col border border-slate-300 rounded overflow-hidden bg-white">
+        <div
+          className="font-bold px-2 py-1 leading-tight truncate shrink-0"
+          style={{ backgroundColor: headerBg, color: headerColor, fontSize: `${fontSizePx + 0.5}px` }}
+        >
+          {res.title}
+        </div>
+        <div className="flex-1 overflow-hidden">
+          <table className="w-full border-collapse text-left" style={{ fontSize: `${fontSizePx}px` }}>
+            <thead>
+              <tr className="bg-slate-100 border-b border-slate-300 font-bold text-slate-800">
+                <th style={{ padding: cellPad }}>Municipality</th>
+                <th style={{ padding: cellPad }}>District</th>
+                {res.showGenderCols && (
+                  <>
+                    <th style={{ padding: cellPad }} className="text-right">Male</th>
+                    <th style={{ padding: cellPad }} className="text-right">Female</th>
+                  </>
+                )}
+                <th style={{ padding: cellPad }} className="text-right">Total</th>
+                <th style={{ padding: cellPad }} className="text-right">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {res.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={res.showGenderCols ? 6 : 4} style={{ padding: cellPad }} className="text-center text-slate-400">
+                    No municipalities in scope
+                  </td>
+                </tr>
+              ) : (
+                res.rows.slice(0, 22).map((r) => (
+                  <tr key={r.municipalityId} className="border-b border-slate-200">
+                    <td style={{ padding: cellPad }} className="font-semibold text-slate-900 truncate max-w-[130px]">
+                      {r.municipalityName}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-slate-600 truncate max-w-[115px]">
+                      {r.district.replace(' Congressional District', ' Dist.')}
+                    </td>
+                    {res.showGenderCols && (
+                      <>
+                        <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-sky-900">
+                          {r.male}
+                        </td>
+                        <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-rose-900">
+                          {r.female}
+                        </td>
+                      </>
+                    )}
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular font-bold text-slate-900">
+                      {r.total}
+                    </td>
+                    <td style={{ padding: cellPad }} className="text-right font-mono-tabular text-slate-600">
+                      {r.percent.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {res.rows.length > 1 && (
+              <tfoot>
+                <tr className="bg-slate-100 border-t border-slate-300 font-bold text-slate-900">
+                  <td colSpan={2} style={{ padding: cellPad }}>
+                    TOTAL ({res.rows.length} LGUs)
+                  </td>
+                  {res.showGenderCols && (
+                    <>
+                      <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.totalMale}</td>
+                      <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.totalFemale}</td>
+                    </>
+                  )}
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">{res.grandTotal}</td>
+                  <td style={{ padding: cellPad }} className="text-right font-mono-tabular">
+                    {res.grandTotal > 0 ? '100%' : '0%'}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   if (block.kind === 'custom_table') {
     const cols = block.customColumns || ['Indicator', 'Male', 'Female', 'Total'];
     const rows = block.customRows || [];
@@ -530,7 +700,7 @@ const ReportBlockContent: React.FC<{
             className="font-bold px-2 py-1 leading-tight truncate shrink-0"
             style={{ backgroundColor: headerBg, color: headerColor, fontSize: `${fontSizePx + 0.5}px` }}
           >
-            {resolveReportTextOrFormula(block.label, tokenCtx)}
+            {resolveReportTextOrFormula(block.label, tokenCtx, 1, report)}
           </div>
         )}
         <div className="flex-1 overflow-hidden">
@@ -539,7 +709,7 @@ const ReportBlockContent: React.FC<{
               <tr className="bg-slate-100 border-b border-slate-300 font-bold text-slate-800">
                 {cols.map((col, cIdx) => (
                   <th key={cIdx} className="px-1.5 py-1 border-r last:border-r-0 border-slate-200 text-left">
-                    {resolveReportTextOrFormula(col, tokenCtx)}
+                    {resolveReportTextOrFormula(col, tokenCtx, 1, report)}
                   </th>
                 ))}
               </tr>
@@ -549,7 +719,7 @@ const ReportBlockContent: React.FC<{
                 <tr key={rIdx} className="border-b border-slate-200">
                   {cols.map((_, cIdx) => {
                     const cell = row[cIdx] || { text: '' };
-                    const rendered = resolveReportTextOrFormula(cell.text, tokenCtx);
+                    const rendered = resolveReportTextOrFormula(cell.text, tokenCtx, 1, report);
                     return (
                       <td
                         key={cIdx}
@@ -575,7 +745,7 @@ const ReportBlockContent: React.FC<{
   }
 
   // Default: 'text'
-  const resolvedText = resolveReportTextOrFormula(block.text || '', tokenCtx);
+  const resolvedText = resolveReportTextOrFormula(block.text || '', tokenCtx, 1, report);
   return (
     <div
       className="w-full h-full overflow-hidden whitespace-pre-wrap"

@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
-import { Building2, MapPin } from 'lucide-react';
+import { CustomReportsBuilderPanel } from './CustomReportsBuilderPanel';
+import { Building2, FileSpreadsheet, MapPin, PenTool } from 'lucide-react';
 
 export const ConsolidatedReportsTab: React.FC = () => {
   const {
@@ -26,7 +27,11 @@ export const ConsolidatedReportsTab: React.FC = () => {
     assignedDistrict,
     isEffectiveSandboxMode,
     consolidatedReportTemplate,
+    customReportLibrary,
+    saveCustomReportLibrary,
   } = useIUPOD();
+
+  const [reportViewMode, setReportViewMode] = useState<'standard' | 'custom_builder'>('standard');
 
   const hasMultiMuniScope =
     isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor;
@@ -184,24 +189,86 @@ export const ConsolidatedReportsTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <OfficialPMOCReportModal
-        inline
-        scopeControls={scopeControls}
-        scopedMunicipalities={scopedMunicipalities}
-        allMunicipalities={municipalities}
-        couples={couples}
-        sessions={sessions}
-        counselors={counselors}
-        counselorLendings={counselorLendings}
-        formFields={scopedForm?.fields}
-        forms={forms}
-        reportTemplate={consolidatedReportTemplate}
-        scopeLevel={scopeLevel}
-        scopeTitle={scopeTitle}
-        preparedByName={currentUser?.name || 'i-UPOD Staff'}
-        preparedByRole={preparedByRole}
-        isSandboxMode={isEffectiveSandboxMode}
-      />
+      {/* Sub-Tab Switcher: Standard Official Report vs Custom Formatted Reports & Formula Builder */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2.5 shadow-2xs">
+        <div className="inline-flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setReportViewMode('standard')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
+              reportViewMode === 'standard'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Official Consolidated PMOC Report</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportViewMode('custom_builder')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition ${
+              reportViewMode === 'custom_builder'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <PenTool className="w-4 h-4" />
+            <span>
+              {isSuperAdmin ? 'Custom Reports & Format Builder' : 'Custom Reports'}
+            </span>
+          </button>
+        </div>
+
+        <span className="text-[11px] text-slate-500 px-2">
+          {reportViewMode === 'standard'
+            ? 'Standard PPO/POPCOM monthly, semi-annual & yearly consolidation'
+            : isSuperAdmin
+            ? 'Super Admin Builder: drag/resize Part 1 tables, Municipality comparisons & live formulas'
+            : 'Custom multi-page formats auto-computed for your scope & period'}
+        </span>
+      </div>
+
+      {reportViewMode === 'standard' ? (
+        <OfficialPMOCReportModal
+          inline
+          scopeControls={scopeControls}
+          scopedMunicipalities={scopedMunicipalities}
+          allMunicipalities={municipalities}
+          couples={couples}
+          sessions={sessions}
+          counselors={counselors}
+          counselorLendings={counselorLendings}
+          formFields={scopedForm?.fields}
+          forms={forms}
+          reportTemplate={consolidatedReportTemplate}
+          scopeLevel={scopeLevel}
+          scopeTitle={scopeTitle}
+          preparedByName={currentUser?.name || 'i-UPOD Staff'}
+          preparedByRole={preparedByRole}
+          isSandboxMode={isEffectiveSandboxMode}
+        />
+      ) : (
+        <CustomReportsBuilderPanel
+          scopeControls={scopeControls}
+          scopedMunicipalities={scopedMunicipalities}
+          allMunicipalities={municipalities}
+          couples={couples}
+          sessions={sessions}
+          counselors={counselors}
+          counselorLendings={counselorLendings}
+          formFields={scopedForm?.fields}
+          forms={forms}
+          scopeLevel={scopeLevel}
+          scopeTitle={scopeTitle}
+          preparedByName={currentUser?.name || 'i-UPOD Staff'}
+          preparedByRole={preparedByRole}
+          isSandboxMode={isEffectiveSandboxMode}
+          isSuperAdmin={isSuperAdmin}
+          savedLibrary={customReportLibrary}
+          onSaveLibrary={saveCustomReportLibrary}
+        />
+      )}
     </div>
   );
 };
