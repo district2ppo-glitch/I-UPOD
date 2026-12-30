@@ -1,29 +1,180 @@
 import React, { useId, useState } from 'react';
 
 /**
- * High-contrast, punchy, print-safe categorical palette inspired by i-UPOD's official crest.
- * Distinct both on bright presentation projectors and on color/grayscale paper prints.
+ * Refined Executive & Institutional Presentation Palette.
+ * High-contrast, colorblind-conscious, crisp on boardroom projectors and printed PDFs.
  */
 export const PUNCHY_PALETTE = [
-  'var(--chart-c1, #0D9488)', // Vivid Teal / Luminous Aqua
-  'var(--chart-c2, #2563EB)', // Royal Cobalt / Electric Sky
-  'var(--chart-c3, #F97316)', // Vibrant Tangerine
-  'var(--chart-c4, #E11D48)', // Punchy Crimson / Luminous Coral
-  'var(--chart-c5, #7C3AED)', // Electric Violet / Neon Orchid
-  'var(--chart-c6, #F59E0B)', // Marigold Amber / Bright Gold
-  'var(--chart-c7, #10B981)', // Crisp Emerald / Mint
-  'var(--chart-c8, #0891B2)', // Deep Cyan / Bright Cyan
-  'var(--chart-c9, #DB2777)', // Berry Magenta / Vibrant Pink
-  'var(--chart-c10, #4F46E5)', // Indigo / Periwinkle
+  'var(--chart-c1, #0F766E)', // Deep Institutional Teal
+  'var(--chart-c2, #1D4ED8)', // Executive Royal Blue
+  'var(--chart-c3, #D97706)', // Warm Ochre Amber
+  'var(--chart-c4, #BE123C)', // Authoritative Crimson
+  'var(--chart-c5, #4F46E5)', // Boardroom Indigo
+  'var(--chart-c6, #059669)', // Civic Emerald
+  'var(--chart-c7, #0284C7)', // Cerulean Sky
+  'var(--chart-c8, #7C3AED)', // Royal Violet
+  'var(--chart-c9, #C2410C)', // Burnt Sienna
+  'var(--chart-c10, #334155)', // Slate Charcoal
 ];
 
 export const RATING_SCALE_COLORS: Record<string, string> = {
-  '1': 'var(--chart-c4, #E11D48)',
-  '2': 'var(--chart-c3, #F97316)',
-  '3': 'var(--chart-c6, #F59E0B)',
-  '4': 'var(--chart-c8, #0EA5E9)',
-  '5': 'var(--chart-c7, #10B981)',
+  '1': 'var(--chart-c4, #BE123C)',
+  '2': 'var(--chart-c3, #EA580C)',
+  '3': 'var(--chart-c6, #D97706)',
+  '4': 'var(--chart-c8, #0284C7)',
+  '5': 'var(--chart-c7, #059669)',
 };
+
+/**
+ * Computes human-friendly rounded Y-axis ticks (1, 2, 5, 10, 20, 25, 50, 100...)
+ * so charts always look clean and executive on slides and printed reports.
+ */
+export function computeNiceScale(maxValue: number, tickCount = 4): { niceMax: number; ticks: number[] } {
+  const safeMax = Math.max(1, maxValue);
+  const rawStep = safeMax / tickCount;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const normalized = rawStep / magnitude;
+  let niceStepFactor = 1;
+  if (normalized <= 1) niceStepFactor = 1;
+  else if (normalized <= 2) niceStepFactor = 2;
+  else if (normalized <= 2.5) niceStepFactor = 2.5;
+  else if (normalized <= 5) niceStepFactor = 5;
+  else niceStepFactor = 10;
+
+  let step = niceStepFactor * magnitude;
+  if (step < 1) step = 1;
+  else if (step < 5 && !Number.isInteger(step)) step = Math.ceil(step);
+
+  const niceMax = Math.max(step * tickCount, Math.ceil(safeMax / step) * step);
+  const ticks: number[] = [];
+  for (let i = 0; i <= tickCount; i++) {
+    ticks.push(Math.round((niceMax * i) / tickCount));
+  }
+  return { niceMax, ticks };
+}
+
+/**
+ * Fritsch-Carlson monotone cubic Bezier spline generator.
+ * Produces smooth executive trend curves that NEVER overshoot peaks or dip below zero.
+ */
+export function buildSmoothMonotonePath(pts: Array<{ x: number; y: number }>): string {
+  const n = pts.length;
+  if (n === 0) return '';
+  if (n === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  if (n === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+
+  const dx: number[] = [];
+  const dy: number[] = [];
+  const m: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dxi = pts[i + 1].x - pts[i].x;
+    const dyi = pts[i + 1].y - pts[i].y;
+    dx.push(dxi);
+    dy.push(dyi);
+    m.push(dxi !== 0 ? dyi / dxi : 0);
+  }
+
+  const tangents: number[] = new Array(n).fill(0);
+  tangents[0] = m[0];
+  tangents[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      tangents[i] = (m[i - 1] + m[i]) * 0.5;
+    }
+  }
+
+  // Clamp tangents to preserve monotonicity
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(m[i]) < 1e-6) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+    } else {
+      const a = tangents[i] / m[i];
+      const b = tangents[i + 1] / m[i];
+      const s = a * a + b * b;
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s);
+        tangents[i] = t * a * m[i];
+        tangents[i + 1] = t * b * m[i];
+      }
+    }
+  }
+
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    const cp1x = pts[i].x + h;
+    const cp1y = pts[i].y + tangents[i] * h;
+    const cp2x = pts[i + 1].x - h;
+    const cp2y = pts[i + 1].y - tangents[i + 1] * h;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${pts[i + 1].x.toFixed(1)} ${pts[i + 1].y.toFixed(1)}`;
+  }
+  return d;
+}
+
+/**
+ * Generates a top-rounded SVG bar rectangle path (flat bottom along X-axis, rounded top corners).
+ */
+function buildTopRoundedBarPath(x: number, y: number, w: number, h: number, r: number): string {
+  if (h <= 0 || w <= 0) return '';
+  const radius = Math.min(r, w / 2, h);
+  const x2 = x + w;
+  const y2 = y + h;
+  return [
+    `M ${x.toFixed(1)} ${y2.toFixed(1)}`,
+    `L ${x.toFixed(1)} ${(y + radius).toFixed(1)}`,
+    `Q ${x.toFixed(1)} ${y.toFixed(1)} ${(x + radius).toFixed(1)} ${y.toFixed(1)}`,
+    `L ${(x2 - radius).toFixed(1)} ${y.toFixed(1)}`,
+    `Q ${x2.toFixed(1)} ${y.toFixed(1)} ${x2.toFixed(1)} ${(y + radius).toFixed(1)}`,
+    `L ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+    'Z',
+  ].join(' ');
+}
+
+function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+}
+
+function describeArcWedge(
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  startDeg: number,
+  endDeg: number
+): string {
+  const sweep = Math.min(359.95, Math.max(0.1, endDeg - startDeg));
+  const effEnd = startDeg + sweep;
+  const largeArc = sweep > 180 ? 1 : 0;
+
+  const p1 = polarToCartesian(cx, cy, outerR, startDeg);
+  const p2 = polarToCartesian(cx, cy, outerR, effEnd);
+
+  if (innerR <= 0.5) {
+    return [
+      `M ${cx.toFixed(2)} ${cy.toFixed(2)}`,
+      `L ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
+      `A ${outerR.toFixed(2)} ${outerR.toFixed(2)} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+      'Z',
+    ].join(' ');
+  }
+
+  const p3 = polarToCartesian(cx, cy, innerR, effEnd);
+  const p4 = polarToCartesian(cx, cy, innerR, startDeg);
+
+  return [
+    `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
+    `A ${outerR.toFixed(2)} ${outerR.toFixed(2)} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+    `L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`,
+    `A ${innerR.toFixed(2)} ${innerR.toFixed(2)} 0 ${largeArc} 0 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
 
 export interface DonutSliceDatum {
   label: string;
@@ -40,20 +191,26 @@ interface PunchyDonutChartProps {
   centerValue?: string | number;
   emptyText?: string;
   size?: number;
+  variant?: 'donut' | 'pie';
+  presentation?: boolean;
 }
 
 /**
- * Vector SVG Donut / Pie chart with interactive hover + print-safe direct legend with exact counts & shares.
- * Automatically ignores zero-value entries so only chosen/active categories appear.
+ * Executive SVG Donut / Pie Chart with true geometric wedges, radial hover pop-out,
+ * direct percentage callouts, and structured boardroom legend with share bars.
  */
 export const PunchyDonutChart: React.FC<PunchyDonutChartProps> = ({
   data,
   centerLabel = 'Total',
   centerValue,
   emptyText = 'No recorded responses yet.',
-  size = 180,
+  size = 188,
+  variant = 'donut',
+  presentation = false,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [chartStyle, setChartStyle] = useState<'donut' | 'pie'>(variant);
+  const shadowId = useId();
 
   const activeData = data.filter((d) => d.value > 0);
   const total = activeData.reduce((sum, d) => sum + d.value, 0);
@@ -66,144 +223,237 @@ export const PunchyDonutChart: React.FC<PunchyDonutChartProps> = ({
     );
   }
 
-  const cx = size / 2;
-  const cy = size / 2;
-  const radius = size * 0.37;
-  const strokeWidth = size * 0.165;
-  const circumference = 2 * Math.PI * radius;
+  const effectiveSize = presentation ? Math.max(240, size) : size;
+  const cx = effectiveSize / 2;
+  const cy = effectiveSize / 2;
+  const outerR = effectiveSize * 0.43;
+  const innerR = chartStyle === 'pie' ? 0 : effectiveSize * 0.255;
 
-  let cumulativeFraction = 0;
+  let cursorDeg = 0;
   const segments = activeData.map((item, idx) => {
     const fraction = item.value / total;
-    const dashLength = Math.max(0, fraction * circumference);
-    const dashGap = Math.max(0, circumference - dashLength);
-    const offset = -cumulativeFraction * circumference;
-    cumulativeFraction += fraction;
+    const sweepDeg = fraction * 360;
+    const startDeg = cursorDeg;
+    const endDeg = cursorDeg + sweepDeg;
+    const midDeg = startDeg + sweepDeg * 0.5;
+    cursorDeg = endDeg;
+
+    const labelR = chartStyle === 'pie' ? outerR * 0.62 : (outerR + innerR) * 0.5;
+    const labelPos = polarToCartesian(cx, cy, labelR, midDeg);
+    const rad = ((midDeg - 90) * Math.PI) / 180;
+    const popDist = activeData.length > 1 ? 5.5 : 0;
 
     return {
       ...item,
       color: item.color || PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length],
       pct: Math.round(fraction * 100),
-      dashLength,
-      dashGap,
-      offset,
+      exactPct: (fraction * 100).toFixed(1),
+      startDeg,
+      endDeg,
+      labelPos,
+      popX: Math.cos(rad) * popDist,
+      popY: Math.sin(rad) * popDist,
+      path: describeArcWedge(cx, cy, outerR, innerR, startDeg, endDeg),
     };
   });
 
   const hoveredItem = hoveredIdx !== null ? segments[hoveredIdx] : null;
 
   return (
-    <div className="flex flex-col sm:flex-row items-center gap-5">
-      <div className="relative shrink-0" style={{ width: size, height: size }}>
-        <svg
-          viewBox={`0 0 ${size} ${size}`}
-          width={size}
-          height={size}
-          className="overflow-visible"
-          role="img"
-          aria-label="Distribution chart"
-        >
-          {/* Base track */}
-          <circle
-            cx={cx}
-            cy={cy}
-            r={radius}
-            fill="none"
-            stroke="var(--chart-track, #E2E8F0)"
-            strokeWidth={strokeWidth}
-          />
+    <div className="space-y-3">
+      <div
+        className={`flex flex-col sm:flex-row items-center ${
+          presentation ? 'gap-8' : 'gap-5'
+        }`}
+      >
+        {/* Pie / Donut SVG Graphic */}
+        <div className="flex flex-col items-center gap-2 shrink-0">
+          <div
+            className="relative shrink-0"
+            style={{ width: effectiveSize, height: effectiveSize }}
+          >
+            <svg
+              viewBox={`0 0 ${effectiveSize} ${effectiveSize}`}
+              width={effectiveSize}
+              height={effectiveSize}
+              className="overflow-visible select-none"
+              role="img"
+              aria-label="Distribution pie chart"
+            >
+              <defs>
+                <filter id={shadowId} x="-15%" y="-15%" width="130%" height="130%">
+                  <feDropShadow dx="0" dy="3" stdDeviation="3.5" floodColor="#0F172A" floodOpacity="0.12" />
+                </filter>
+              </defs>
 
-          <g transform={`rotate(-90 ${cx} ${cy})`}>
-            {segments.map((seg, idx) => {
-              const isHovered = hoveredIdx === idx;
-              const isDimmed = hoveredIdx !== null && !isHovered;
-              // Add crisp 1.5px white visual separation when multiple slices exist
-              const visibleDash =
-                segments.length > 1 ? Math.max(1.5, seg.dashLength - 2) : seg.dashLength;
-              return (
-                <circle
-                  key={seg.label}
-                  cx={cx}
-                  cy={cy}
-                  r={radius}
-                  fill="none"
-                  stroke={seg.color}
-                  strokeWidth={isHovered ? strokeWidth + 4 : strokeWidth}
-                  strokeDasharray={`${visibleDash} ${circumference - visibleDash}`}
-                  strokeDashoffset={seg.offset}
-                  strokeLinecap="butt"
-                  opacity={isDimmed ? 0.42 : 1}
-                  className="transition-all duration-150 cursor-pointer"
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                />
-              );
-            })}
-          </g>
-        </svg>
+              <g filter={`url(#${shadowId})`}>
+                {segments.map((seg, idx) => {
+                  const isHovered = hoveredIdx === idx;
+                  const isDimmed = hoveredIdx !== null && !isHovered;
+                  return (
+                    <g
+                      key={seg.label}
+                      style={{
+                        transform: isHovered
+                          ? `translate(${seg.popX.toFixed(1)}px, ${seg.popY.toFixed(1)}px)`
+                          : 'translate(0px, 0px)',
+                        transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease',
+                        opacity: isDimmed ? 0.42 : 1,
+                      }}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredIdx(idx)}
+                      onMouseLeave={() => setHoveredIdx(null)}
+                    >
+                      <title>{`${seg.label}: ${seg.value} (${seg.exactPct}%)`}</title>
+                      <path
+                        d={seg.path}
+                        fill={seg.color}
+                        stroke="#FFFFFF"
+                        strokeWidth={segments.length > 1 ? 2 : 0}
+                        strokeLinejoin="round"
+                      />
+                      {seg.pct >= 10 && (
+                        <text
+                          x={seg.labelPos.x}
+                          y={seg.labelPos.y}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize={presentation ? 12 : effectiveSize >= 180 ? 10.5 : 9.5}
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                          className="font-mono-tabular pointer-events-none"
+                          style={{ textShadow: '0 1px 2px rgba(15,23,42,0.45)' }}
+                        >
+                          {seg.pct}%
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
 
-        {/* Center readout */}
-        <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-4">
-          <span className="font-mono-tabular text-xl font-extrabold text-slate-900 leading-none">
-            {hoveredItem ? `${hoveredItem.pct}%` : centerValue ?? total}
-          </span>
-          <span className="text-[10px] font-semibold text-slate-500 mt-1 max-w-[92px] truncate">
-            {hoveredItem ? hoveredItem.label : centerLabel}
-          </span>
-        </div>
-      </div>
+            {/* Center KPI Readout (Donut Mode) */}
+            {chartStyle === 'donut' && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-5">
+                <span
+                  className={`font-mono-tabular font-extrabold text-slate-900 leading-none ${
+                    presentation ? 'text-2xl' : 'text-xl'
+                  }`}
+                >
+                  {hoveredItem ? `${hoveredItem.pct}%` : centerValue ?? total}
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mt-1 max-w-[96px] truncate">
+                  {hoveredItem ? hoveredItem.label : centerLabel}
+                </span>
+                {hoveredItem && (
+                  <span className="text-[10px] font-mono-tabular font-semibold text-slate-600 mt-0.5">
+                    {hoveredItem.value} of {total}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
 
-      {/* Crisp Print-Ready Legend */}
-      <div className="flex-1 w-full space-y-2 min-w-0">
-        {segments.map((seg, idx) => {
-          const isHovered = hoveredIdx === idx;
-          return (
-            <div
-              key={seg.label}
-              onMouseEnter={() => setHoveredIdx(idx)}
-              onMouseLeave={() => setHoveredIdx(null)}
-              className={`flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-default ${
-                isHovered ? 'bg-slate-100' : 'bg-transparent'
+          {/* Crisp Donut / Pie Style Switcher */}
+          <div className="no-print inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold">
+            <button
+              type="button"
+              onClick={() => setChartStyle('donut')}
+              className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                chartStyle === 'donut'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className="w-3 h-3 rounded-[3px] shrink-0"
-                  style={{ backgroundColor: seg.color }}
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-800 truncate">
-                    <span>{seg.label}</span>
-                    {seg.labelSuffix && (
-                      <span
-                        className={`ml-1.5 text-[10px] font-medium ${
-                          seg.labelSuffixTone === 'groom'
-                            ? 'text-blue-700'
-                            : seg.labelSuffixTone === 'bride'
-                            ? 'text-rose-700'
-                            : 'text-slate-500'
+              Donut
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartStyle('pie')}
+              className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                chartStyle === 'pie'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Pie
+            </button>
+          </div>
+        </div>
+
+        {/* Executive Structured Legend with Mini Share Bars */}
+        <div className="flex-1 w-full space-y-2 min-w-0">
+          {segments.map((seg, idx) => {
+            const isHovered = hoveredIdx === idx;
+            return (
+              <div
+                key={seg.label}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className={`px-3 py-2 rounded-xl border transition-all cursor-default ${
+                  isHovered
+                    ? 'bg-slate-50 border-slate-300 shadow-2xs'
+                    : 'bg-white border-slate-100 hover:border-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-xs shrink-0 ring-1 ring-black/10"
+                      style={{ backgroundColor: seg.color }}
+                    />
+                    <div className="min-w-0">
+                      <p
+                        className={`font-bold text-slate-800 truncate ${
+                          presentation ? 'text-sm' : 'text-xs'
                         }`}
                       >
-                        · {seg.labelSuffix}
-                      </span>
-                    )}
-                  </p>
-                  {seg.sublabel && (
-                    <p className="text-[10px] text-slate-500 truncate font-mono-tabular">
-                      {seg.sublabel}
-                    </p>
-                  )}
+                        <span>{seg.label}</span>
+                        {seg.labelSuffix && (
+                          <span
+                            className={`ml-1.5 text-[10px] font-semibold ${
+                              seg.labelSuffixTone === 'groom'
+                                ? 'text-blue-700'
+                                : seg.labelSuffixTone === 'bride'
+                                ? 'text-rose-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            · {seg.labelSuffix}
+                          </span>
+                        )}
+                      </p>
+                      {seg.sublabel && (
+                        <p className="text-[10.5px] text-slate-500 truncate font-mono-tabular">
+                          {seg.sublabel}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono-tabular shrink-0">
+                    <span
+                      className={`font-extrabold text-slate-900 ${
+                        presentation ? 'text-sm' : 'text-xs'
+                      }`}
+                    >
+                      {seg.value}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 ml-1.5">
+                      {seg.pct}%
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(2, seg.pct)}%`, backgroundColor: seg.color }}
+                  />
                 </div>
               </div>
-              <div className="text-right font-mono-tabular shrink-0">
-                <span className="text-xs font-bold text-slate-900">{seg.value}</span>
-                <span className="text-[11px] font-semibold text-slate-500 ml-1">
-                  ({seg.pct}%)
-                </span>
-              </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -222,19 +472,22 @@ interface PunchyVerticalBarChartProps {
   height?: number;
   emptyText?: string;
   valueSuffix?: string;
+  presentation?: boolean;
 }
 
 /**
- * Vector SVG Vertical Column Bar Chart with punchy bar colors, direct top labels,
- * subtle horizontal gridlines, and print-ready vector output.
+ * Executive Column Bar Graph with human-rounded Y-axis ticks, top-rounded gradient columns,
+ * direct data labels, and interactive hover callout strip.
  */
 export const PunchyVerticalBarChart: React.FC<PunchyVerticalBarChartProps> = ({
   data,
-  height = 220,
+  height = 240,
   emptyText = 'No data available yet.',
   valueSuffix = '',
+  presentation = false,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const uid = useId();
 
   if (data.length === 0) {
     return (
@@ -245,142 +498,201 @@ export const PunchyVerticalBarChart: React.FC<PunchyVerticalBarChartProps> = ({
   }
 
   const maxVal = Math.max(1, ...data.map((d) => d.value));
-  const niceMax = maxVal <= 5 ? Math.max(4, maxVal) : Math.ceil(maxVal * 1.15);
+  const { niceMax, ticks } = computeNiceScale(maxVal, 4);
 
-  const vbWidth = Math.max(420, data.length * 82);
-  const vbHeight = height;
-  const padTop = 26;
-  const padBottom = 42;
-  const padLeft = 36;
-  const padRight = 16;
+  const vbWidth = Math.max(presentation ? 580 : 460, data.length * (presentation ? 104 : 86));
+  const vbHeight = presentation ? Math.max(280, height) : height;
+  const padTop = 32;
+  const padBottom = 46;
+  const padLeft = 42;
+  const padRight = 20;
   const plotW = vbWidth - padLeft - padRight;
   const plotH = vbHeight - padTop - padBottom;
 
   const slotW = plotW / data.length;
-  const barW = Math.min(46, Math.max(20, slotW * 0.56));
+  const barW = Math.min(presentation ? 54 : 44, Math.max(22, slotW * 0.54));
 
-  const gridSteps = 4;
+  const hoveredItem = hoveredIdx !== null ? data[hoveredIdx] : null;
 
   return (
-    <div className="w-full overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${vbWidth} ${vbHeight}`}
-        className="w-full h-auto min-w-[320px] select-none"
-        role="img"
-        aria-label="Bar chart"
-      >
-        {/* Subtle horizontal reference grid */}
-        {Array.from({ length: gridSteps + 1 }).map((_, idx) => {
-          const frac = idx / gridSteps;
-          const y = padTop + plotH * (1 - frac);
-          const tickVal = Math.round(niceMax * frac);
-          return (
-            <g key={idx}>
-              <line
-                x1={padLeft}
-                x2={vbWidth - padRight}
-                y1={y}
-                y2={y}
-                stroke={idx === 0 ? 'var(--theme-border-strong, #CBD5E1)' : 'var(--theme-border, #E2E8F0)'}
-                strokeWidth={idx === 0 ? 1.2 : 1}
-                strokeDasharray={idx === 0 ? undefined : '3 3'}
+    <div className="space-y-2">
+      {/* Live Executive Hover Readout */}
+      <div className="flex items-center justify-between min-h-[22px] text-[11px] text-slate-500">
+        <span>
+          {hoveredItem ? (
+            <span className="inline-flex items-center gap-2 text-slate-800 font-semibold">
+              <span
+                className="w-2.5 h-2.5 rounded-xs inline-block"
+                style={{
+                  backgroundColor:
+                    hoveredItem.color || PUNCHY_PALETTE[(hoveredIdx || 0) % PUNCHY_PALETTE.length],
+                }}
               />
-              <text
-                x={padLeft - 8}
-                y={y + 3.5}
-                textAnchor="end"
-                fontSize="10"
-                fill="var(--theme-text-muted, #64748B)"
-                className="font-mono-tabular"
-              >
-                {tickVal}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Bars */}
-        {data.map((item, idx) => {
-          const color = item.color || PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length];
-          const barH = item.value > 0 ? Math.max(4, (item.value / niceMax) * plotH) : 0;
-          const x = padLeft + idx * slotW + (slotW - barW) / 2;
-          const y = padTop + plotH - barH;
-          const isHovered = hoveredIdx === idx;
-          const isDimmed = hoveredIdx !== null && !isHovered;
-
-          return (
-            <g
-              key={item.label}
-              onMouseEnter={() => setHoveredIdx(idx)}
-              onMouseLeave={() => setHoveredIdx(null)}
-              className="cursor-pointer"
-            >
-              {/* Subtle hover pillar */}
-              {isHovered && (
-                <rect
-                  x={padLeft + idx * slotW + 4}
-                  y={padTop}
-                  width={slotW - 8}
-                  height={plotH}
-                  rx={6}
-                  fill="var(--theme-surface-alt, #F1F5F9)"
-                />
-              )}
-
-              {/* Solid punchy bar */}
-              <rect
-                x={x}
-                y={y}
-                width={barW}
-                height={barH}
-                rx={6}
-                fill={color}
-                opacity={isDimmed ? 0.5 : 1}
-                className="transition-opacity duration-150"
-              />
-
-              {/* Direct numeric value above bar (crucial for print & slides) */}
-              <text
-                x={x + barW / 2}
-                y={Math.max(14, y - 7)}
-                textAnchor="middle"
-                fontSize="11.5"
-                fontWeight="700"
-                fill="var(--theme-text-primary, #0F172A)"
-                className="font-mono-tabular"
-              >
-                {item.value}
+              <span>{hoveredItem.label}:</span>
+              <strong className="font-mono-tabular text-slate-950">
+                {hoveredItem.value}
                 {valueSuffix}
-              </text>
+              </strong>
+              {hoveredItem.sublabel && (
+                <span className="text-slate-500 font-mono-tabular">({hoveredItem.sublabel})</span>
+              )}
+            </span>
+          ) : (
+            <span>Hover any bar for exact stage metrics</span>
+          )}
+        </span>
+        <span className="font-mono-tabular text-[10.5px] font-semibold text-slate-400">
+          Peak: {maxVal}
+          {valueSuffix}
+        </span>
+      </div>
 
-              {/* Category label */}
-              <text
-                x={x + barW / 2}
-                y={padTop + plotH + 17}
-                textAnchor="middle"
-                fontSize="10.5"
-                fontWeight="600"
-                fill="var(--theme-text-secondary, #334155)"
-              >
-                {item.shortLabel || item.label}
-              </text>
+      <div className="w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${vbWidth} ${vbHeight}`}
+          className="w-full h-auto min-w-[320px] select-none"
+          role="img"
+          aria-label="Executive vertical bar graph"
+        >
+          <defs>
+            {data.map((item, idx) => {
+              const color = item.color || PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length];
+              return (
+                <linearGradient
+                  key={`grad-${idx}`}
+                  id={`${uid}-bar-${idx}`}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" stopColor={color} stopOpacity="1" />
+                  <stop offset="100%" stopColor={color} stopOpacity="0.78" />
+                </linearGradient>
+              );
+            })}
+          </defs>
 
-              {item.sublabel && (
+          {/* Horizontal Presentation Gridlines */}
+          {ticks.map((tickVal, idx) => {
+            const frac = idx / Math.max(1, ticks.length - 1);
+            const y = padTop + plotH * (1 - frac);
+            return (
+              <g key={idx}>
+                <line
+                  x1={padLeft}
+                  x2={vbWidth - padRight}
+                  y1={y}
+                  y2={y}
+                  stroke={
+                    idx === 0
+                      ? 'var(--theme-border-strong, #94A3B8)'
+                      : 'var(--theme-border, #E2E8F0)'
+                  }
+                  strokeWidth={idx === 0 ? 1.4 : 1}
+                  strokeDasharray={idx === 0 ? undefined : '4 4'}
+                />
                 <text
-                  x={x + barW / 2}
-                  y={padTop + plotH + 31}
-                  textAnchor="middle"
-                  fontSize="9.5"
+                  x={padLeft - 10}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fontSize={presentation ? 11.5 : 10}
+                  fontWeight="600"
                   fill="var(--theme-text-muted, #64748B)"
                   className="font-mono-tabular"
                 >
-                  {item.sublabel}
+                  {tickVal}
                 </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+              </g>
+            );
+          })}
+
+          {/* Executive Columns */}
+          {data.map((item, idx) => {
+            const barH = item.value > 0 ? Math.max(5, (item.value / niceMax) * plotH) : 0;
+            const x = padLeft + idx * slotW + (slotW - barW) / 2;
+            const y = padTop + plotH - barH;
+            const isHovered = hoveredIdx === idx;
+            const isDimmed = hoveredIdx !== null && !isHovered;
+
+            return (
+              <g
+                key={item.label}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className="cursor-pointer"
+              >
+                <title>
+                  {`${item.label}: ${item.value}${valueSuffix}${item.sublabel ? ` (${item.sublabel})` : ''}`}
+                </title>
+
+                {/* Hover Spotlight Column */}
+                <rect
+                  x={padLeft + idx * slotW + 4}
+                  y={padTop - 4}
+                  width={Math.max(4, slotW - 8)}
+                  height={plotH + 4}
+                  rx={8}
+                  fill="var(--theme-surface-alt, #F1F5F9)"
+                  opacity={isHovered ? 0.85 : 0}
+                  className="transition-opacity duration-150"
+                />
+
+                {/* Top-Rounded Gradient Column */}
+                {barH > 0 && (
+                  <path
+                    d={buildTopRoundedBarPath(x, y, barW, barH, 7)}
+                    fill={`url(#${uid}-bar-${idx})`}
+                    opacity={isDimmed ? 0.42 : 1}
+                    className="transition-opacity duration-150"
+                  />
+                )}
+
+                {/* Crisp Direct Data Callout Above Column */}
+                <text
+                  x={x + barW / 2}
+                  y={Math.max(16, y - 9)}
+                  textAnchor="middle"
+                  fontSize={presentation ? 13 : 11.5}
+                  fontWeight="800"
+                  fill="var(--theme-text-primary, #0F172A)"
+                  opacity={isDimmed ? 0.45 : 1}
+                  className="font-mono-tabular transition-opacity duration-150"
+                >
+                  {item.value}
+                  {valueSuffix}
+                </text>
+
+                {/* X-Axis Stage Label */}
+                <text
+                  x={x + barW / 2}
+                  y={padTop + plotH + 18}
+                  textAnchor="middle"
+                  fontSize={presentation ? 12 : 10.5}
+                  fontWeight="700"
+                  fill="var(--theme-text-secondary, #1E293B)"
+                >
+                  {item.shortLabel || item.label}
+                </text>
+
+                {item.sublabel && (
+                  <text
+                    x={x + barW / 2}
+                    y={padTop + plotH + 33}
+                    textAnchor="middle"
+                    fontSize={presentation ? 10.5 : 9.5}
+                    fontWeight="600"
+                    fill="var(--theme-text-muted, #64748B)"
+                    className="font-mono-tabular"
+                  >
+                    {item.sublabel}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
     </div>
   );
 };
@@ -405,21 +717,24 @@ interface PunchyHorizontalBarChartProps {
   secondaryColor?: string;
   useSplitColors?: boolean;
   emptyText?: string;
+  presentation?: boolean;
 }
 
 /**
- * High-contrast Horizontal Bar Chart ideal for long category names (Countries, Municipalities, Choices).
- * Supports either single punchy categorical bars or Groom/Bride dual-segment bars.
+ * Executive Ranked Horizontal Bar Chart with subtle scale reference gridlines,
+ * rank badges, and split Groom/Bride support for long category names.
  */
 export const PunchyHorizontalBarChart: React.FC<PunchyHorizontalBarChartProps> = ({
   data,
   primaryLabel = 'Groom',
   secondaryLabel = 'Bride',
-  primaryColor = 'var(--chart-groom, #2563EB)',
-  secondaryColor = 'var(--chart-bride, #EC4899)',
+  primaryColor = 'var(--chart-groom, #1D4ED8)',
+  secondaryColor = 'var(--chart-bride, #DB2777)',
   useSplitColors = false,
   emptyText = 'No chosen answers recorded yet.',
+  presentation = false,
 }) => {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const activeData = data.filter((d) => d.totalValue > 0);
   if (activeData.length === 0) {
     return (
@@ -434,17 +749,17 @@ export const PunchyHorizontalBarChart: React.FC<PunchyHorizontalBarChartProps> =
   return (
     <div className="space-y-3">
       {useSplitColors && (
-        <div className="flex items-center gap-4 text-[11px] font-semibold text-slate-600">
+        <div className="flex items-center gap-5 text-[11px] font-bold text-slate-700">
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="w-2.5 h-2.5 rounded-[3px] inline-block"
+              className="w-3 h-3 rounded-xs inline-block"
               style={{ backgroundColor: primaryColor }}
             />
             <span>{primaryLabel}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="w-2.5 h-2.5 rounded-[3px] inline-block"
+              className="w-3 h-3 rounded-xs inline-block"
               style={{ backgroundColor: secondaryColor }}
             />
             <span>{secondaryLabel}</span>
@@ -464,38 +779,77 @@ export const PunchyHorizontalBarChart: React.FC<PunchyHorizontalBarChartProps> =
             useSplitColors && row.totalValue > 0 && row.secondaryValue !== undefined
               ? (row.secondaryValue / row.totalValue) * 100
               : 0;
+          const isHovered = hoveredIdx === idx;
+          const isDimmed = hoveredIdx !== null && !isHovered;
 
           return (
-            <div key={row.label} className="space-y-1">
-              <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-800 truncate">
-                  <span>{row.label}</span>
-                  {row.labelSuffix && (
-                    <span
-                      className={`ml-1.5 text-[11px] font-medium ${
-                        row.labelSuffixTone === 'groom'
-                          ? 'text-blue-700'
-                          : row.labelSuffixTone === 'bride'
-                          ? 'text-rose-700'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      · {row.labelSuffix}
+            <div
+              key={row.label}
+              onMouseEnter={() => setHoveredIdx(idx)}
+              onMouseLeave={() => setHoveredIdx(null)}
+              className={`rounded-xl px-2.5 py-2 transition-all ${
+                isHovered ? 'bg-slate-50 ring-1 ring-slate-200' : ''
+              }`}
+              style={{ opacity: isDimmed ? 0.55 : 1 }}
+            >
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  {activeData.length >= 3 && (
+                    <span className="w-5 h-5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-mono-tabular font-bold text-slate-500 flex items-center justify-center shrink-0">
+                      {idx + 1}
                     </span>
                   )}
-                </span>
-                <span className="font-mono-tabular text-[11px] text-slate-600 shrink-0">
-                  <strong className="text-slate-900">{row.totalValue}</strong> ({row.pct}%)
+                  <span
+                    className={`font-bold text-slate-800 truncate ${
+                      presentation ? 'text-sm' : 'text-xs'
+                    }`}
+                  >
+                    <span>{row.label}</span>
+                    {row.labelSuffix && (
+                      <span
+                        className={`ml-1.5 text-[11px] font-semibold ${
+                          row.labelSuffixTone === 'groom'
+                            ? 'text-blue-700'
+                            : row.labelSuffixTone === 'bride'
+                            ? 'text-rose-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        · {row.labelSuffix}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <span
+                  className={`font-mono-tabular text-slate-600 shrink-0 ${
+                    presentation ? 'text-xs' : 'text-[11px]'
+                  }`}
+                >
+                  <strong className="text-slate-950 font-extrabold">{row.totalValue}</strong>{' '}
+                  <span className="text-slate-500">({row.pct}%)</span>
                   {row.metaText ? ` · ${row.metaText}` : ''}
                 </span>
               </div>
 
               <div
-                className="h-3 rounded-md overflow-hidden flex"
+                className={`relative rounded-lg overflow-hidden flex ${
+                  presentation ? 'h-5' : 'h-4'
+                }`}
                 style={{ backgroundColor: 'var(--chart-track, #E2E8F0)' }}
               >
+                {/* Subtle quarter reference ticks */}
                 <div
-                  className="h-full rounded-md overflow-hidden flex transition-all duration-300"
+                  aria-hidden="true"
+                  className="absolute inset-0 grid grid-cols-4 pointer-events-none"
+                >
+                  <div className="border-r border-white/50" />
+                  <div className="border-r border-white/50" />
+                  <div className="border-r border-white/50" />
+                  <div />
+                </div>
+
+                <div
+                  className="relative z-10 h-full rounded-lg overflow-hidden flex transition-all duration-300"
                   style={{ width: `${widthPct}%` }}
                 >
                   {useSplitColors ? (
@@ -522,7 +876,9 @@ export const PunchyHorizontalBarChart: React.FC<PunchyHorizontalBarChartProps> =
                   ) : (
                     <div
                       className="h-full w-full"
-                      style={{ backgroundColor: barColor }}
+                      style={{
+                        background: `linear-gradient(90deg, ${barColor} 0%, ${barColor} 100%)`,
+                      }}
                     />
                   )}
                 </div>
@@ -549,23 +905,27 @@ interface PunchyTrendLineChartProps {
   seriesBColor?: string;
   showSeriesB?: boolean;
   height?: number;
+  presentation?: boolean;
 }
 
 /**
- * Dual-series vector SVG Line + Soft Area Chart for monthly/daily PMOC trends.
- * Crisp markers and direct point labels guarantee legibility on slides and printed PDFs.
+ * Executive Smooth Monotone Spline Line & Area Chart.
+ * Features nice rounded Y-axis ticks, dual soft area gradients, hover crosshair,
+ * glowing active point markers, and print/slide-ready direct value labels.
  */
 export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
   data,
   seriesALabel,
   seriesBLabel,
-  seriesAColor = 'var(--chart-c1, #0D9488)',
-  seriesBColor = 'var(--chart-c3, #F97316)',
+  seriesAColor = 'var(--chart-c1, #0F766E)',
+  seriesBColor = 'var(--chart-c3, #D97706)',
   showSeriesB = true,
-  height = 220,
+  height = 240,
+  presentation = false,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const gradientId = useId();
+  const gradAId = useId();
+  const gradBId = useId();
 
   if (data.length === 0) return null;
 
@@ -573,14 +933,14 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
     1,
     ...data.map((d) => (showSeriesB ? Math.max(d.seriesA, d.seriesB) : d.seriesA))
   );
-  const niceMax = maxVal <= 4 ? 4 : Math.ceil(maxVal * 1.2);
+  const { niceMax, ticks } = computeNiceScale(maxVal, 4);
 
-  const vbWidth = 520;
-  const vbHeight = height;
-  const padTop = 26;
-  const padBottom = 34;
-  const padLeft = 36;
-  const padRight = 24;
+  const vbWidth = presentation ? 620 : 540;
+  const vbHeight = presentation ? Math.max(280, height) : height;
+  const padTop = 30;
+  const padBottom = 38;
+  const padLeft = 42;
+  const padRight = 26;
   const plotW = vbWidth - padLeft - padRight;
   const plotH = vbHeight - padTop - padBottom;
 
@@ -588,33 +948,34 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
     data.length === 1 ? padLeft + plotW / 2 : padLeft + (i / (data.length - 1)) * plotW;
   const getY = (val: number) => padTop + plotH - (val / niceMax) * plotH;
 
-  const buildPath = (vals: number[]) =>
-    vals
-      .map((v, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(v).toFixed(1)}`)
-      .join(' ');
+  const ptsA = data.map((d, i) => ({ x: getX(i), y: getY(d.seriesA) }));
+  const ptsB = data.map((d, i) => ({ x: getX(i), y: getY(d.seriesB) }));
 
-  const pathA = buildPath(data.map((d) => d.seriesA));
-  const pathB = buildPath(data.map((d) => d.seriesB));
+  const pathA = buildSmoothMonotonePath(ptsA);
+  const pathB = buildSmoothMonotonePath(ptsB);
+  const baselineY = padTop + plotH;
 
-  const areaA = `${pathA} L ${getX(data.length - 1).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${getX(0).toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+  const areaA = `${pathA} L ${getX(data.length - 1).toFixed(1)} ${baselineY.toFixed(1)} L ${getX(0).toFixed(1)} ${baselineY.toFixed(1)} Z`;
+  const areaB = `${pathB} L ${getX(data.length - 1).toFixed(1)} ${baselineY.toFixed(1)} L ${getX(0).toFixed(1)} ${baselineY.toFixed(1)} Z`;
 
-  const gridSteps = 4;
+  const hoveredPoint = hoveredIdx !== null ? data[hoveredIdx] : null;
 
   return (
     <div className="space-y-3">
+      {/* Executive Legend + Interactive Callout */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-4 font-semibold text-slate-700">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-4 font-bold text-slate-700">
+          <span className="inline-flex items-center gap-2">
             <span
-              className="w-3 h-1 rounded-full inline-block"
+              className="w-4 h-1 rounded-full inline-block"
               style={{ backgroundColor: seriesAColor }}
             />
             <span>{seriesALabel}</span>
           </span>
           {showSeriesB && (
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-2">
               <span
-                className="w-3 h-1 rounded-full inline-block"
+                className="w-4 h-1 rounded-full inline-block"
                 style={{ backgroundColor: seriesBColor }}
               />
               <span>{seriesBLabel}</span>
@@ -622,10 +983,21 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
           )}
         </div>
 
-        {hoveredIdx !== null && data[hoveredIdx] && (
-          <span className="font-mono-tabular text-[11px] font-semibold text-slate-600">
-            {data[hoveredIdx].label}: {data[hoveredIdx].seriesA} reg
-            {showSeriesB ? ` · ${data[hoveredIdx].seriesB} cert` : ''}
+        {hoveredPoint ? (
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono-tabular text-[11px] font-bold shadow-xs">
+            <span className="text-slate-300">{hoveredPoint.label}</span>
+            <span>·</span>
+            <span>{hoveredPoint.seriesA} reg</span>
+            {showSeriesB && (
+              <>
+                <span>·</span>
+                <span className="text-amber-300">{hoveredPoint.seriesB} cert</span>
+              </>
+            )}
+          </div>
+        ) : (
+          <span className="text-[11px] text-slate-400 font-medium">
+            Hover points for period details
           </span>
         )}
       </div>
@@ -634,20 +1006,24 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
         viewBox={`0 0 ${vbWidth} ${vbHeight}`}
         className="w-full h-auto select-none"
         role="img"
-        aria-label="Trend line chart"
+        aria-label="Executive smooth trend line chart"
       >
         <defs>
-          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={seriesAColor} stopOpacity="0.22" />
-            <stop offset="100%" stopColor={seriesAColor} stopOpacity="0.01" />
+          <linearGradient id={gradAId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={seriesAColor} stopOpacity="0.24" />
+            <stop offset="85%" stopColor={seriesAColor} stopOpacity="0.03" />
+            <stop offset="100%" stopColor={seriesAColor} stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={gradBId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={seriesBColor} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={seriesBColor} stopOpacity="0" />
           </linearGradient>
         </defs>
 
-        {/* Gridlines */}
-        {Array.from({ length: gridSteps + 1 }).map((_, idx) => {
-          const frac = idx / gridSteps;
+        {/* Horizontal Reference Gridlines */}
+        {ticks.map((tickVal, idx) => {
+          const frac = idx / Math.max(1, ticks.length - 1);
           const y = padTop + plotH * (1 - frac);
-          const tickVal = Math.round(niceMax * frac);
           return (
             <g key={idx}>
               <line
@@ -655,15 +1031,20 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
                 x2={vbWidth - padRight}
                 y1={y}
                 y2={y}
-                stroke={idx === 0 ? 'var(--theme-border-strong, #CBD5E1)' : 'var(--theme-border, #E2E8F0)'}
-                strokeWidth={idx === 0 ? 1.2 : 1}
-                strokeDasharray={idx === 0 ? undefined : '3 3'}
+                stroke={
+                  idx === 0
+                    ? 'var(--theme-border-strong, #94A3B8)'
+                    : 'var(--theme-border, #E2E8F0)'
+                }
+                strokeWidth={idx === 0 ? 1.4 : 1}
+                strokeDasharray={idx === 0 ? undefined : '4 4'}
               />
               <text
-                x={padLeft - 8}
+                x={padLeft - 10}
                 y={y + 3.5}
                 textAnchor="end"
-                fontSize="10"
+                fontSize={presentation ? 11.5 : 10}
+                fontWeight="600"
                 fill="var(--theme-text-muted, #64748B)"
                 className="font-mono-tabular"
               >
@@ -673,16 +1054,17 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
           );
         })}
 
-        {/* Soft area under primary trend */}
-        {data.length > 1 && <path d={areaA} fill={`url(#${gradientId})`} />}
+        {/* Soft Area Fills Under Curves */}
+        {data.length > 1 && <path d={areaA} fill={`url(#${gradAId})`} />}
+        {showSeriesB && data.length > 1 && <path d={areaB} fill={`url(#${gradBId})`} />}
 
-        {/* Lines */}
+        {/* Smooth Spline Lines */}
         {data.length > 1 && (
           <path
             d={pathA}
             fill="none"
             stroke={seriesAColor}
-            strokeWidth={3}
+            strokeWidth={presentation ? 3.5 : 3}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -692,20 +1074,19 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
             d={pathB}
             fill="none"
             stroke={seriesBColor}
-            strokeWidth={2.75}
-            strokeDasharray="6 4"
+            strokeWidth={presentation ? 3 : 2.6}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
         )}
 
-        {/* Points + X labels */}
+        {/* Interactive Points & Direct Slide Labels */}
         {data.map((pt, i) => {
-          const x = getX(i);
-          const yA = getY(pt.seriesA);
-          const yB = getY(pt.seriesB);
+          const x = ptsA[i].x;
+          const yA = ptsA[i].y;
+          const yB = ptsB[i].y;
           const isHovered = hoveredIdx === i;
-          const labelOverlap = Math.abs(yA - yB) < 15;
+          const labelOverlap = Math.abs(yA - yB) < 16;
 
           return (
             <g
@@ -714,42 +1095,46 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
               onMouseLeave={() => setHoveredIdx(null)}
               className="cursor-pointer"
             >
-              {/* Invisible wide hit column */}
               <rect
-                x={x - 24}
+                x={x - Math.max(18, plotW / Math.max(2, data.length * 2))}
                 y={padTop}
-                width={48}
+                width={Math.max(36, plotW / Math.max(1, data.length))}
                 height={plotH}
                 fill="transparent"
               />
+
+              {/* Hover Vertical Crosshair */}
               {isHovered && (
                 <line
                   x1={x}
                   x2={x}
                   y1={padTop}
-                  y2={padTop + plotH}
-                  stroke="#94A3B8"
-                  strokeWidth={1}
-                  strokeDasharray="2 2"
+                  y2={baselineY}
+                  stroke="#64748B"
+                  strokeWidth={1.25}
+                  strokeDasharray="3 3"
                 />
               )}
 
-              {/* Series A marker */}
+              {/* Series A Point + Glow Ring */}
+              {isHovered && (
+                <circle cx={x} cy={yA} r={10} fill={seriesAColor} opacity={0.18} />
+              )}
               <circle
                 cx={x}
                 cy={yA}
                 r={isHovered ? 6 : 4.5}
-                fill="var(--chart-point-fill, #FFFFFF)"
+                fill="#FFFFFF"
                 stroke={seriesAColor}
-                strokeWidth={2.5}
+                strokeWidth={2.75}
               />
               {pt.seriesA > 0 && (
                 <text
                   x={x}
-                  y={Math.max(12, yA - 9)}
+                  y={Math.max(14, yA - 10)}
                   textAnchor="middle"
-                  fontSize="10.5"
-                  fontWeight="700"
+                  fontSize={presentation ? 12 : 10.5}
+                  fontWeight="800"
                   fill={seriesAColor}
                   className="font-mono-tabular"
                 >
@@ -757,24 +1142,27 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
                 </text>
               )}
 
-              {/* Series B marker */}
+              {/* Series B Point */}
               {showSeriesB && (
                 <>
+                  {isHovered && (
+                    <circle cx={x} cy={yB} r={9} fill={seriesBColor} opacity={0.18} />
+                  )}
                   <circle
                     cx={x}
                     cy={yB}
                     r={isHovered ? 5.5 : 4}
-                    fill="var(--chart-point-fill, #FFFFFF)"
+                    fill="#FFFFFF"
                     stroke={seriesBColor}
                     strokeWidth={2.5}
                   />
                   {pt.seriesB > 0 && !labelOverlap && (
                     <text
                       x={x}
-                      y={yB + 15}
+                      y={Math.min(baselineY - 6, yB + 16)}
                       textAnchor="middle"
-                      fontSize="10"
-                      fontWeight="700"
+                      fontSize={presentation ? 11.5 : 10}
+                      fontWeight="800"
                       fill={seriesBColor}
                       className="font-mono-tabular"
                     >
@@ -784,14 +1172,14 @@ export const PunchyTrendLineChart: React.FC<PunchyTrendLineChartProps> = ({
                 </>
               )}
 
-              {/* X-axis month label */}
+              {/* X-Axis Period Label */}
               <text
                 x={x}
-                y={padTop + plotH + 20}
+                y={baselineY + 21}
                 textAnchor="middle"
-                fontSize="10.5"
-                fontWeight="600"
-                fill="var(--theme-text-secondary, #475569)"
+                fontSize={presentation ? 11.5 : 10.5}
+                fontWeight={isHovered ? '800' : '600'}
+                fill={isHovered ? '#0F172A' : 'var(--theme-text-secondary, #475569)'}
               >
                 {pt.label}
               </text>

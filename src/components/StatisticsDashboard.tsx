@@ -47,8 +47,10 @@ import {
   RefreshCw,
   ChevronRight,
   FileSpreadsheet,
+  Presentation,
 } from 'lucide-react';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
+import { DashboardPresentationModal } from './DashboardPresentationModal';
 
 function getMonthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -155,6 +157,7 @@ export const StatisticsDashboard: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [showMunicipalityComparison, setShowMunicipalityComparison] = useState<boolean>(false);
+  const [showPresentationView, setShowPresentationView] = useState<boolean>(false);
   const [barangayHeatmapYear, setBarangayHeatmapYear] = useState<'all' | number>('all');
   const [barangayHeatmapCountMode, setBarangayHeatmapCountMode] =
     useState<BarangayHeatCountMode>('partners');
@@ -965,6 +968,14 @@ export const StatisticsDashboard: React.FC = () => {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>{syncing ? 'Syncing...' : 'Refresh Graphs'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPresentationView(true)}
+            className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer shadow-xs"
+          >
+            <Presentation className="w-3.5 h-3.5" />
+            <span>Presentation View</span>
           </button>
           <button
             type="button"
@@ -1826,6 +1837,26 @@ export const StatisticsDashboard: React.FC = () => {
             : 'Assistant Encoder'
         }
         isSandboxMode={isEffectiveSandboxMode}
+      />
+
+      {/* Executive Fullscreen Slide Deck Presentation View */}
+      <DashboardPresentationModal
+        isOpen={showPresentationView}
+        onClose={() => setShowPresentationView(false)}
+        scopeTitle={selectedMunicipalityRecord ? selectedMunicipalityRecord.name : scopeTitle}
+        periodLabel={periodLabel}
+        summary={summary}
+        pipelineBarData={pipelineBarData}
+        trendModel={trendChartModel}
+        ageBracketDonutData={ageBracketDonutData}
+        activeMunicipalityBarData={activeMunicipalityBarData}
+        couples={scopedCouples}
+        forms={forms}
+        activeForm={scopedActiveForm}
+        municipalities={
+          scopedMunicipalities.length > 0 ? scopedMunicipalities : visibleMunicipalities
+        }
+        activeMunicipalityName={selectedMunicipalityRecord?.name || activeLgu?.name || null}
       />
     </div>
   );

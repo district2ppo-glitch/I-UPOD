@@ -1037,14 +1037,31 @@ export function isSafeImageUrl(url?: string): boolean {
   }
 }
 
-export function readAndCompressLogoFile(file: File, maxDim = 280): Promise<string> {
+export function readAndCompressLogoFile(file: File, maxDim = 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
-      reject(new Error('Please select a valid PNG, JPG, or WebP image file.'));
+      reject(new Error('Please select a valid PNG, JPG, SVG, or WebP image file.'));
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      reject(new Error('Image must be under 5 MB.'));
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('Image must be under 10 MB.'));
+      return;
+    }
+
+    // Preserve lossless SVG vector logos when safe and compact
+    if (file.type === 'image/svg+xml' && file.size <= 512 * 1024) {
+      const textReader = new FileReader();
+      textReader.onload = () => {
+        const raw = String(textReader.result || '');
+        if (/<script[\s>]|on\w+\s*=/i.test(raw)) {
+          reject(new Error('SVG contains unsupported active script content.'));
+          return;
+        }
+        const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`;
+        resolve(encoded);
+      };
+      textReader.onerror = () => reject(new Error('Failed to read SVG file.'));
+      textReader.readAsText(file);
       return;
     }
 
@@ -1052,16 +1069,41 @@ export function readAndCompressLogoFile(file: File, maxDim = 280): Promise<strin
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
+        const maxSide = Math.max(img.width, img.height);
+        const scale = Math.min(1, maxDim / maxSide);
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+
+        // Progressive high-quality downsampling when shrinking by more than 2x
+        let srcCanvas: HTMLCanvasElement | HTMLImageElement = img;
+        let curW = img.width;
+        let curH = img.height;
+
+        while (curW * 0.5 > targetW && curH * 0.5 > targetH) {
+          const stepCanvas = document.createElement('canvas');
+          curW = Math.max(targetW, Math.round(curW * 0.5));
+          curH = Math.max(targetH, Math.round(curH * 0.5));
+          stepCanvas.width = curW;
+          stepCanvas.height = curH;
+          const stepCtx = stepCanvas.getContext('2d');
+          if (!stepCtx) break;
+          stepCtx.imageSmoothingEnabled = true;
+          stepCtx.imageSmoothingQuality = 'high';
+          stepCtx.drawImage(srcCanvas, 0, 0, curW, curH);
+          srcCanvas = stepCanvas;
+        }
+
         const canvas = document.createElement('canvas');
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.width = targetW;
+        canvas.height = targetH;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           resolve(String(reader.result));
           return;
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(srcCanvas, 0, 0, targetW, targetH);
         resolve(canvas.toDataURL('image/png'));
       };
       img.onerror = () => reject(new Error('Could not decode image file.'));

@@ -23,7 +23,16 @@ import {
   submitPartnerAnswersRemote,
   verifyPart2PinRemote,
 } from '../lib/supabaseService';
-import { saveRecentCouple } from '../utils/recentCoupleStorage';
+import { loadSavedRecentCouple, saveRecentCouple } from '../utils/recentCoupleStorage';
+import {
+  ApplicantLanguage,
+  formatMinutesLeftLabel,
+  loadApplicantLanguage,
+  saveApplicantLanguage,
+  tUi,
+  translateOptionHiligaynon,
+  translateQuestionHiligaynon,
+} from '../utils/hiligaynonTranslator';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
 import {
@@ -115,14 +124,35 @@ import {
   ClipboardList,
   FlaskConical,
   Download,
+  CalendarPlus,
+  ExternalLink,
+  Radio,
+  X,
+  Sparkles,
+  Zap,
+  Globe,
+  List,
 } from 'lucide-react';
+
+export type PreviewStageJump =
+  | 'start'
+  | 'partner_gate'
+  | 'part1_groom'
+  | 'part1_bride'
+  | 'conflicts'
+  | 'part2_pin'
+  | 'part2_groom'
+  | 'part2_bride'
+  | 'live_queued'
+  | 'live_scheduled';
 
 export interface IntakePreviewConfig {
   scenario: 'online' | 'walkin';
   draftForm: FormTemplate;
   municipalities: Municipality[];
   defaultMunicipality: Municipality | null;
-  initialStageJump?: 'start' | 'part1_groom' | 'part1_bride' | 'part2_groom' | 'part2_bride';
+  initialStageJump?: PreviewStageJump;
+  initialLanguage?: ApplicantLanguage;
 }
 
 interface MobilePhoneIntakeProps {
@@ -233,7 +263,126 @@ type IntakeScreenMode =
   | 'status_hub'
   | 'part2_pin_gate'
   | 'part2_exam'
-  | 'part2_sealed';
+  | 'part2_sealed'
+  | 'live_schedule';
+
+function shouldJumpDirectlyToLiveSchedule(
+  c: CoupleRecord,
+  party: 'groom' | 'bride' | null,
+  session: PMOCSession | null,
+  isKiosk: boolean
+): boolean {
+  if (isKiosk) return false;
+  const hasCert = Boolean(
+    (c.orientationCertificate && !c.orientationCertificate.revokedAt) ||
+      (c.counselingCertificate && !c.counselingCertificate.revokedAt)
+  );
+  if (session || hasCert) return true;
+  const groomP2 = Boolean(c.intake.part2GroomSubmittedAt);
+  const brideP2 = Boolean(c.intake.part2BrideSubmittedAt);
+  if (groomP2 && brideP2) return true;
+  if (party === 'groom' && groomP2) return true;
+  if (party === 'bride' && brideP2) return true;
+  return false;
+}
+
+function buildSessionCountdownBadge(
+  isoDate?: string
+): { label: string; tone: 'today' | 'upcoming' | 'past' } | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const now = new Date();
+  const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const targetLocal = new Date(y, m - 1, d);
+  const diffDays = Math.round(
+    (targetLocal.getTime() - todayLocal.getTime()) / (24 * 60 * 60 * 1000)
+  );
+  if (diffDays === 0) return { label: 'Today!', tone: 'today' };
+  if (diffDays === 1) return { label: 'Tomorrow', tone: 'today' };
+  if (diffDays > 1) return { label: `In ${diffDays} days`, tone: 'upcoming' };
+  return { label: 'Session Date Passed', tone: 'past' };
+}
+
+function parseTimeToIcs(timeStr?: string): { hh: string; mm: string } {
+  const clean = (timeStr || '').trim();
+  const ampm = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampm) {
+    let h = parseInt(ampm[1], 10);
+    const m = parseInt(ampm[2], 10);
+    const mer = ampm[3].toUpperCase();
+    if (mer === 'PM' && h < 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+    return { hh: String(h).padStart(2, '0'), mm: String(m).padStart(2, '0') };
+  }
+  const hm = clean.match(/^(\d{1,2}):(\d{2})/);
+  if (hm) {
+    return {
+      hh: String(Math.min(23, Math.max(0, parseInt(hm[1], 10)))).padStart(2, '0'),
+      mm: String(Math.min(59, Math.max(0, parseInt(hm[2], 10)))).padStart(2, '0'),
+    };
+  }
+  return { hh: '08', mm: '00' };
+}
+
+function escapeIcsText(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+function downloadSessionCalendarIcs(params: {
+  session: PMOCSession;
+  couple: CoupleRecord;
+  municipalityName?: string;
+  leadCounselorName?: string;
+  whatToBring?: string;
+}): void {
+  const { session, couple, municipalityName, leadCounselorName, whatToBring } = params;
+  const dateCompact = session.date.replace(/-/g, '');
+  const startT = parseTimeToIcs(session.startTime);
+  const endT = parseTimeToIcs(session.endTime || '12:00');
+  const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const descParts = [
+    `Couple Code: ${couple.registrationNo}`,
+    `Couple: ${couple.groomLabel} & ${couple.brideLabel}`,
+    `Program Track: ${session.track}`,
+    `Session Code: ${session.sessionCode}`,
+    leadCounselorName ? `Facilitator: ${leadCounselorName}` : '',
+    whatToBring ? `What to Bring:\n${whatToBring}` : '',
+  ].filter(Boolean);
+
+  const summary = `PMOC Session (${session.track})${
+    municipalityName ? ` - Municipality of ${municipalityName}` : ''
+  }`;
+  const icsLines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//i-UPOD//Province of Iloilo PMOC//EN',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:${session.id}-${couple.registrationNo}@iupod.iloilo`,
+    `DTSTAMP:${dtStamp}`,
+    `DTSTART:${dateCompact}T${startT.hh}${startT.mm}00`,
+    `DTEND:${dateCompact}T${endT.hh}${endT.mm}00`,
+    `SUMMARY:${escapeIcsText(summary)}`,
+    `LOCATION:${escapeIcsText(session.venue || municipalityName || 'Municipal PMOC Office')}`,
+    `DESCRIPTION:${escapeIcsText(descParts.join('\n'))}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const blob = new Blob([icsLines], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `PMOC-Schedule-${couple.registrationNo}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   coupleCode: initialCoupleCode,
@@ -279,6 +428,21 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   );
   const [scheduledSession, setScheduledSession] = useState<PMOCSession | null>(null);
   const [leadCounselorName, setLeadCounselorName] = useState<string | undefined>(undefined);
+  const [coCounselorNames, setCoCounselorNames] = useState<string[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [liveUpdateBanner, setLiveUpdateBanner] = useState<string | null>(null);
+  const [justSealedPart2, setJustSealedPart2] = useState(false);
+  const prevLiveSigRef = useRef<{
+    code: string;
+    sessionKey: string;
+    groomP2: boolean;
+    brideP2: boolean;
+    orientAtt: boolean;
+    counselAtt: boolean;
+    orientCert: string;
+    counselCert: string;
+    part2Unlocked: boolean;
+  } | null>(null);
 
   // Provincial Municipality Picker state (Option 2: 1 shared link -> pick municipality first)
   const [publicMunicipalities, setPublicMunicipalities] = useState<Municipality[]>([]);
@@ -377,6 +541,86 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const [submittingPart2, setSubmittingPart2] = useState(false);
   const [part2Error, setPart2Error] = useState<string | null>(null);
 
+  // Applicant UX Ergonomics: Optional Hiligaynon toggle, Part 2 Auto-Advance, Matrix 1-by-1 Focus, Identity Collapse
+  const [applicantLang, setApplicantLang] = useState<ApplicantLanguage>(() =>
+    previewConfig?.initialLanguage || loadApplicantLanguage()
+  );
+  const [autoAdvancePart2, setAutoAdvancePart2] = useState<boolean>(true);
+  const [part2MatrixStmtIdx, setPart2MatrixStmtIdx] = useState<number>(0);
+  const [part2MatrixShowAll, setPart2MatrixShowAll] = useState<boolean>(false);
+  const [editingRegisteredIdentity, setEditingRegisteredIdentity] = useState<boolean>(false);
+  const [copiedSameAddressFieldId, setCopiedSameAddressFieldId] = useState<string | null>(null);
+  const part2AutoAdvanceTimerRef = useRef<number | null>(null);
+
+  const handleToggleApplicantLang = useCallback((nextLang: ApplicantLanguage) => {
+    setApplicantLang(nextLang);
+    if (!isPreview) {
+      saveApplicantLanguage(nextLang);
+    }
+  }, [isPreview]);
+
+  useEffect(() => {
+    if (previewConfig?.initialLanguage) {
+      setApplicantLang(previewConfig.initialLanguage);
+    }
+  }, [previewConfig?.initialLanguage]);
+
+  // Reset statement focus index & clear any pending auto-advance timer when Part 2 question changes
+  useEffect(() => {
+    setPart2MatrixStmtIdx(0);
+    if (part2AutoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(part2AutoAdvanceTimerRef.current);
+      part2AutoAdvanceTimerRef.current = null;
+    }
+  }, [part2StepIdx, screen]);
+
+  useEffect(() => {
+    return () => {
+      if (part2AutoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(part2AutoAdvanceTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-expand registered identity editor if validation flags a legal-name error
+  useEffect(() => {
+    if (highlightedFieldId === 'legal-name') {
+      setEditingRegisteredIdentity(true);
+    }
+  }, [highlightedFieldId]);
+
+  const renderLanguageToggle = () => (
+    <div
+      className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
+      role="group"
+      aria-label="Language"
+    >
+      <button
+        type="button"
+        onClick={() => handleToggleApplicantLang('en')}
+        className={`px-2 py-1 rounded-md text-[10px] font-bold transition cursor-pointer ${
+          applicantLang === 'en'
+            ? 'bg-white text-slate-900 shadow-2xs'
+            : 'text-slate-500 hover:text-slate-800'
+        }`}
+      >
+        EN
+      </button>
+      <button
+        type="button"
+        onClick={() => handleToggleApplicantLang('hil')}
+        title="Hiligaynon / Ilonggo assist"
+        className={`px-2 py-1 rounded-md text-[10px] font-bold transition cursor-pointer ${
+          applicantLang === 'hil'
+            ? 'bg-teal-700 text-white shadow-2xs'
+            : 'text-slate-500 hover:text-slate-800'
+        }`}
+      >
+        Hil
+      </button>
+    </div>
+  );
+
   // Keep phone viewport aligned to top when moving between screens, Part 1 steps, or Part 2 questions
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -411,13 +655,162 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       return;
     }
 
-    // Quick-jump directly into Part 1 or Part 2 with a pre-built ephemeral couple
+    // Quick-jump directly into ANY stage of the full applicant journey with an ephemeral sample couple
     const sampleCouple = buildSamplePreviewCouple(targetMuni.id);
+    const nowIso = new Date().toISOString();
     setMunicipality(targetMuni);
     setSelectedMunicipalityId(targetMuni.id);
-    setCouple(sampleCouple);
     setActiveCode(sampleCouple.registrationNo);
+    setScheduledSession(null);
+    setLeadCounselorName(undefined);
+    setCoCounselorNames([]);
+    setJustSealedPart2(false);
+    setEditingRegisteredIdentity(false);
 
+    if (jump === 'partner_gate') {
+      setCouple(sampleCouple);
+      setActiveParty(null);
+      setScreen('partner_gate');
+      return;
+    }
+
+    if (jump === 'conflicts') {
+      const matchField = previewConfig.draftForm.fields.find(
+        (f) => getFieldStage(f) === 'part1_pre_intake' && f.mustMatchPartner
+      );
+      const conflictCouple: CoupleRecord = {
+        ...sampleCouple,
+        intake: {
+          ...sampleCouple.intake,
+          groomSubmittedAt: nowIso,
+          brideSubmittedAt: nowIso,
+          groomAnswers: {
+            ...sampleCouple.intake.groomAnswers,
+            ...(matchField
+              ? {
+                  [matchField.id]:
+                    matchField.type === 'date'
+                      ? buildPreviewWeddingDate()
+                      : matchField.options?.[0] || 'Brgy. Ungka II, Pavia, Iloilo',
+                }
+              : {}),
+          },
+          brideAnswers: {
+            ...sampleCouple.intake.brideAnswers,
+            ...(matchField
+              ? {
+                  [matchField.id]:
+                    matchField.type === 'date'
+                      ? (() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 45);
+                          return d.toISOString().slice(0, 10);
+                        })()
+                      : matchField.options?.[1] || 'Brgy. Mali-ao, Pavia, Iloilo',
+                }
+              : {}),
+          },
+        },
+      };
+      setCouple(conflictCouple);
+      setActiveParty('groom');
+      setScreen('status_hub');
+      return;
+    }
+
+    if (jump === 'part2_pin') {
+      const pinReadyCouple: CoupleRecord = {
+        ...sampleCouple,
+        intake: {
+          ...sampleCouple.intake,
+          groomSubmittedAt: nowIso,
+          brideSubmittedAt: nowIso,
+          part2Unlocked: true,
+        },
+      };
+      setCouple(pinReadyCouple);
+      setActiveParty('groom');
+      setPinInput('');
+      setVerifiedPin(null);
+      setPinError(null);
+      setScreen('part2_pin_gate');
+      return;
+    }
+
+    if (jump === 'live_queued' || jump === 'live_scheduled') {
+      const sessionDateObj = new Date();
+      sessionDateObj.setDate(sessionDateObj.getDate() + 4);
+      const sessionIsoDate = `${sessionDateObj.getFullYear()}-${String(
+        sessionDateObj.getMonth() + 1
+      ).padStart(2, '0')}-${String(sessionDateObj.getDate()).padStart(2, '0')}`;
+      const sampleSession: PMOCSession | null =
+        jump === 'live_scheduled'
+          ? {
+              id: 'preview_session_1',
+              municipalityId: targetMuni.id,
+              sessionCode: `PMOC-${targetMuni.name.slice(0, 3).toUpperCase()}-2026-04`,
+              date: sessionIsoDate,
+              startTime: '08:30 AM',
+              endTime: '12:00 PM',
+              venue: `${targetMuni.hallAddress || `${targetMuni.name} Municipal Hall`} — Conference Room A`,
+              track: 'Orientation & Counseling (18-25)',
+              leadCounselorId: 'preview_c1',
+              coCounselorIds: ['preview_c2'],
+              maxCapacity: 25,
+              enrolledCoupleIds: [sampleCouple.id],
+              status: 'Scheduled',
+            }
+          : null;
+
+      const completedCouple: CoupleRecord = {
+        ...sampleCouple,
+        status: jump === 'live_scheduled' ? 'Scheduled' : 'Verified & Ready',
+        scheduledSessionId: sampleSession?.id,
+        intake: {
+          ...sampleCouple.intake,
+          groomSubmittedAt: nowIso,
+          brideSubmittedAt: nowIso,
+          part2GroomSubmittedAt: nowIso,
+          part2BrideSubmittedAt: nowIso,
+          sessionAttendance:
+            jump === 'live_scheduled'
+              ? {
+                  orientationAttended: true,
+                  orientationAttendedAt: nowIso,
+                  counselingAttended: true,
+                  counselingAttendedAt: nowIso,
+                }
+              : undefined,
+        },
+        orientationCertificate:
+          jump === 'live_scheduled'
+            ? {
+                controlNumber: `PMO-ILO-${targetMuni.name.slice(0, 3).toUpperCase()}-2026-0042`,
+                issuedAt: nowIso,
+                issuedBy: 'Preview Municipal Encoder',
+                verificationHash: 'PREVIEW-SAMPLE-HASH-0042',
+              }
+            : undefined,
+      };
+      setCouple(completedCouple);
+      setActiveParty('groom');
+      setScheduledSession(sampleSession);
+      if (jump === 'live_scheduled') {
+        setLeadCounselorName('Ms. Elena M. Reyes, RSW (Lead PMOC Counselor)');
+        setCoCounselorNames(['Mr. Carlo D. Villanueva (POPCOM Officer)']);
+      }
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('en-PH', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      setScreen('live_schedule');
+      return;
+    }
+
+    setCouple(sampleCouple);
     const targetParty: 'groom' | 'bride' =
       jump === 'part1_bride' || jump === 'part2_bride' ? 'bride' : 'groom';
     setActiveParty(targetParty);
@@ -553,14 +946,14 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       }
 
       if (alreadySubmittedPart2) {
-        setScreen('part2_sealed');
+        setScreen(effectiveKioskMode ? 'part2_sealed' : 'live_schedule');
       } else if (forceHomeScreen || alreadySubmittedPart1) {
         setScreen(alreadySubmittedPart1 ? 'status_hub' : 'part1_form');
       } else {
         setScreen('part1_form');
       }
     },
-    []
+    [effectiveKioskMode, isPreview]
   );
 
   const loadBundle = useCallback(
@@ -583,25 +976,117 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         return;
       }
 
-      setCouple(bundle.couple);
+      const nextCouple = bundle.couple;
+      const nextSession = bundle.session || null;
+
+      // Detect meaningful live office updates while applicant is viewing their status/schedule
+      const nextSig = {
+        code: nextCouple.registrationNo,
+        sessionKey: nextSession
+          ? `${nextSession.id}|${nextSession.date}|${nextSession.startTime}|${nextSession.endTime}|${nextSession.venue}|${nextSession.track}`
+          : '',
+        groomP2: Boolean(nextCouple.intake.part2GroomSubmittedAt),
+        brideP2: Boolean(nextCouple.intake.part2BrideSubmittedAt),
+        orientAtt: Boolean(nextCouple.intake.sessionAttendance?.orientationAttended),
+        counselAtt: Boolean(nextCouple.intake.sessionAttendance?.counselingAttended),
+        orientCert:
+          nextCouple.orientationCertificate && !nextCouple.orientationCertificate.revokedAt
+            ? nextCouple.orientationCertificate.controlNumber
+            : '',
+        counselCert:
+          nextCouple.counselingCertificate && !nextCouple.counselingCertificate.revokedAt
+            ? nextCouple.counselingCertificate.controlNumber
+            : '',
+        part2Unlocked: Boolean(nextCouple.intake.part2Unlocked),
+      };
+
+      const prevSig = prevLiveSigRef.current;
+      if (!initialLoad && prevSig && prevSig.code === nextSig.code) {
+        if (!prevSig.sessionKey && nextSig.sessionKey) {
+          setLiveUpdateBanner(
+            `New PMOC Schedule Assigned: ${formatDateMmDdYyyy(nextSession!.date)} · ${nextSession!.startTime} – ${nextSession!.endTime}`
+          );
+        } else if (prevSig.sessionKey && nextSig.sessionKey && prevSig.sessionKey !== nextSig.sessionKey) {
+          setLiveUpdateBanner(
+            `Schedule Updated by Office: ${formatDateMmDdYyyy(nextSession!.date)} · ${nextSession!.startTime} – ${nextSession!.endTime}`
+          );
+        } else if (
+          (!prevSig.orientCert && nextSig.orientCert) ||
+          (!prevSig.counselCert && nextSig.counselCert)
+        ) {
+          setLiveUpdateBanner('Official PMOC Certificate Released! Check your certificate details below.');
+        } else if (
+          (!prevSig.orientAtt && nextSig.orientAtt) ||
+          (!prevSig.counselAtt && nextSig.counselAtt)
+        ) {
+          setLiveUpdateBanner('Your PMOC Session Attendance was just verified by the office.');
+        } else if (
+          (!prevSig.groomP2 && nextSig.groomP2) ||
+          (!prevSig.brideP2 && nextSig.brideP2)
+        ) {
+          setLiveUpdateBanner('Your partner just completed Part 2! Both records are now synced.');
+        } else if (!prevSig.part2Unlocked && nextSig.part2Unlocked) {
+          setLiveUpdateBanner('Part 2 In-Office Exam is now unlocked by the municipal staff.');
+        }
+      }
+      prevLiveSigRef.current = nextSig;
+
+      setCouple(nextCouple);
       setMunicipality(bundle.municipality);
       setForm(bundle.form);
-      setScheduledSession(bundle.session || null);
+      setScheduledSession(nextSession);
       setLeadCounselorName(bundle.leadCounselorName);
+      setCoCounselorNames(bundle.coCounselorNames || []);
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('en-PH', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+
+      const savedLocal = loadSavedRecentCouple();
+      const rememberedParty =
+        activePartyRef.current ||
+        (savedLocal && savedLocal.code === nextCouple.registrationNo
+          ? savedLocal.lastParty || null
+          : null);
 
       if (!effectiveKioskMode) {
+        const bothP2 = nextSig.groomP2 && nextSig.brideP2;
+        const myP2 =
+          rememberedParty === 'groom'
+            ? nextSig.groomP2
+            : rememberedParty === 'bride'
+            ? nextSig.brideP2
+            : bothP2;
         saveRecentCouple({
-          code: bundle.couple.registrationNo,
+          code: nextCouple.registrationNo,
           municipalityName: bundle.municipality?.name,
-          groomLabel: bundle.couple.groomLabel,
-          brideLabel: bundle.couple.brideLabel,
+          groomLabel: nextCouple.groomLabel,
+          brideLabel: nextCouple.brideLabel,
+          lastParty: rememberedParty || undefined,
+          myPart2Done: myP2,
+          bothPart2Done: bothP2,
+          hasSchedule: Boolean(nextSession),
+          scheduleDate: nextSession?.date || '',
+          scheduleTime: nextSession ? `${nextSession.startTime} – ${nextSession.endTime}` : '',
+          scheduleVenue: nextSession?.venue || '',
+          scheduleTrack: nextSession?.track || '',
+          certIssued: Boolean(nextSig.orientCert || nextSig.counselCert),
         });
       }
 
       if (initialLoad) {
         const currentParty = activePartyRef.current;
-        if (currentParty) {
-          hydratePartyFromBundle(bundle.couple, currentParty, true, bundle.form);
+        const effectiveParty = currentParty || rememberedParty;
+        if (shouldJumpDirectlyToLiveSchedule(nextCouple, effectiveParty, nextSession, effectiveKioskMode)) {
+          if (effectiveParty && !currentParty) {
+            setActiveParty(effectiveParty);
+          }
+          setScreen('live_schedule');
+        } else if (currentParty) {
+          hydratePartyFromBundle(nextCouple, currentParty, true, bundle.form);
         } else {
           setScreen('partner_gate');
         }
@@ -617,6 +1102,34 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       loadBundle(true);
     }
   }, [isPreview, activeCode, loadBundle]);
+
+  // Always-connected silent background auto-sync for couple status & schedule screens
+  useEffect(() => {
+    if (isPreview || !activeCode) return;
+    const isLiveScreen =
+      screen === 'live_schedule' ||
+      screen === 'status_hub' ||
+      screen === 'part2_sealed' ||
+      screen === 'partner_gate';
+    if (!isLiveScreen) return;
+
+    const triggerSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      loadBundle(false);
+    };
+
+    const intervalId = window.setInterval(triggerSync, 15000);
+    window.addEventListener('focus', triggerSync);
+    window.addEventListener('online', triggerSync);
+    document.addEventListener('visibilitychange', triggerSync);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', triggerSync);
+      window.removeEventListener('online', triggerSync);
+      document.removeEventListener('visibilitychange', triggerSync);
+    };
+  }, [isPreview, activeCode, screen, loadBundle]);
 
   // Background check on status hub for Part 1 sync + Office Part 2 unlock
   useEffect(() => {
@@ -810,6 +1323,15 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const handleSelectPartyFromGate = (party: 'groom' | 'bride') => {
     if (!couple) return;
     setActiveParty(party);
+    if (!effectiveKioskMode) {
+      saveRecentCouple({
+        code: couple.registrationNo,
+        municipalityName: municipality?.name,
+        groomLabel: couple.groomLabel,
+        brideLabel: couple.brideLabel,
+        lastParty: party,
+      });
+    }
     setPart1StepIdx(0);
     setPart1Error(null);
     setHighlightedFieldId(null);
@@ -1620,7 +2142,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         },
         updatedAt: nowIso,
       });
-      setScreen('part2_sealed');
+      setJustSealedPart2(true);
+      setScreen(effectiveKioskMode ? 'part2_sealed' : 'live_schedule');
       return;
     }
 
@@ -1654,7 +2177,24 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       },
     };
     setCouple(sanitizedCouple);
-    setScreen('part2_sealed');
+    if (!effectiveKioskMode) {
+      const groomP2 = Boolean(sanitizedCouple.intake.part2GroomSubmittedAt);
+      const brideP2 = Boolean(sanitizedCouple.intake.part2BrideSubmittedAt);
+      saveRecentCouple({
+        code: sanitizedCouple.registrationNo,
+        municipalityName: municipality?.name,
+        groomLabel: sanitizedCouple.groomLabel,
+        brideLabel: sanitizedCouple.brideLabel,
+        lastParty: activeParty,
+        myPart2Done: true,
+        bothPart2Done: groomP2 && brideP2,
+        hasSchedule: Boolean(scheduledSession),
+      });
+      setJustSealedPart2(true);
+      setScreen('live_schedule');
+    } else {
+      setScreen('part2_sealed');
+    }
     if (onSubmittedCouple) onSubmittedCouple(res.couple);
   };
 
@@ -1724,10 +2264,17 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
   const renderFieldInput = (
     q: FormQuestionField,
     currentVal: any,
-    onChangeVal: (v: any) => void
+    onChangeVal: (v: any) => void,
+    onSingleTapCommit?: () => void
   ) => {
     const naValue = (q.notApplicableLabel || 'Not applicable / None').trim() || 'Not applicable / None';
     const isNaChecked = Boolean(q.allowNotApplicable) && currentVal === naValue;
+    const isPart2Field = getFieldStage(q) === 'part2_office_exam';
+    const formatOptionLabel = (opt: string) => {
+      if (applicantLang !== 'hil') return { primary: opt, secondary: null as string | null };
+      const hil = translateOptionHiligaynon(opt);
+      return hil ? { primary: hil, secondary: opt } : { primary: opt, secondary: null as string | null };
+    };
 
     const renderNaCheckbox = () =>
       q.allowNotApplicable ? (
@@ -1921,27 +2468,50 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
     if (q.type === 'radio' && q.options) {
       const visibleOpts = getVisibleOptionsForParty(q, activeParty);
+      const useCompactPills = visibleOpts.length <= 6 && visibleOpts.every((o) => o.length <= 26);
       return (
-        <div className="space-y-2.5">
-          {visibleOpts.map((opt) => (
-            <label
-              key={opt}
-              className={`min-h-[48px] px-3.5 py-3 border rounded-xl flex items-center gap-3 cursor-pointer text-base sm:text-sm transition active:scale-[0.99] ${
-                currentVal === opt
-                  ? 'border-slate-900 bg-slate-900/5 font-semibold text-slate-900 ring-1 ring-slate-900/15'
-                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
-              }`}
-            >
-              <input
-                type="radio"
-                name={`input_${q.id}`}
-                checked={currentVal === opt}
-                onChange={() => onChangeVal(opt)}
-                className="accent-slate-900 w-5 h-5 shrink-0"
-              />
-              <span className="leading-snug">{opt}</span>
-            </label>
-          ))}
+        <div className={useCompactPills ? 'flex flex-wrap gap-2' : 'space-y-2'}>
+          {visibleOpts.map((opt) => {
+            const selected = currentVal === opt;
+            const { primary, secondary } = formatOptionLabel(opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => {
+                  onChangeVal(opt);
+                  onSingleTapCommit?.();
+                }}
+                className={`${
+                  useCompactPills ? 'px-4 py-2.5 rounded-full' : 'w-full px-3.5 py-3 rounded-xl text-left'
+                } min-h-[46px] border flex items-center gap-2.5 cursor-pointer text-sm transition active:scale-[0.98] ${
+                  selected
+                    ? 'border-slate-900 bg-slate-900 text-white font-semibold shadow-xs'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-800 font-medium'
+                }`}
+              >
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                    selected ? 'border-white bg-white text-slate-900' : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                </span>
+                <span className="leading-snug flex-1">
+                  <span>{primary}</span>
+                  {secondary && (
+                    <span
+                      className={`block text-[11px] font-normal ${
+                        selected ? 'text-slate-200' : 'text-slate-400'
+                      }`}
+                    >
+                      {secondary}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
         </div>
       );
     }
@@ -1950,9 +2520,10 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
       const visibleOpts = getVisibleOptionsForParty(q, activeParty);
       const arr = Array.isArray(currentVal) ? currentVal : [];
       return (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {visibleOpts.map((opt) => {
             const checked = arr.includes(opt);
+            const { primary, secondary } = formatOptionLabel(opt);
             return (
               <label
                 key={opt}
@@ -1971,7 +2542,12 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   }}
                   className="accent-slate-900 w-5 h-5 rounded shrink-0"
                 />
-                <span className="leading-snug">{opt}</span>
+                <span className="leading-snug">
+                  <span>{primary}</span>
+                  {secondary && (
+                    <span className="block text-[11px] font-normal text-slate-400">{secondary}</span>
+                  )}
+                </span>
               </label>
             );
           })}
@@ -1981,18 +2557,68 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
     if (q.type === 'select' && q.options) {
       const visibleOpts = getVisibleOptionsForParty(q, activeParty);
+      // Render short option lists (<= 8 options) as fast thumb-friendly Tap Pills instead of dropdowns
+      if (visibleOpts.length <= 8) {
+        const allShort = visibleOpts.every((o) => o.length <= 18);
+        return (
+          <div className={allShort ? 'flex flex-wrap gap-2' : 'grid grid-cols-1 sm:grid-cols-2 gap-2'}>
+            {visibleOpts.map((opt) => {
+              const selected = currentVal === opt;
+              const { primary, secondary } = formatOptionLabel(opt);
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => {
+                    onChangeVal(opt);
+                    onSingleTapCommit?.();
+                  }}
+                  className={`${
+                    allShort ? 'px-4 py-2.5 rounded-full' : 'px-3.5 py-2.5 rounded-xl text-left'
+                  } min-h-[46px] border inline-flex items-center gap-2 cursor-pointer text-sm transition active:scale-[0.98] ${
+                    selected
+                      ? 'border-slate-900 bg-slate-900 text-white font-semibold shadow-xs'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-800 font-medium'
+                  }`}
+                >
+                  {selected && <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />}
+                  <span className="leading-snug">
+                    <span>{primary}</span>
+                    {secondary && (
+                      <span
+                        className={`block text-[10px] font-normal ${
+                          selected ? 'text-slate-200' : 'text-slate-400'
+                        }`}
+                      >
+                        {secondary}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
       return (
         <select
           value={currentVal || ''}
-          onChange={(e) => onChangeVal(e.target.value)}
+          onChange={(e) => {
+            onChangeVal(e.target.value);
+            if (e.target.value) onSingleTapCommit?.();
+          }}
           className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm text-slate-900 border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
         >
-          <option value="">Select an option...</option>
-          {visibleOpts.map((opt) => (
-            <option key={opt} value={opt}>
-              {opt}
-            </option>
-          ))}
+          <option value="">{tUi(applicantLang, 'Select an option...')}</option>
+          {visibleOpts.map((opt) => {
+            const { primary, secondary } = formatOptionLabel(opt);
+            return (
+              <option key={opt} value={opt}>
+                {secondary ? `${primary} (${secondary})` : primary}
+              </option>
+            );
+          })}
         </select>
       );
     }
@@ -2000,20 +2626,34 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     if (q.type === 'yes_no') {
       return (
         <div className="grid grid-cols-2 gap-2.5">
-          {['Yes', 'No'].map((choice) => (
-            <button
-              key={choice}
-              type="button"
-              onClick={() => onChangeVal(choice)}
-              className={`min-h-[48px] py-3 text-base sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] ${
-                currentVal === choice
-                  ? 'bg-slate-900 border-slate-900 text-white'
-                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {choice}
-            </button>
-          ))}
+          {['Yes', 'No'].map((choice) => {
+            const selected = currentVal === choice;
+            const { primary, secondary } = formatOptionLabel(choice);
+            return (
+              <button
+                key={choice}
+                type="button"
+                onClick={() => {
+                  onChangeVal(choice);
+                  onSingleTapCommit?.();
+                }}
+                className={`min-h-[52px] py-3 px-3 text-base sm:text-sm font-bold rounded-full border transition cursor-pointer active:scale-[0.98] flex flex-col items-center justify-center leading-tight ${
+                  selected
+                    ? choice === 'Yes'
+                      ? 'bg-emerald-700 border-emerald-700 text-white shadow-xs'
+                      : 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span>{primary}</span>
+                {secondary && (
+                  <span className={`text-[10px] font-normal ${selected ? 'text-white/80' : 'text-slate-400'}`}>
+                    {secondary}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       );
     }
@@ -2066,6 +2706,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             <div className={`grid ${gridColsClass} gap-2`}>
               {scaleOptions.map((opt) => {
                 const isSelected = rowAns.rating === opt;
+                const { primary, secondary } = formatOptionLabel(opt);
                 return (
                   <button
                     key={opt}
@@ -2078,14 +2719,22 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                           rating: opt,
                         },
                       });
+                      if (!mCfg.requireReason) {
+                        onSingleTapCommit?.();
+                      }
                     }}
-                    className={`min-h-[48px] px-3 py-2.5 text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] leading-tight ${
+                    className={`min-h-[48px] px-3 py-2.5 text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.98] leading-tight flex flex-col items-center justify-center ${
                       isSelected
                         ? getRatingActiveClass(opt)
                         : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    {opt}
+                    <span>{primary}</span>
+                    {secondary && (
+                      <span className={`text-[10px] font-normal mt-0.5 ${isSelected ? 'text-white/80' : 'text-slate-400'}`}>
+                        {secondary}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -2123,17 +2772,207 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         );
       }
 
+      // 1-Statement Focus Mode for multi-statement matrices in Part 2 (prevents long intimidating tables on phones)
+      if (isPart2Field && !part2MatrixShowAll && statements.length > 1) {
+        const safeStmtIdx = Math.min(part2MatrixStmtIdx, statements.length - 1);
+        const activeStmt = statements[safeStmtIdx];
+        const rowAns = lookupMatrixStatementEntry(matrixVal, activeStmt) || { rating: '', reason: '' };
+        const hilStmt = applicantLang === 'hil' ? translateQuestionHiligaynon(activeStmt) : null;
+        const showReasonBox =
+          mCfg.allowReason &&
+          (Boolean(rowAns.rating) ||
+            Boolean(rowAns.reason && rowAns.reason.trim()) ||
+            Boolean(mCfg.requireReason));
+
+        return (
+          <div className="space-y-3.5">
+            {/* Compact Statement Progress Header + Show All toggle */}
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-sky-900 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-full">
+                {tUi(applicantLang, 'Statement')} {safeStmtIdx + 1} / {statements.length} · {ratedCount} rated
+              </span>
+              <button
+                type="button"
+                onClick={() => setPart2MatrixShowAll(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold cursor-pointer"
+              >
+                <List className="w-3 h-3" />
+                <span>{tUi(applicantLang, 'Show All')}</span>
+              </button>
+            </div>
+
+            {/* Interactive Statement Dots */}
+            <div className="flex items-center gap-1 flex-wrap">
+              {statements.map((st, idx) => {
+                const isRated = Boolean(lookupMatrixStatementEntry(matrixVal, st)?.rating);
+                const isCur = idx === safeStmtIdx;
+                return (
+                  <button
+                    key={`${idx}_${st}`}
+                    type="button"
+                    onClick={() => setPart2MatrixStmtIdx(idx)}
+                    title={`Statement ${idx + 1}`}
+                    className={`h-2 rounded-full transition-all cursor-pointer ${
+                      isCur
+                        ? 'w-6 bg-slate-900'
+                        : isRated
+                        ? 'w-3 bg-emerald-500'
+                        : 'w-2.5 bg-slate-200 hover:bg-slate-300'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Focused Single Statement Card */}
+            <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-3.5">
+              <div className="space-y-1">
+                <p className="text-base font-bold text-slate-900 leading-snug">
+                  <span className="font-mono-tabular text-xs text-slate-400 mr-1.5">
+                    {safeStmtIdx + 1}.
+                  </span>
+                  {hilStmt || activeStmt}
+                </p>
+                {hilStmt && (
+                  <p className="text-xs text-slate-500 leading-snug">{activeStmt}</p>
+                )}
+              </div>
+
+              <div className={`grid ${gridColsClass} gap-2`}>
+                {scaleOptions.map((opt) => {
+                  const isSelected = rowAns.rating === opt;
+                  const { primary, secondary } = formatOptionLabel(opt);
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        const nextMatrixVal = {
+                          ...matrixVal,
+                          [activeStmt]: {
+                            ...rowAns,
+                            rating: opt,
+                          },
+                        };
+                        onChangeVal(nextMatrixVal);
+                        if (!mCfg.requireReason) {
+                          if (safeStmtIdx < statements.length - 1) {
+                            if (autoAdvancePart2) {
+                              if (part2AutoAdvanceTimerRef.current !== null) {
+                                window.clearTimeout(part2AutoAdvanceTimerRef.current);
+                              }
+                              part2AutoAdvanceTimerRef.current = window.setTimeout(() => {
+                                setPart2MatrixStmtIdx((prev) =>
+                                  Math.min(statements.length - 1, prev + 1)
+                                );
+                              }, 280);
+                            }
+                          } else {
+                            // All statements rated? Trigger next Part 2 question automatically
+                            const allRatedNow = statements.every((st) =>
+                              st === activeStmt
+                                ? true
+                                : Boolean(lookupMatrixStatementEntry(nextMatrixVal, st)?.rating)
+                            );
+                            if (allRatedNow) {
+                              onSingleTapCommit?.();
+                            }
+                          }
+                        }
+                      }}
+                      className={`min-h-[48px] px-2.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.98] leading-tight flex flex-col items-center justify-center ${
+                        isSelected
+                          ? getRatingActiveClass(opt)
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{primary}</span>
+                      {secondary && (
+                        <span className={`text-[10px] font-normal mt-0.5 ${isSelected ? 'text-white/80' : 'text-slate-400'}`}>
+                          {secondary}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {showReasonBox && (
+                <div className="pt-0.5 space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-500">
+                    Reason{mCfg.requireReason ? ' (required)' : ' (optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={rowAns.reason || ''}
+                    onChange={(e) => {
+                      onChangeVal({
+                        ...matrixVal,
+                        [activeStmt]: {
+                          ...rowAns,
+                          rating: rowAns.rating || '',
+                          reason: e.target.value,
+                        },
+                      });
+                    }}
+                    placeholder={
+                      mCfg.reasonPlaceholder ||
+                      (mCfg.requireReason
+                        ? 'Please state your reason...'
+                        : 'State your reason (optional)...')
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-xs text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+              )}
+
+              {/* Prev / Next Statement Controls */}
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={safeStmtIdx === 0}
+                  onClick={() => setPart2MatrixStmtIdx((i) => Math.max(0, i - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                >
+                  ← {tUi(applicantLang, 'Prev Statement')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeStmtIdx >= statements.length - 1}
+                  onClick={() => setPart2MatrixStmtIdx((i) => Math.min(statements.length - 1, i + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                >
+                  {tUi(applicantLang, 'Next Statement')} →
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="border border-slate-200 rounded-xl bg-white overflow-hidden divide-y divide-slate-200">
           <div className="px-3.5 py-2 bg-slate-50 flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500">
-            <span>Select one rating per statement</span>
-            <span className="font-mono-tabular font-semibold text-slate-700">
-              {ratedCount} / {statements.length} rated
-            </span>
+            <span>{tUi(applicantLang, 'Select one rating per statement')}</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular font-semibold text-slate-700">
+                {ratedCount} / {statements.length} rated
+              </span>
+              {isPart2Field && statements.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setPart2MatrixShowAll(false)}
+                  className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-semibold cursor-pointer"
+                >
+                  {tUi(applicantLang, 'Focus 1-by-1')}
+                </button>
+              )}
+            </div>
           </div>
 
           {statements.map((stmt, sIdx) => {
             const rowAns = lookupMatrixStatementEntry(matrixVal, stmt) || { rating: '', reason: '' };
+            const hilStmt = applicantLang === 'hil' ? translateQuestionHiligaynon(stmt) : null;
             const showReasonBox =
               mCfg.allowReason &&
               (Boolean(rowAns.rating) ||
@@ -2146,12 +2985,14 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   <span className="font-mono-tabular text-xs text-slate-400 mr-1.5">
                     {sIdx + 1}.
                   </span>
-                  {stmt}
+                  {hilStmt || stmt}
                 </p>
+                {hilStmt && <p className="text-xs text-slate-500 -mt-1.5">{stmt}</p>}
 
                 <div className={`grid ${gridColsClass} gap-2`}>
                   {scaleOptions.map((opt) => {
                     const isSelected = rowAns.rating === opt;
+                    const { primary, secondary } = formatOptionLabel(opt);
                     return (
                       <button
                         key={opt}
@@ -2165,13 +3006,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                             },
                           });
                         }}
-                        className={`min-h-[46px] px-2.5 py-2 text-xs sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] leading-tight ${
+                        className={`min-h-[46px] px-2.5 py-2 text-xs sm:text-sm font-semibold rounded-xl border transition cursor-pointer active:scale-[0.99] leading-tight flex flex-col items-center justify-center ${
                           isSelected
                             ? getRatingActiveClass(opt)
                             : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        {opt}
+                        <span>{primary}</span>
+                        {secondary && (
+                          <span className={`text-[10px] font-normal mt-0.5 ${isSelected ? 'text-white/80' : 'text-slate-400'}`}>
+                            {secondary}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -2258,27 +3104,86 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
         }
       }
 
+      const currentAddrField =
+        !isPart2Field && form && !isPart1CurrentAddressField(q, form.fields)
+          ? form.fields.find(
+              (f) =>
+                f.id !== q.id &&
+                f.type === 'address_ph_foreign' &&
+                isPart1CurrentAddressField(f, form.fields)
+            )
+          : null;
+      const sourceCurrentAddressValue =
+        currentAddrField && typeof part1Answers[currentAddrField.id] === 'string'
+          ? part1Answers[currentAddrField.id].trim()
+          : '';
+      const sourceCurrentAddressMeta = currentAddrField ? metaBag[currentAddrField.id] || null : null;
+
       return (
-        <StepByStepAddressInput
-          value={typeof currentVal === 'string' ? currentVal : ''}
-          meta={metaBag[q.id] || null}
-          applyingMunicipalityName={municipality?.name || null}
-          addressConfig={q.addressConfig}
-          requireLocalMunicipalityOnly={requireLocalOnly}
-          residencyNotice={residencyNotice}
-          onChange={(canonicalValue, nextMeta) => {
-            onChangeVal(canonicalValue);
-            setActiveBag((prev) => ({
-              ...prev,
-              __addressMeta: {
-                ...(prev.__addressMeta && typeof prev.__addressMeta === 'object'
-                  ? prev.__addressMeta
-                  : {}),
-                [q.id]: nextMeta,
-              },
-            }));
-          }}
-        />
+        <div className="space-y-2.5">
+          {sourceCurrentAddressValue && (
+            <button
+              type="button"
+              onClick={() => {
+                onChangeVal(sourceCurrentAddressValue);
+                setActiveBag((prev) => ({
+                  ...prev,
+                  __addressMeta: {
+                    ...(prev.__addressMeta && typeof prev.__addressMeta === 'object'
+                      ? prev.__addressMeta
+                      : {}),
+                    [q.id]: sourceCurrentAddressMeta
+                      ? { ...sourceCurrentAddressMeta }
+                      : null,
+                  },
+                }));
+                setCopiedSameAddressFieldId(q.id);
+                window.setTimeout(() => {
+                  setCopiedSameAddressFieldId((cur) => (cur === q.id ? null : cur));
+                }, 2200);
+              }}
+              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition cursor-pointer ${
+                copiedSameAddressFieldId === q.id || currentVal === sourceCurrentAddressValue
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-900'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 text-left min-w-0">
+                {copiedSameAddressFieldId === q.id || currentVal === sourceCurrentAddressValue ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Copy className="w-4 h-4 text-sky-700 shrink-0" />
+                )}
+                <span className="truncate">
+                  {copiedSameAddressFieldId === q.id
+                    ? tUi(applicantLang, 'Copied from current address!')
+                    : tUi(applicantLang, 'Same as my Current Address')}
+                </span>
+              </span>
+              <span className="text-[10px] font-semibold opacity-75 shrink-0">1-Tap</span>
+            </button>
+          )}
+          <StepByStepAddressInput
+            value={typeof currentVal === 'string' ? currentVal : ''}
+            meta={metaBag[q.id] || null}
+            applyingMunicipalityName={municipality?.name || null}
+            addressConfig={q.addressConfig}
+            requireLocalMunicipalityOnly={requireLocalOnly}
+            residencyNotice={residencyNotice}
+            onChange={(canonicalValue, nextMeta) => {
+              onChangeVal(canonicalValue);
+              setActiveBag((prev) => ({
+                ...prev,
+                __addressMeta: {
+                  ...(prev.__addressMeta && typeof prev.__addressMeta === 'object'
+                    ? prev.__addressMeta
+                    : {}),
+                  [q.id]: nextMeta,
+                },
+              }));
+            }}
+          />
+        </div>
       );
     }
 
@@ -2347,10 +3252,13 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             <button
               key={num}
               type="button"
-              onClick={() => onChangeVal(num)}
-              className={`min-h-[48px] py-3 text-base sm:text-sm font-bold font-mono-tabular rounded-xl border transition cursor-pointer active:scale-[0.98] ${
+              onClick={() => {
+                onChangeVal(num);
+                onSingleTapCommit?.();
+              }}
+              className={`min-h-[50px] py-3 text-base sm:text-sm font-bold font-mono-tabular rounded-full border transition cursor-pointer active:scale-[0.96] ${
                 String(currentVal) === num
-                  ? 'bg-slate-900 border-slate-900 text-white'
+                  ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
                   : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
               }`}
             >
@@ -2906,6 +3814,587 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
 
   if (!couple) return null;
 
+  // DIRECT LIVE SCHEDULE & STATUS HUB (1-Tap Destination after Part 2 — Always Connected & Auto-Updating)
+  if (screen === 'live_schedule') {
+    const groomP1Done = Boolean(couple.intake.groomSubmittedAt);
+    const brideP1Done = Boolean(couple.intake.brideSubmittedAt);
+    const groomP2Done = Boolean(couple.intake.part2GroomSubmittedAt);
+    const brideP2Done = Boolean(couple.intake.part2BrideSubmittedAt);
+    const bothP2Done = groomP2Done && brideP2Done;
+    const attendance = couple.intake.sessionAttendance;
+    const orientCert =
+      couple.orientationCertificate && !couple.orientationCertificate.revokedAt
+        ? couple.orientationCertificate
+        : null;
+    const counselCert =
+      couple.counselingCertificate && !couple.counselingCertificate.revokedAt
+        ? couple.counselingCertificate
+        : null;
+    const effectiveGuideLive =
+      municipality?.applicantGuide ||
+      getDefaultApplicantGuide(municipality?.name || 'your Municipality', municipality?.hallAddress);
+    const formattedSessionDate = scheduledSession?.date
+      ? new Date(`${scheduledSession.date}T00:00:00`).toLocaleDateString('en-PH', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        })
+      : '';
+    const countdown = buildSessionCountdownBadge(scheduledSession?.date);
+    const pendingPartnerSide: 'groom' | 'bride' | null =
+      groomP2Done && !brideP2Done ? 'bride' : !groomP2Done && brideP2Done ? 'groom' : null;
+    const pendingPartnerLabel = pendingPartnerSide === 'bride' ? 'Bride' : 'Groom';
+    const liveAgeNotes = (() => {
+      const notes: string[] = [];
+      const ages = [
+        { label: 'Groom', age: couple.groomAge },
+        { label: 'Bride', age: couple.brideAge },
+      ];
+      const consentParties = ages.filter((a) => typeof a.age === 'number' && a.age >= 18 && a.age <= 20);
+      const adviceParties = ages.filter((a) => typeof a.age === 'number' && a.age >= 21 && a.age <= 24);
+      if (consentParties.length > 0) {
+        notes.push(
+          `Parental Consent required (Family Code Art. 14) for ${consentParties
+            .map((p) => `${p.label}, age ${p.age}`)
+            .join(' & ')} — plus mandatory Pre-Marriage Counseling (PMC).`
+        );
+      }
+      if (adviceParties.length > 0) {
+        notes.push(
+          `Parental Advice required (Family Code Art. 15) for ${adviceParties
+            .map((p) => `${p.label}, age ${p.age}`)
+            .join(' & ')} — plus mandatory Pre-Marriage Counseling (PMC).`
+        );
+      }
+      return notes;
+    })();
+    const partnerShareUrlLive = `${window.location.origin}${window.location.pathname}?intake=${encodeURIComponent(
+      couple.registrationNo
+    )}`;
+
+    return (
+      <div className="min-h-screen bg-slate-50 pb-14">
+        {/* Sticky Live Schedule Header */}
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {municipality?.logoUrl && isSafeImageUrl(municipality.logoUrl) ? (
+              <img
+                src={municipality.logoUrl}
+                alt={`${municipality.name} Seal`}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-contain border border-slate-200 shrink-0"
+              />
+            ) : (
+              <IupodOfficialLogo variant="compact" className="h-6 w-auto shrink-0" />
+            )}
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-900 truncate leading-tight">
+                My Live PMOC Schedule
+              </p>
+              <p className="text-[10px] font-mono-tabular font-semibold text-slate-500 truncate">
+                {couple.registrationNo}
+                {municipality ? ` · ${municipality.name}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>Live</span>
+            </span>
+            {renderExitButton()}
+          </div>
+        </header>
+
+        {renderSandboxBanner()}
+
+        <div className="max-w-lg mx-auto px-4 pt-4 space-y-4">
+          {/* Always-Connected Live Sync Status Strip */}
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
+            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-700">
+              <Radio className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900 truncate">
+                  Connected to {municipality ? `${municipality.name} PMOC Office` : 'Municipal PMOC Office'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  Auto-updates live · {lastSyncedAt ? `Checked ${lastSyncedAt}` : 'Syncing...'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                setCheckingPartner(true);
+                await loadBundle(false);
+                setCheckingPartner(false);
+              }}
+              title="Check for latest office updates right now"
+              className="min-h-[36px] px-2.5 border border-slate-200 hover:bg-slate-50 rounded-lg text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingPartner ? 'animate-spin' : ''}`} />
+              <span>Sync</span>
+            </button>
+          </div>
+
+          {/* Live Office Update Toast */}
+          {liveUpdateBanner && (
+            <div className="p-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-start justify-between gap-2 shadow-md">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-snug">{liveUpdateBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiveUpdateBanner(null)}
+                aria-label="Dismiss update"
+                className="p-0.5 hover:bg-emerald-700 rounded cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Just-Sealed Part 2 Confirmation Strip (only right after submitting Part 2) */}
+          {justSealedPart2 && (
+            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold text-sm text-emerald-950">
+                    Part 2 Answers Sealed &amp; Connected Live
+                  </p>
+                  <p className="leading-relaxed text-emerald-900/90">
+                    Your in-office responses are locked confidentially for your counselor. Next time you open i-UPOD on this phone, tapping your saved code brings you straight to this live schedule screen.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJustSealedPart2(false)}
+                aria-label="Dismiss confirmation"
+                className="p-1 text-emerald-700 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* HERO SECTION: CONFIRMED LIVE PMOC SCHEDULE OR QUEUED LIVE WAITING CARD */}
+          {scheduledSession ? (
+            <div className="bg-white border-2 border-emerald-400 rounded-2xl p-5 space-y-4 shadow-xs">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                        Confirmed PMOC Schedule
+                      </span>
+                      {countdown && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            countdown.tone === 'today'
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : countdown.tone === 'upcoming'
+                              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {countdown.label}
+                        </span>
+                      )}
+                    </div>
+                    <h1 className="text-lg font-extrabold text-slate-900 leading-snug mt-0.5">
+                      {formattedSessionDate || formatDateMmDdYyyy(scheduledSession.date)}
+                    </h1>
+                    <p className="text-[11px] font-mono-tabular font-semibold text-slate-500">
+                      Date: {formatDateMmDdYyyy(scheduledSession.date)} · Code: {scheduledSession.sessionCode}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                  <p className="text-[11px] font-semibold text-emerald-900/75">Session Time</p>
+                  <p className="font-bold text-slate-900 font-mono-tabular text-sm mt-0.5">
+                    {scheduledSession.startTime} – {scheduledSession.endTime}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <p className="text-[11px] font-semibold text-slate-500">Program Track</p>
+                  <p className="font-bold text-slate-900 text-sm mt-0.5">{scheduledSession.track}</p>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
+                  <p className="text-[11px] font-semibold text-slate-500">Venue / Location</p>
+                  <p className="font-bold text-slate-900 text-sm mt-0.5">{scheduledSession.venue}</p>
+                </div>
+                {(leadCounselorName || coCounselorNames.length > 0) && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2 space-y-1">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Assigned PMOC Counselor / Facilitators
+                    </p>
+                    {leadCounselorName && (
+                      <p className="font-semibold text-slate-900">{leadCounselorName}</p>
+                    )}
+                    {coCounselorNames.length > 0 && (
+                      <p className="text-[11px] text-slate-600">
+                        Co-Facilitators: {coCounselorNames.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 1-Tap Add to Phone Calendar (.ics) */}
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSessionCalendarIcs({
+                    session: scheduledSession,
+                    couple,
+                    municipalityName: municipality?.name,
+                    leadCounselorName,
+                    whatToBring: effectiveGuideLive.sessionWhatToBring,
+                  })
+                }
+                className="w-full min-h-[46px] px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition shadow-2xs"
+              >
+                <CalendarPlus className="w-4 h-4 shrink-0" />
+                <span>Add to Phone Calendar (.ics)</span>
+              </button>
+
+              {effectiveGuideLive.sessionWhatToBring && (
+                <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5 text-amber-950">
+                    <ClipboardList className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>What to Bring to Your Session</span>
+                  </p>
+                  <p className="leading-relaxed whitespace-pre-line">
+                    {effectiveGuideLive.sessionWhatToBring}
+                  </p>
+                </div>
+              )}
+
+              {liveAgeNotes.length > 0 && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1">
+                  <p className="font-bold">Age-Based Legal Requirement Reminder</p>
+                  {liveAgeNotes.map((n, i) => (
+                    <p key={i} className="leading-relaxed">
+                      • {n}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border-2 border-sky-200 rounded-2xl p-5 space-y-4 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-sky-800">
+                    {bothP2Done ? 'Queued for PMOC Schedule' : 'Waiting for Partner Part 2'}
+                  </p>
+                  <h1 className="text-base font-extrabold text-slate-900 leading-snug">
+                    {bothP2Done
+                      ? 'Your Schedule Will Appear Here Automatically'
+                      : `Waiting for ${pendingPartnerLabel} to Finish Part 2`}
+                  </h1>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {bothP2Done
+                      ? 'Both Groom and Bride have completed Part 1 and Part 2. No need to text or chat the office — as soon as the municipal encoder assigns your PMOC date, time, and venue, this screen updates live automatically.'
+                      : `Your Part 2 assessment is already sealed. Once the ${pendingPartnerLabel} finishes Part 2 with their 4-digit office PIN, your couple record enters the PMOC scheduling queue automatically.`}
+                  </p>
+                </div>
+              </div>
+
+              {pendingPartnerSide && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-xs">
+                  <p className="font-semibold text-amber-950">
+                    Need to finish {pendingPartnerLabel}&apos;s Part 2 right now?
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPartyFromGate(pendingPartnerSide)}
+                      className="min-h-[40px] px-3 py-2 bg-sky-700 hover:bg-sky-800 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Switch to {pendingPartnerLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(partnerShareUrlLive);
+                        setCopiedGateShare(true);
+                        setTimeout(() => setCopiedGateShare(false), 2200);
+                      }}
+                      className="min-h-[40px] px-3 py-2 bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedGateShare ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedGateShare ? 'Link Copied' : `Copy Link for ${pendingPartnerLabel}`}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {effectiveGuideLive.officeAddress && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-start gap-2">
+                  <MapPin className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-800">
+                      {municipality ? `Municipality of ${municipality.name}` : 'Municipal'} PMOC Office
+                    </p>
+                    <p className="text-slate-600 mt-0.5">{effectiveGuideLive.officeAddress}</p>
+                    {municipality?.contactNumber && (
+                      <p className="text-slate-500 mt-0.5">
+                        Office Contact: {municipality.contactNumber}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* LIVE 5-STEP APPLICATION TRACKER */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Live Application Progress</h2>
+                <p className="text-[11px] text-slate-500">
+                  {couple.groomLabel} &amp; {couple.brideLabel}
+                </p>
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-1 rounded-md bg-slate-100 text-slate-700">
+                {orientCert || counselCert
+                  ? 'Certificate Issued'
+                  : attendance?.orientationAttended || attendance?.counselingAttended
+                  ? 'Attended'
+                  : scheduledSession
+                  ? 'Scheduled'
+                  : bothP2Done
+                  ? 'Awaiting Schedule'
+                  : 'In Progress'}
+              </span>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              {/* Step 1: Part 1 */}
+              <div className="flex items-start gap-3 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/80">
+                <CheckCircle2
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    groomP1Done && brideP1Done ? 'text-emerald-600' : 'text-amber-500'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-slate-900">1. Part 1 Online Questionnaire</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Groom: <strong>{groomP1Done ? 'Submitted' : 'Pending'}</strong> · Bride:{' '}
+                    <strong>{brideP1Done ? 'Submitted' : 'Pending'}</strong>
+                  </p>
+                </div>
+              </div>
+
+              {/* Step 2: Part 2 */}
+              <div className="flex items-start gap-3 p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/80">
+                <ShieldCheck
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    bothP2Done ? 'text-emerald-600' : 'text-amber-500'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-slate-900">2. Part 2 In-Office Assessment</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Groom: <strong>{groomP2Done ? 'Sealed' : 'Pending'}</strong> · Bride:{' '}
+                    <strong>{brideP2Done ? 'Sealed' : 'Pending'}</strong>
+                  </p>
+                </div>
+              </div>
+
+              {/* Step 3: Schedule */}
+              <div
+                className={`flex items-start gap-3 p-2.5 rounded-xl border ${
+                  scheduledSession
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-sky-50/60 border-sky-200'
+                }`}
+              >
+                <Calendar
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    scheduledSession ? 'text-emerald-700' : 'text-sky-600'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-slate-900">3. PMOC Session Schedule</p>
+                  <p className="text-[11px] text-slate-700 mt-0.5">
+                    {scheduledSession
+                      ? `${formatDateMmDdYyyy(scheduledSession.date)} · ${scheduledSession.startTime} – ${scheduledSession.endTime}`
+                      : bothP2Done
+                      ? 'Queued at Municipal PMOC Office — waiting for date assignment'
+                      : 'Will be queued once both partners seal Part 2'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Step 4: Attendance */}
+              <div
+                className={`flex items-start gap-3 p-2.5 rounded-xl border ${
+                  attendance?.orientationAttended || attendance?.counselingAttended
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-slate-50/80 border-slate-200/80'
+                }`}
+              >
+                <Users
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    attendance?.orientationAttended || attendance?.counselingAttended
+                      ? 'text-emerald-700'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-slate-900">4. PMOC Session Attendance</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Orientation (PMO):{' '}
+                    <strong>{attendance?.orientationAttended ? 'Verified Present' : 'Pending'}</strong>
+                    {' · '}Counseling (PMC):{' '}
+                    <strong>
+                      {attendance?.counselingAttended ? 'Verified Present' : 'Pending / If Required'}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+
+              {/* Step 5: Certificates */}
+              <div
+                className={`flex items-start gap-3 p-2.5 rounded-xl border ${
+                  orientCert || counselCert
+                    ? 'bg-teal-50/80 border-teal-200'
+                    : 'bg-slate-50/80 border-slate-200/80'
+                }`}
+              >
+                <Award
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    orientCert || counselCert ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="font-bold text-slate-900">5. Official PMOC Certificates</p>
+                  {orientCert || counselCert ? (
+                    <div className="space-y-1.5">
+                      {orientCert && (
+                        <div className="flex items-center justify-between gap-2 bg-white border border-teal-200 rounded-lg px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-teal-900">
+                              PMO Certificate Issued
+                            </p>
+                            <p className="font-mono-tabular text-[11px] text-slate-700 truncate">
+                              {orientCert.controlNumber}
+                            </p>
+                          </div>
+                          <a
+                            href={`${window.location.pathname}?verify=${encodeURIComponent(
+                              orientCert.controlNumber
+                            )}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-bold shrink-0"
+                          >
+                            <span>Verify</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      )}
+                      {counselCert && (
+                        <div className="flex items-center justify-between gap-2 bg-white border border-teal-200 rounded-lg px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-teal-900">
+                              PMC Certificate Issued
+                            </p>
+                            <p className="font-mono-tabular text-[11px] text-slate-700 truncate">
+                              {counselCert.controlNumber}
+                            </p>
+                          </div>
+                          <a
+                            href={`${window.location.pathname}?verify=${encodeURIComponent(
+                              counselCert.controlNumber
+                            )}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-bold shrink-0"
+                          >
+                            <span>Verify</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-600">
+                      Your official certificate control number(s) will appear here once released by the Municipal PMOC Office.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Pass Card & Secondary Actions */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={handleDownloadPassCard}
+              disabled={downloadingPassCard}
+              className="w-full min-h-[44px] px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition"
+            >
+              {downloadingPassCard ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : passCardSaved ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>
+                {downloadingPassCard
+                  ? 'Generating Couple Pass...'
+                  : passCardSaved
+                  ? 'Couple Pass Card Saved!'
+                  : 'Save Couple Pass Card (PNG with QR + Code)'}
+              </span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveParty(null);
+                  setScreen('partner_gate');
+                }}
+                className="min-h-[40px] px-3 border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Switch Partner
+              </button>
+              <button
+                type="button"
+                onClick={handleSafeExit}
+                className="min-h-[40px] px-3 border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Back to Home
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // SCREEN 1: 1-QR Partner Gate (shared by Groom & Bride)
   if (screen === 'partner_gate' || !activeParty) {
     const groomP1Done = Boolean(couple.intake.groomSubmittedAt);
@@ -2933,10 +4422,8 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               {kioskMode ? 'Office Kiosk Mode' : 'Couple Portal'}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
-              {couple.registrationNo}
-            </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {renderLanguageToggle()}
             {renderExitButton()}
           </div>
         </header>
@@ -2959,7 +4446,7 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                   {municipality ? `Municipality of ${municipality.name}, Iloilo` : 'i-UPOD Intake'}
                 </p>
                 <h1 className="text-lg font-bold text-slate-900">
-                  Select Who Is Answering
+                  {tUi(applicantLang, 'Select Who Is Answering')}
                 </h1>
               </div>
             </div>
@@ -3065,6 +4552,24 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             <p className="text-xs text-slate-600 leading-relaxed">
               Both Groom and Bride use this same portal. Choose your side below to answer Part 1 or enter your personal Part 2 office PIN.
             </p>
+
+            {!effectiveKioskMode && (groomP2Done || brideP2Done || Boolean(scheduledSession)) && (
+              <button
+                type="button"
+                onClick={() => setScreen('live_schedule')}
+                className="w-full min-h-[52px] px-4 py-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-between gap-3 cursor-pointer shadow-xs transition"
+              >
+                <span className="inline-flex items-center gap-2 text-left">
+                  <Calendar className="w-4 h-4 shrink-0" />
+                  <span>
+                    {scheduledSession
+                      ? `Go Directly to Live Schedule (${formatDateMmDdYyyy(scheduledSession.date)})`
+                      : 'Go Directly to Live Schedule & Status'}
+                  </span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
 
             <div className="space-y-3">
               <button
@@ -3601,27 +5106,82 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
     const safeIdx = Math.min(part2StepIdx, Math.max(0, total - 1));
     const currentQ = part2VisibleFields[safeIdx];
     const progressPct = total > 0 ? Math.round(((safeIdx + 1) / total) * 100) : 100;
+    const remainingPart2 = Math.max(0, total - safeIdx);
+    const part2TimeLeft = formatMinutesLeftLabel(remainingPart2, 16, applicantLang);
+
+    // Mini-Milestones to keep momentum positive during Part 2
+    const milestoneInfo = (() => {
+      if (total < 4 || safeIdx === 0) return null;
+      if (remainingPart2 <= 3 && safeIdx > 0) {
+        return {
+          tone: 'emerald' as const,
+          text: tUi(applicantLang, 'Last 3 questions — almost done!'),
+        };
+      }
+      const q25 = Math.floor(total * 0.25);
+      const q50 = Math.floor(total * 0.5);
+      const q75 = Math.floor(total * 0.75);
+      if (safeIdx === q75 && q75 > q50) {
+        return {
+          tone: 'teal' as const,
+          text: tUi(applicantLang, 'Almost finished! Final stretch ahead.'),
+        };
+      }
+      if (safeIdx === q50 && q50 > q25) {
+        return {
+          tone: 'sky' as const,
+          text: tUi(applicantLang, 'Halfway there! You are making great progress.'),
+        };
+      }
+      if (safeIdx === q25 && q25 >= 2) {
+        return {
+          tone: 'amber' as const,
+          text: tUi(
+            applicantLang,
+            'Great start! Keep going — every honest answer helps your counselor.'
+          ),
+        };
+      }
+      return null;
+    })();
+
+    const schedulePart2AutoAdvance = () => {
+      if (!autoAdvancePart2 || safeIdx >= total - 1) return;
+      if (part2AutoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(part2AutoAdvanceTimerRef.current);
+      }
+      part2AutoAdvanceTimerRef.current = window.setTimeout(() => {
+        setPart2Error(null);
+        setPart2StepIdx((i) => Math.min(total - 1, i + 1));
+      }, 320);
+    };
+
+    const currentQCombinedLabel = currentQ
+      ? getSingleMatrixQuestionInfo(currentQ, getCleanApplicantLabel(currentQ.label)).combinedLabel
+      : '';
+    const currentQHilLabel =
+      applicantLang === 'hil' && currentQCombinedLabel
+        ? translateQuestionHiligaynon(currentQCombinedLabel)
+        : null;
 
     return (
       <div className="min-h-screen bg-slate-50 pb-40">
-        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
-          <span className="text-xs font-semibold text-sky-800 whitespace-nowrap">
-            {partyLabel} · Blind Mode
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-sky-800 whitespace-nowrap">
+            {partyLabel} · Blind
           </span>
           <p className="text-sm font-bold text-slate-900 truncate">
-            Part 2 Supervised Assessment
+            {tUi(applicantLang, 'Part 2 Supervised Assessment')}
           </p>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono-tabular text-xs font-bold text-slate-600">
-              {total > 0 ? `${safeIdx + 1}/${total}` : '0/0'}
-            </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {renderLanguageToggle()}
             {renderExitButton()}
           </div>
         </header>
 
         {renderSandboxBanner()}
 
-        <div className="max-w-xl mx-auto px-4 pt-6 space-y-5">
+        <div className="max-w-xl mx-auto px-4 pt-5 space-y-4">
           {isPreview && (
             <div className="bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-sky-950">
@@ -3644,19 +5204,54 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             </div>
           )}
 
-          {/* Progress Bar */}
+          {/* Friendly Time-Left Progress Bar + Auto-Next Toggle */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Randomized Individual Order</span>
-              <span className="font-mono-tabular font-semibold">{progressPct}%</span>
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                <span>{part2TimeLeft}</span>
+                <span className="text-slate-400 font-normal">· {progressPct}%</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setAutoAdvancePart2((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border transition cursor-pointer ${
+                  autoAdvancePart2
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-white border-slate-200 text-slate-500'
+                }`}
+              >
+                <Zap className="w-3 h-3 shrink-0" />
+                <span>
+                  {tUi(applicantLang, 'Auto-next')}: {autoAdvancePart2 ? 'ON' : 'OFF'}
+                </span>
+              </button>
             </div>
             <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
               <div
-                className="h-full bg-slate-900 transition-all duration-200"
+                className="h-full bg-gradient-to-r from-teal-600 to-emerald-500 transition-all duration-300"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
           </div>
+
+          {/* Encouraging Mini-Milestone Banner */}
+          {milestoneInfo && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                milestoneInfo.tone === 'emerald'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : milestoneInfo.tone === 'teal'
+                  ? 'bg-teal-50 border-teal-200 text-teal-900'
+                  : milestoneInfo.tone === 'sky'
+                  ? 'bg-sky-50 border-sky-200 text-sky-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>{milestoneInfo.text}</span>
+            </div>
+          )}
 
           {!currentQ ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3">
@@ -3674,17 +5269,20 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           ) : (
             <div
               id="part2-question-card"
-              className="bg-white border border-slate-200 rounded-2xl"
+              className="bg-white border border-slate-200 rounded-2xl shadow-2xs"
             >
               {/* Frozen / Sticky Main Question Prompt */}
               <div className="sticky top-14 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 rounded-t-2xl px-5 py-3.5 space-y-1 shadow-[0_2px_8px_-4px_rgba(15,23,42,0.08)]">
                 <p className="text-[11px] font-semibold text-slate-500">
-                  Question {safeIdx + 1} of {total} · {currentQ.category}
+                  {currentQ.category} · {safeIdx + 1} / {total}
                 </p>
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
-                  {getSingleMatrixQuestionInfo(currentQ, getCleanApplicantLabel(currentQ.label)).combinedLabel}
+                  {currentQHilLabel || currentQCombinedLabel}
                   {currentQ.required && <span className="text-rose-600 ml-1">*</span>}
                 </h2>
+                {currentQHilLabel && (
+                  <p className="text-xs text-slate-500 leading-snug">{currentQCombinedLabel}</p>
+                )}
                 {getCleanApplicantHelperText(currentQ.helperText) && (
                   <p className="text-xs text-slate-500 leading-snug">
                     {getCleanApplicantHelperText(currentQ.helperText)}
@@ -3693,12 +5291,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               </div>
 
               <div className="p-5 space-y-4">
-                {renderFieldInput(currentQ, part2Answers[currentQ.id], (val) =>
-                  setPart2Answers((prev) => ({ ...prev, [currentQ.id]: val }))
+                {renderFieldInput(
+                  currentQ,
+                  part2Answers[currentQ.id],
+                  (val) => setPart2Answers((prev) => ({ ...prev, [currentQ.id]: val })),
+                  schedulePart2AutoAdvance
                 )}
 
                 <p className="text-xs text-slate-400 pt-1">
-                  Answer honestly on your own. This response goes directly to your counselor and cannot be viewed by your partner.
+                  {tUi(
+                    applicantLang,
+                    'Answer honestly on your own. This response goes directly to your counselor and cannot be viewed by your partner.'
+                  )}
                 </p>
               </div>
             </div>
@@ -4268,20 +5872,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
             )}
             <div className="truncate text-center">
               <p className="text-sm font-bold text-slate-900 truncate">
-                {partyLabel} Questionnaire
+                {tUi(applicantLang, `${partyLabel} Questionnaire`)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline font-mono-tabular text-[11px] font-semibold text-slate-500">
-              {couple.registrationNo}
-            </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {renderLanguageToggle()}
             {renderExitButton()}
           </div>
         </div>
 
-        {/* Slim Mobile Step & Progress Strip */}
+        {/* Slim Mobile Step & Friendly Time-Left Progress Strip */}
         {(part1Progress.total > 0 || hasMultiplePart1Steps) && (
           <div className="px-3 sm:px-4 pb-2.5">
             <div className="max-w-2xl mx-auto space-y-1.5">
@@ -4291,13 +5893,21 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                     ? `Step ${safePart1StepIdx + 1} of ${part1Steps.length} · ${currentPart1Step.title}`
                     : `${part1Progress.answered} of ${part1Progress.total} answered`}
                 </span>
-                <span className="font-mono-tabular text-slate-700 shrink-0">
-                  {part1Progress.answered}/{part1Progress.total} ({part1Progress.pct}%)
+                <span className="font-semibold text-teal-700 shrink-0 inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span>
+                    {formatMinutesLeftLabel(
+                      Math.max(0, part1Progress.total - part1Progress.answered),
+                      15,
+                      applicantLang
+                    )}
+                  </span>
+                  <span className="text-slate-400 font-mono-tabular">({part1Progress.pct}%)</span>
                 </span>
               </div>
               <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-900 rounded-full transition-all duration-300"
+                  className="h-full bg-gradient-to-r from-teal-600 to-emerald-500 rounded-full transition-all duration-300"
                   style={{ width: `${part1Progress.pct}%` }}
                 />
               </div>
@@ -4416,59 +6026,127 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
           </div>
         )}
 
-        {/* Legal Name Card (Step 1 only) */}
-        {currentPart1Step.includeLegalName && (
-          <div
-            id="intake-q-legal-name"
-            className={`scroll-mt-32 bg-white border rounded-2xl p-4 sm:p-5 space-y-4 transition-colors ${
-              highlightedFieldId === 'legal-name'
-                ? 'border-rose-400 ring-2 ring-rose-100'
-                : 'border-slate-200'
-            }`}
-          >
-            <StructuredNameFields
-              title={`Your Full Name (${partyLabel})`}
-              value={partnerNameParts}
-              onChange={(next) => {
-                setPartnerNameParts(next);
-                if (highlightedFieldId === 'legal-name') {
-                  setHighlightedFieldId(null);
-                  setHighlightedNameField(null);
-                }
-              }}
-              includeSuffix={activeParty !== 'bride'}
-              fieldIdPrefix="part1-name"
-              highlightedField={highlightedFieldId === 'legal-name' ? highlightedNameField : null}
-            />
+        {/* Legal Name Card (Step 1 only — Collapses into sleek pre-filled summary when already complete) */}
+        {currentPart1Step.includeLegalName && (() => {
+          const hasPrefilledName = Boolean(
+            partnerNameParts.firstName.trim() && partnerNameParts.lastName.trim()
+          );
+          const hasPrefilledDobIfNeeded = Boolean(part1DobField || partnerBirthDate.trim());
+          const formattedFullName = [
+            partnerNameParts.firstName.trim(),
+            !partnerNameParts.middleNameNA ? partnerNameParts.middleName.trim() : '',
+            partnerNameParts.lastName.trim(),
+            !partnerNameParts.suffixNA ? partnerNameParts.suffix.trim() : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const showCollapsedSummary =
+            hasPrefilledName &&
+            hasPrefilledDobIfNeeded &&
+            !editingRegisteredIdentity &&
+            highlightedFieldId !== 'legal-name';
 
-            {!part1DobField && (
-              <div className="pt-3 border-t border-slate-200 space-y-2">
-                <label className="block text-sm font-bold text-slate-800">
-                  Date of Birth <span className="text-rose-600">*</span>
-                </label>
-                <DateInputMmDdYyyy
-                  required
-                  max={getMaxBirthDateForMarriageDate(effectivePart1MarriageDate)}
-                  value={partnerBirthDate}
-                  onChange={setPartnerBirthDate}
-                  className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-                {(() => {
-                  const ageOnWedding = calculateAgeOnDate(
-                    partnerBirthDate,
-                    effectivePart1MarriageDate || undefined
-                  );
-                  if (ageOnWedding === null || ageOnWedding >= 18) return null;
-                  return (
-                    <div className="p-3 rounded-xl border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
-                      Must be at least 18 years old.
+          return (
+            <div
+              id="intake-q-legal-name"
+              className={`scroll-mt-32 bg-white border rounded-2xl p-4 sm:p-5 space-y-4 transition-colors ${
+                highlightedFieldId === 'legal-name'
+                  ? 'border-rose-400 ring-2 ring-rose-100'
+                  : 'border-slate-200'
+              }`}
+            >
+              {showCollapsedSummary ? (
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                        {tUi(applicantLang, 'Your Registered Identity')} ·{' '}
+                        {tUi(applicantLang, 'Pre-filled from registration')}
+                      </p>
+                      <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
+                        {formattedFullName}
+                      </p>
+                      {!part1DobField && partnerBirthDate && (
+                        <p className="text-xs text-slate-600 font-mono-tabular mt-0.5">
+                          {tUi(applicantLang, 'Date of Birth')}: {formatDateMmDdYyyy(partnerBirthDate)}
+                        </p>
+                      )}
                     </div>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
-        )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingRegisteredIdentity(true)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>{tUi(applicantLang, 'Edit')}</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {hasPrefilledName && hasPrefilledDobIfNeeded && (
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {tUi(applicantLang, 'Your Registered Identity')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRegisteredIdentity(false)}
+                        className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        {tUi(applicantLang, 'Done')}
+                      </button>
+                    </div>
+                  )}
+                  <StructuredNameFields
+                    title={`Your Full Name (${partyLabel})`}
+                    value={partnerNameParts}
+                    onChange={(next) => {
+                      setPartnerNameParts(next);
+                      if (highlightedFieldId === 'legal-name') {
+                        setHighlightedFieldId(null);
+                        setHighlightedNameField(null);
+                      }
+                    }}
+                    includeSuffix={activeParty !== 'bride'}
+                    fieldIdPrefix="part1-name"
+                    highlightedField={
+                      highlightedFieldId === 'legal-name' ? highlightedNameField : null
+                    }
+                  />
+
+                  {!part1DobField && (
+                    <div className="pt-3 border-t border-slate-200 space-y-2">
+                      <label className="block text-sm font-bold text-slate-800">
+                        {tUi(applicantLang, 'Date of Birth')} <span className="text-rose-600">*</span>
+                      </label>
+                      <DateInputMmDdYyyy
+                        required
+                        max={getMaxBirthDateForMarriageDate(effectivePart1MarriageDate)}
+                        value={partnerBirthDate}
+                        onChange={setPartnerBirthDate}
+                        className="w-full min-h-[48px] px-3.5 py-3 text-base sm:text-sm font-mono-tabular border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                      />
+                      {(() => {
+                        const ageOnWedding = calculateAgeOnDate(
+                          partnerBirthDate,
+                          effectivePart1MarriageDate || undefined
+                        );
+                        if (ageOnWedding === null || ageOnWedding >= 18) return null;
+                        return (
+                          <div className="p-3 rounded-xl border bg-rose-50 border-rose-200 text-xs font-semibold text-rose-800">
+                            Must be at least 18 years old.
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Active Section Questions */}
         {!form || part1VisibleFields.length === 0 ? (
@@ -4497,6 +6175,9 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
               q.type === 'date_birthdate_auto_age' && calcAge !== null ? calcAge : val
             ).filter((al) => !HIDDEN_APPLICANT_HELPER_PATTERN.test(al.message));
             const cleanLabel = getCleanApplicantLabel(q.label);
+            const combinedLabel = getSingleMatrixQuestionInfo(q, cleanLabel).combinedLabel;
+            const hilLabel =
+              applicantLang === 'hil' ? translateQuestionHiligaynon(combinedLabel) : null;
             const cleanHelper = getCleanApplicantHelperText(q.helperText);
             const isHighlighted = highlightedFieldId === q.id;
 
@@ -4511,13 +6192,18 @@ export const MobilePhoneIntake: React.FC<MobilePhoneIntakeProps> = ({
                 <div className="space-y-1">
                   <label className="text-[15px] sm:text-sm font-bold text-slate-900 leading-snug block">
                     <span className="text-slate-400 font-semibold mr-1.5">{globalNum}.</span>
-                    {getSingleMatrixQuestionInfo(q, cleanLabel).combinedLabel}
+                    {hilLabel || combinedLabel}
                     {q.required ? (
                       <span className="text-rose-600 ml-1">*</span>
                     ) : (
-                      <span className="text-xs font-normal text-slate-400 ml-1.5">(Optional)</span>
+                      <span className="text-xs font-normal text-slate-400 ml-1.5">
+                        ({tUi(applicantLang, 'Optional')})
+                      </span>
                     )}
                   </label>
+                  {hilLabel && (
+                    <p className="text-xs text-slate-500 leading-snug">{combinedLabel}</p>
+                  )}
                   {cleanHelper && <p className="text-xs text-slate-500 leading-relaxed">{cleanHelper}</p>}
                 </div>
 

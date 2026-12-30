@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- Deep Executive Badge Surface -->
+    <linearGradient id="iconBg" x1="40" y1="24" x2="472" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="58%" stop-color="#f0fdfa" />
+      <stop offset="100%" stop-color="#dff7f2" />
+    </linearGradient>
+    <linearGradient id="iconRim" x1="32" y1="32" x2="480" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0ec794" />
+      <stop offset="50%" stop-color="#008987" />
+      <stop offset="100%" stop-color="#f15b38" />
+    </linearGradient>
+    <radialGradient id="iconHalo" cx="256" cy="240" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14cc97" stop-opacity="0.16" />
+      <stop offset="70%" stop-color="#00908a" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#00908a" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Core Brand Gradients -->
+    <linearGradient id="uCradleGrad" x1="256" y1="138" x2="256" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14d49d" />
+      <stop offset="48%" stop-color="#008f8b" />
+      <stop offset="100%" stop-color="#004d61" />
+    </linearGradient>
+    <linearGradient id="circuitTraceGrad" x1="145" y1="185" x2="368" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bbf7d0" />
+      <stop offset="100%" stop-color="#5eead4" />
+    </linearGradient>
+    <linearGradient id="heartFillGrad" x1="256" y1="62" x2="256" y2="162" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff5475" />
+      <stop offset="100%" stop-color="#d41d44" />
+    </linearGradient>
+    <linearGradient id="arcWarmGrad" x1="168" y1="140" x2="344" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e53958" />
+      <stop offset="50%" stop-color="#f15b38" />
+      <stop offset="100%" stop-color="#fbb414" />
+    </linearGradient>
+    <linearGradient id="dbBodyGrad" x1="198" y1="215" x2="314" y2="362" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ecfeff" />
+    </linearGradient>
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#004d61" flood-opacity="0.16" />
+    </filter>
+  </defs>
+
+  <!-- Crisp Rounded Squircle Badge -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#iconBg)" />
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#iconHalo)" />
+  <rect x="22" y="22" width="468" height="468" rx="102" stroke="url(#iconRim)" stroke-width="12" fill="none" />
+
+  <!-- Centered Iconic i-UPOD Emblem -->
+  <g filter="url(#softShadow)">
+    <!-- Twin Warm Signal Arcs above the U -->
+    <path
+      d="M170 156 C204 118, 308 118, 342 156"
+      stroke="url(#arcWarmGrad)"
+      stroke-width="10.5"
+      stroke-linecap="round"
+      fill="none"
+    />
+    <path
+      d="M184 172 C214 140, 298 140, 328 172"
+      stroke="#f7b035"
+      stroke-width="8"
+      stroke-linecap="round"
+      fill="none"
+    />
+
+    <!-- Companion Left Heart -->
+    <path
+      d="M150 132 C150 132, 120 112.5, 120 93.5 C120 82.8, 128.5 76, 138.2 76 C144 76, 148.4 79.4, 150 83.8 C151.6 79.4, 156 76, 161.8 76 C171.5 76, 180 82.8, 180 93.5 C180 112.5, 150 132, 150 132 Z"
+      fill="url(#heartFillGrad)"
+      stroke="#f7b733"
+      stroke-width="7.2"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M132 88 C134 84, 138 83, 141 84.5"
+      stroke="#ffffff"
+      stroke-width="3.6"
+      stroke-linecap="round"
+      opacity="0.65"
+    />
+
+    <!-- Primary Center Heart -->
+    <path
+      d="M256 150 C256 150, 204 116.5, 204 86.2 C204 68.4, 217.8 57, 233.2 57 C243.6 57, 252.1 63.1, 256 71.4 C259.9 63.1, 268.4 57, 278.8 57 C294.2 57, 308 68.4, 308 86.2 C308 116.5, 256 150, 256 150 Z"
+      fill="url(#heartFillGrad)"
+      stroke="#f7b733"
+      stroke-width="9.2"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M223.5 79 C226.8 71.4, 234.4 69.2, 239.8 72.4"
+      stroke="#ffffff"
+      stroke-width="4.8"
+      stroke-linecap="round"
+      opacity="0.72"
+    />
+
+    <!-- Stylized Circuit-U Cradle -->
+    <path
+      d="M114 152 C140 152, 164 169, 172 197 L172 303 C172 355, 209 389, 256 389 C303 389, 340 355, 340 303 L340 197 C348 169, 372 152, 398 152 L398 307 C398 396, 338 456, 256 456 C174 456, 114 396, 114 307 Z"
+      fill="url(#uCradleGrad)"
+    />
+
+    <!-- Glowing Circuit Traces inside the U -->
+    <g stroke="url(#circuitTraceGrad)" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <!-- Left arm traces -->
+      <path d="M196 250 L158 250 L141 233 L141 190" />
+      <path d="M196 289 L151 289 L136 304 L136 341" />
+      <path d="M196 326 L168 326 L153 345 L153 367" />
+      <!-- Right arm traces -->
+      <path d="M316 250 L354 250 L371 233 L371 190" />
+      <path d="M316 289 L361 289 L376 304 L376 341" />
+      <path d="M316 326 L344 326 L359 345 L359 367" />
+      <!-- Bottom center traces -->
+      <path d="M234 364 L234 403 L215 422" />
+      <path d="M256 367 L256 431" />
+      <path d="M278 364 L278 403 L297 422" />
+    </g>
+    <g fill="#86fdec">
+      <circle cx="141" cy="190" r="6.8" />
+      <circle cx="136" cy="341" r="6.8" />
+      <circle cx="153" cy="367" r="6" />
+      <circle cx="371" cy="190" r="6.8" />
+      <circle cx="376" cy="341" r="6.8" />
+      <circle cx="359" cy="367" r="6" />
+      <circle cx="215" cy="422" r="6.8" />
+      <circle cx="256" cy="431" r="7.4" />
+      <circle cx="297" cy="422" r="6.8" />
+    </g>
+
+    <!-- 3-Tier Database Cylinder Stack -->
+    <g>
+      <path
+        d="M198 216 L198 343 C198 359, 224 369, 256 369 C288 369, 314 359, 314 343 L314 216 Z"
+        fill="url(#dbBodyGrad)"
+        stroke="#006670"
+        stroke-width="7.2"
+        stroke-linejoin="round"
+      />
+      <!-- Middle Tier Accent Fill -->
+      <path
+        d="M201.5 257 C211 268, 231 273.5, 256 273.5 C281 273.5, 301 268, 310.5 257 L310.5 292 C301 303, 281 308.5, 256 308.5 C231 308.5, 211 303, 201.5 292 Z"
+        fill="#d5faf3"
+      />
+      <!-- Top Oval Cap -->
+      <ellipse
+        cx="256"
+        cy="216"
+        rx="58"
+        ry="22.5"
+        fill="#f0fdfa"
+        stroke="#006670"
+        stroke-width="7.2"
+      />
+      <ellipse cx="256" cy="216" rx="38.5" ry="11.8" fill="none" stroke="#14b8a6" stroke-width="3.6" opacity="0.7" />
+      <!-- Tier Dividers -->
+      <path
+        d="M198 257 C198 273, 224 283, 256 283 C288 283, 314 273, 314 257"
+        stroke="#006670"
+        stroke-width="7.2"
+        fill="none"
+      />
+      <path
+        d="M198 300 C198 316, 224 326, 256 326 C288 326, 314 316, 314 300"
+        stroke="#006670"
+        stroke-width="7.2"
+        fill="none"
+      />
+      <!-- Live Data Status Indicator Dots -->
+      <g fill="#0d9488">
+        <circle cx="282" cy="254" r="4.8" />
+        <circle cx="297" cy="250" r="4.8" />
+        <circle cx="282" cy="297" r="4.8" />
+        <circle cx="297" cy="293" r="4.8" />
+        <circle cx="282" cy="340" r="4.8" />
+        <circle cx="297" cy="336" r="4.8" />
+      </g>
+    </g>
+  </g>
+</svg>

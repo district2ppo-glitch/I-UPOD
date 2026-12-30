@@ -27,6 +27,9 @@ import { DistrictSandboxControlPanel } from './DistrictSandboxControlPanel';
 const StaffAssignmentsConsole = lazy(() =>
   import('./StaffAssignmentsConsole').then((m) => ({ default: m.StaffAssignmentsConsole }))
 );
+const FormReviewPreviewModal = lazy(() =>
+  import('./FormReviewPreviewModal').then((m) => ({ default: m.FormReviewPreviewModal }))
+);
 import {
   Building2,
   UserPlus,
@@ -148,6 +151,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
   const {
     isSuperAdmin,
     municipalities,
+    forms,
     users,
     liveRequests,
     temporaryAssignments,
@@ -186,6 +190,21 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
   const [togglingResidencyMuniId, setTogglingResidencyMuniId] = useState<string | null>(null);
   const [health, setHealth] = useState<SupabaseHealthResult | null>(null);
   const [checkingDb, setCheckingDb] = useState(false);
+  const [applicantJourneyPreviewOpen, setApplicantJourneyPreviewOpen] = useState(false);
+
+  const previewTargetForm = useMemo(() => {
+    return (
+      forms.find((f) => f.municipalityId === 'all') ||
+      forms[0] || {
+        id: 'preview_fallback_form',
+        municipalityId: 'all',
+        title: 'Official PMOC Pre-Marriage Questionnaire',
+        description: 'Standard Province of Iloilo PMOC Intake Form',
+        fields: [],
+        updatedAt: new Date().toISOString(),
+      }
+    );
+  }, [forms]);
 
   // Municipality creation & filters
   const [selectedCatalogName, setSelectedCatalogName] = useState(
@@ -845,6 +864,15 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                 </button>
               </>
             )}
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setApplicantJourneyPreviewOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Review Full Applicant Journey</span>
+            </button>
           </div>
         </div>
 
@@ -2578,6 +2606,30 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
       {activeTab === 'system' && (
         <div className="space-y-4">
           {/* Official i-UPOD Logo & Super Admin Emblem */}
+          <div className="bg-gradient-to-r from-sky-50 via-teal-50/80 to-emerald-50 border border-sky-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-sky-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Eye className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Full Applicant Experience Reviewer (End-to-End Sandbox)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                  Walk through the exact mobile &amp; kiosk look an applicant sees: Online/Walk-In Registration, Partner Gate, Part 1 (pre-filled identity, 1-tap address copy, tap pills, Hiligaynon toggle), Conflicts, Part 2 (auto-advance, 1-by-1 matrix focus, mini-milestones), and the Live Schedule + Certificate tracker — zero DB writes.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApplicantJourneyPreviewOpen(true)}
+              className="px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Open Applicant Reviewer</span>
+            </button>
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               {isSafeImageUrl(superAdminIconUrl) ? (
@@ -2618,10 +2670,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                     setNotice(null);
                     setIconBusy(true);
                     try {
-                      const dataUrl = await readAndCompressLogoFile(file, 256);
+                      const dataUrl = await readAndCompressLogoFile(file, 1024);
                       const res = await updateSuperAdminIcon(dataUrl);
                       if (res.success) {
-                        setNotice({ type: 'ok', text: 'I-UPOD Super Admin icon updated.' });
+                        setNotice({ type: 'ok', text: 'I-UPOD Super Admin icon updated at high resolution (up to 1024px / lossless SVG).' });
                       } else {
                         setNotice({ type: 'err', text: res.error || 'Could not save icon.' });
                       }
@@ -2650,6 +2702,56 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
                   Use Official Logo Only
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* High-Resolution Favicon, App Icons & Official Share Banner */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  High-Resolution Favicon, App Icons &amp; Official Banner
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Active vector SVG &amp; Retina PNG assets bundled for browser tabs, iOS/Android home screens, and link previews.
+                </p>
+              </div>
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-teal-50 text-teal-800 border border-teal-200 self-start sm:self-center">
+                Up to 2400×1260 · 1024px HD
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
+              <div className="md:col-span-5 flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                <img
+                  src="/icons/icon-1024x1024.png"
+                  alt="i-UPOD High-Resolution Favicon"
+                  className="w-14 h-14 rounded-xl object-contain bg-white border border-slate-200 p-1 shadow-2xs shrink-0"
+                />
+                <img
+                  src="/icons/icon-maskable-1024x1024.png"
+                  alt="i-UPOD High-Resolution Maskable App Icon"
+                  className="w-14 h-14 rounded-xl object-cover border border-slate-200 shadow-2xs shrink-0"
+                />
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-slate-800">Favicon &amp; App Icons</p>
+                  <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                    SVG vector + 16–256px multi-res ICO + 180/192/512/1024px Retina PNGs
+                  </p>
+                </div>
+              </div>
+              <div className="md:col-span-7 flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                <img
+                  src="/iupod-banner.png"
+                  alt="i-UPOD 2400x1260 Official Banner"
+                  className="h-16 w-auto rounded-lg border border-slate-200 shadow-2xs object-cover shrink-0"
+                />
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-slate-800">Official Banner (2400×1260)</p>
+                  <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                    2× Retina OpenGraph &amp; Twitter share banner with crisp SVG vector master
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2706,6 +2808,18 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
             )}
           </div>
         </div>
+      )}
+
+      {applicantJourneyPreviewOpen && (
+        <Suspense fallback={null}>
+          <FormReviewPreviewModal
+            open={applicantJourneyPreviewOpen}
+            onClose={() => setApplicantJourneyPreviewOpen(false)}
+            draftForm={previewTargetForm}
+            municipalities={municipalities}
+            activeMunicipality={municipalities[0] || null}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -934,14 +934,14 @@ export function resolveInitialCertificateSignatories(params: {
  * Compresses an uploaded certificate background image (e.g. pre-printed LGU parchment artwork)
  * so it prints crisply while staying lightweight for Supabase JSON storage.
  */
-export function readAndCompressBackgroundFile(file: File, maxDim = 1600): Promise<string> {
+export function readAndCompressBackgroundFile(file: File, maxDim = 2400): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       reject(new Error('Please select a valid PNG, JPG, or WebP background image.'));
       return;
     }
-    if (file.size > 6 * 1024 * 1024) {
-      reject(new Error('Background image must be under 6 MB.'));
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('Background image must be under 10 MB.'));
       return;
     }
 
@@ -958,10 +958,12 @@ export function readAndCompressBackgroundFile(file: File, maxDim = 1600): Promis
           resolve(String(reader.result));
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.86));
+        resolve(canvas.toDataURL('image/jpeg', 0.92));
       };
       img.onerror = () => reject(new Error('Could not decode background image file.'));
       img.src = String(reader.result);

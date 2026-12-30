@@ -462,9 +462,12 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
     );
   }, [visibleCalendarNotes, viewMonth.year, viewMonth.month]);
 
-  // Chronological agenda days for the Large-Print Upcoming List view
+  // Chronological agenda days for the Large-Print Upcoming List view (includes next month's first week edge)
   const agendaDays = useMemo(() => {
     const daysInMonth = new Date(viewMonth.year, viewMonth.month + 1, 0).getDate();
+    const nextMonthStart = new Date(viewMonth.year, viewMonth.month + 1, 1);
+    const nextYear = nextMonthStart.getFullYear();
+    const nextMonth = nextMonthStart.getMonth();
     const isCurrentMonthView =
       viewMonth.year === Number(todayIso.slice(0, 4)) &&
       viewMonth.month === Number(todayIso.slice(5, 7)) - 1;
@@ -474,14 +477,15 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
       label: string;
       isToday: boolean;
       isPast: boolean;
+      isNextMonthEdge?: boolean;
       sessions: PMOCSession[];
       notes: CalendarNoteRecord[];
       holidays: ReturnType<typeof holidaysByDate.get>;
       birthdays: BirthdayCelebrant[];
     }> = [];
 
-    for (let d = 1; d <= daysInMonth; d++) {
-      const iso = toIsoDate(viewMonth.year, viewMonth.month, d);
+    const pushDateRow = (y: number, m: number, d: number, isNextMonthEdge = false) => {
+      const iso = toIsoDate(y, m, d);
       const daySessions = sessionsByDate.get(iso) || [];
       const dayNotes = visibleCalendarNotes.filter(
         (n) => !n.isWholeMonth && isIsoDateWithinCalendarNote(iso, n)
@@ -495,25 +499,33 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
         dayHolidays.length === 0 &&
         dayBirthdays.length === 0
       ) {
-        continue;
+        return;
       }
 
-      // In current month, prioritize today & upcoming dates first, but keep past dates with sessions visible if they happened this month
-      const dateObj = new Date(viewMonth.year, viewMonth.month, d);
+      const dateObj = new Date(y, m, d);
       const label = `${dateObj.toLocaleDateString('en-US', {
         weekday: 'long',
-      })}, ${formatDateMmDdYyyy(dateObj)}`;
+      })}, ${formatDateMmDdYyyy(dateObj)}${isNextMonthEdge ? ' · Next Month' : ''}`;
 
       rows.push({
         iso,
         label,
         isToday: iso === todayIso,
         isPast: isPastDateIso(iso, todayIso),
+        isNextMonthEdge,
         sessions: daySessions,
         notes: dayNotes,
         holidays: dayHolidays,
         birthdays: dayBirthdays,
       });
+    };
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      pushDateRow(viewMonth.year, viewMonth.month, d, false);
+    }
+    // Include next month's 1st week (days 1..7) so end-of-month planning stays seamless
+    for (let d = 1; d <= 7; d++) {
+      pushDateRow(nextYear, nextMonth, d, true);
     }
 
     if (isCurrentMonthView) {
@@ -556,7 +568,7 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
     setHoverPreview({ session: sess, top, left: clampedLeft, placement });
   };
 
-  // Build 35 or 42 day grid cells for the selected month
+  // Build calendar grid cells for the selected month + always extend through the first full week of the next month
   const calendarDays = useMemo(() => {
     const firstOfMonth = new Date(viewMonth.year, viewMonth.month, 1);
     const startWeekday = firstOfMonth.getDay();
@@ -565,16 +577,26 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
     const prevMonthDays = prevMonthLastDate.getDate();
     const prevYear = prevMonthLastDate.getFullYear();
     const prevMonth = prevMonthLastDate.getMonth();
+    const prevMonthShort = prevMonthLastDate.toLocaleDateString('en-US', { month: 'short' });
 
     const nextMonthDate = new Date(viewMonth.year, viewMonth.month + 1, 1);
     const nextYear = nextMonthDate.getFullYear();
     const nextMonth = nextMonthDate.getMonth();
+    const nextMonthShort = nextMonthDate.toLocaleDateString('en-US', { month: 'short' });
 
-    const totalCells = startWeekday + daysInMonth > 35 ? 42 : 35;
+    // Finish the final week of the current month, then always include 1 full extra week into next month
+    // (so e.g. December always shows January 1 through at least the first full week of January)
+    const usedCells = startWeekday + daysInMonth;
+    const remainderToEndOfWeek = (7 - (usedCells % 7)) % 7;
+    const trailingNextMonthDays = remainderToEndOfWeek + 7;
+    const totalCells = usedCells + trailingNextMonthDays;
+
     const cells: Array<{
       iso: string;
       dayNumber: number;
       inCurrentMonth: boolean;
+      edgeKind: 'prev' | 'current' | 'next';
+      monthShort: string;
     }> = [];
 
     for (let i = 0; i < totalCells; i++) {
@@ -584,20 +606,26 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
           iso: toIsoDate(prevYear, prevMonth, dayNum),
           dayNumber: dayNum,
           inCurrentMonth: false,
+          edgeKind: 'prev',
+          monthShort: prevMonthShort,
         });
-      } else if (i < startWeekday + daysInMonth) {
+      } else if (i < usedCells) {
         const dayNum = i - startWeekday + 1;
         cells.push({
           iso: toIsoDate(viewMonth.year, viewMonth.month, dayNum),
           dayNumber: dayNum,
           inCurrentMonth: true,
+          edgeKind: 'current',
+          monthShort: '',
         });
       } else {
-        const dayNum = i - (startWeekday + daysInMonth) + 1;
+        const dayNum = i - usedCells + 1;
         cells.push({
           iso: toIsoDate(nextYear, nextMonth, dayNum),
           dayNumber: dayNum,
           inCurrentMonth: false,
+          edgeKind: 'next',
+          monthShort: nextMonthShort,
         });
       }
     }
@@ -705,199 +733,10 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-      {/* Top Calendar Bar */}
-      <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-sky-700" />
-              <span>{isAssistantRole ? 'Municipal PMOC Calendar' : 'District PMOC Calendar'}</span>
-            </h2>
-            <span className="text-xs text-slate-400">·</span>
-            <span className="text-xs font-semibold text-sky-800">
-              {isAssistantRole
-                ? activeMuni
-                  ? `Municipality of ${activeMuni.name}`
-                  : 'Assigned Municipality'
-                : selectedDistrict === 'all'
-                ? 'All Districts'
-                : selectedDistrict}
-            </span>
-            <span className="text-xs text-slate-400">·</span>
-            <span className="text-xs text-slate-600 font-mono-tabular">
-              {monthTotalSessions} plotted in {monthTitle.split(' ')[0]}
-            </span>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {isAssistantRole
-              ? 'Click + Add on any date to propose a PMOC schedule (requires Municipal Encoder approval), or drag an approved schedule onto another date to request a transfer.'
-              : canTransfer
-              ? 'Drag and drop your municipality’s schedule onto any date to transfer it immediately. Surrounding municipalities appear as seal icons on each date.'
-              : 'Surrounding municipalities in your district appear as seal icons on each date. Click any schedule or municipal icon to inspect details.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* Segmented View Mode Switcher: Month Grid | Large-Print Upcoming List */}
-          <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setViewMode('month')}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
-                viewMode === 'month'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span>Month</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('agenda')}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
-                viewMode === 'agenda'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="Large-print chronological agenda list (ideal for phones & 50+ staff)"
-            >
-              <List className="w-3.5 h-3.5" />
-              <span>Upcoming List</span>
-            </button>
-          </div>
-
-          {canSwitchDistrict && districts.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <select
-                aria-label="Filter by Congressional District"
-                value={selectedDistrict}
-                onChange={(e) => {
-                  setSelectedDistrict(e.target.value);
-                  setHighlightMuniId('all');
-                }}
-                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer"
-              >
-                <option value="all">All Districts ({municipalities.length} LGUs)</option>
-                {districts.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Filter by Municipality"
-                value={highlightMuniId}
-                onChange={(e) => setHighlightMuniId(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer max-w-[190px]"
-              >
-                <option value="all">
-                  All Municipalities ({districtMunicipalities.length})
-                </option>
-                {districtMunicipalities.map((m) => {
-                  const count = monthCountByMuni.get(m.id) || 0;
-                  return (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                      {count > 0 ? ` (${count})` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
-
-          <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
-            <button
-              type="button"
-              onClick={() => shiftMonth(-1)}
-              onDragOver={(e) => {
-                if (!draggingSessionId) return;
-                e.preventDefault();
-                scheduleAutoFlipMonth(-1);
-              }}
-              onDragLeave={clearAutoFlipMonth}
-              className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
-                draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
-              }`}
-              title={
-                draggingSessionId
-                  ? 'Hold dragged schedule here to switch to previous month'
-                  : 'Previous Month'
-              }
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={jumpToToday}
-              className="px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-50 border-x border-slate-200 cursor-pointer whitespace-nowrap min-w-[122px] text-center"
-            >
-              {monthTitle}
-            </button>
-            <button
-              type="button"
-              onClick={() => shiftMonth(1)}
-              onDragOver={(e) => {
-                if (!draggingSessionId) return;
-                e.preventDefault();
-                scheduleAutoFlipMonth(1);
-              }}
-              onDragLeave={clearAutoFlipMonth}
-              className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
-                draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
-              }`}
-              title={
-                draggingSessionId
-                  ? 'Hold dragged schedule here to switch to next month'
-                  : 'Next Month'
-              }
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={jumpToToday}
-            className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            Today
-          </button>
-
-          {canCreateCalendarNotes && (
-            <button
-              type="button"
-              onClick={() => openCreateNoteForDate(todayIso)}
-              className="px-2.5 py-1.5 text-xs font-semibold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              title={
-                canCreateOfficialActivities
-                  ? 'Add LGU Holiday / No-Work note or targeted official activity'
-                  : 'Mark an LGU Holiday or No-Work special note for your municipality'
-              }
-            >
-              <StickyNote className="w-3.5 h-3.5 text-rose-700" />
-              <span>{canCreateOfficialActivities ? '+ Note / Event' : '+ LGU No-Work Note'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowPrintPoster(true)}
-            className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            title="Open landscape print-ready Monthly PMOC Schedule Poster"
-          >
-            <Printer className="w-3.5 h-3.5 text-sky-700" />
-            <span className="hidden sm:inline">Print Calendar</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Whole-Month & Multi-Day LGU Advisories Strip */}
+    <div className="bg-white border border-slate-200 rounded-xl overflow-x-clip">
+      {/* Whole-Month & Multi-Day LGU Advisories Strip (scrolls naturally above frozen calendar header) */}
       {monthAdvisories.length > 0 && (
-        <div className="px-5 py-2.5 bg-rose-50/70 border-b border-rose-200 space-y-1.5">
+        <div className="px-5 py-2.5 bg-rose-50/70 border-b border-rose-200 space-y-1.5 rounded-t-xl">
           {monthAdvisories.map((note) => {
             const isNoWork = note.kind === 'lgu_no_work';
             return (
@@ -937,9 +776,13 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
         </div>
       )}
 
-      {/* District Municipal Seal Legend / Interactive Filter (hidden when Assistant is locked to a single municipality) */}
+      {/* District Municipal Seal Legend / Interactive Filter */}
       {(!isAssistantRole || districtMunicipalities.length > 1) && (
-        <div className="px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex items-center gap-2 overflow-x-auto">
+        <div
+          className={`px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex items-center gap-2 overflow-x-auto ${
+            monthAdvisories.length === 0 ? 'rounded-t-xl' : ''
+          }`}
+        >
           <button
             type="button"
             onClick={() => setHighlightMuniId('all')}
@@ -991,20 +834,220 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
         </div>
       )}
 
-      {viewMode === 'month' ? (
-        <>
-          {/* Calendar Weekday Headers */}
-          <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/50">
+      {/* FROZEN STICKY HEADER: Month Title, Controls & Sun–Sat Day-of-Week Row */}
+      <div
+        className={`sticky top-[59px] md:top-[67px] z-30 bg-white/95 backdrop-blur-md shadow-xs border-b border-slate-200 ${
+          monthAdvisories.length === 0 && (isAssistantRole && districtMunicipalities.length <= 1)
+            ? 'rounded-t-xl'
+            : ''
+        }`}
+      >
+        {/* Top Calendar Bar */}
+        <div className="px-4 sm:px-5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-sky-700" />
+                <span>{isAssistantRole ? 'Municipal PMOC Calendar' : 'District PMOC Calendar'}</span>
+              </h2>
+              <span className="text-xs text-slate-400">·</span>
+              <span className="text-xs font-semibold text-sky-800">
+                {isAssistantRole
+                  ? activeMuni
+                    ? `Municipality of ${activeMuni.name}`
+                    : 'Assigned Municipality'
+                  : selectedDistrict === 'all'
+                  ? 'All Districts'
+                  : selectedDistrict}
+              </span>
+              <span className="text-xs text-slate-400">·</span>
+              <span className="text-xs text-slate-600 font-mono-tabular">
+                {monthTotalSessions} plotted in {monthTitle.split(' ')[0]}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 hidden sm:block">
+              {isAssistantRole
+                ? 'Click + Add on any date to propose a PMOC schedule (requires Municipal Encoder approval), or drag an approved schedule onto another date to request a transfer.'
+                : canTransfer
+                ? 'Drag and drop your municipality’s schedule onto any date to transfer it immediately. Surrounding municipalities appear as seal icons on each date.'
+                : 'Surrounding municipalities in your district appear as seal icons on each date. Click any schedule or municipal icon to inspect details.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Segmented View Mode Switcher: Month Grid | Large-Print Upcoming List */}
+            <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setViewMode('month')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                  viewMode === 'month'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>Month</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('agenda')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                  viewMode === 'agenda'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Large-print chronological agenda list (ideal for phones & 50+ staff)"
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>Upcoming List</span>
+              </button>
+            </div>
+
+            {canSwitchDistrict && districts.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Filter by Congressional District"
+                  value={selectedDistrict}
+                  onChange={(e) => {
+                    setSelectedDistrict(e.target.value);
+                    setHighlightMuniId('all');
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer"
+                >
+                  <option value="all">All Districts ({municipalities.length} LGUs)</option>
+                  {districts.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filter by Municipality"
+                  value={highlightMuniId}
+                  onChange={(e) => setHighlightMuniId(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer max-w-[190px]"
+                >
+                  <option value="all">
+                    All Municipalities ({districtMunicipalities.length})
+                  </option>
+                  {districtMunicipalities.map((m) => {
+                    const count = monthCountByMuni.get(m.id) || 0;
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {count > 0 ? ` (${count})` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
+            <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+              <button
+                type="button"
+                onClick={() => shiftMonth(-1)}
+                onDragOver={(e) => {
+                  if (!draggingSessionId) return;
+                  e.preventDefault();
+                  scheduleAutoFlipMonth(-1);
+                }}
+                onDragLeave={clearAutoFlipMonth}
+                className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
+                  draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
+                }`}
+                title={
+                  draggingSessionId
+                    ? 'Hold dragged schedule here to switch to previous month'
+                    : 'Previous Month'
+                }
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={jumpToToday}
+                className="px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-50 border-x border-slate-200 cursor-pointer whitespace-nowrap min-w-[122px] text-center"
+              >
+                {monthTitle}
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftMonth(1)}
+                onDragOver={(e) => {
+                  if (!draggingSessionId) return;
+                  e.preventDefault();
+                  scheduleAutoFlipMonth(1);
+                }}
+                onDragLeave={clearAutoFlipMonth}
+                className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
+                  draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
+                }`}
+                title={
+                  draggingSessionId
+                    ? 'Hold dragged schedule here to switch to next month'
+                    : 'Next Month'
+                }
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={jumpToToday}
+              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              Today
+            </button>
+
+            {canCreateCalendarNotes && (
+              <button
+                type="button"
+                onClick={() => openCreateNoteForDate(todayIso)}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title={
+                  canCreateOfficialActivities
+                    ? 'Add LGU Holiday / No-Work note or targeted official activity'
+                    : 'Mark an LGU Holiday or No-Work special note for your municipality'
+                }
+              >
+                <StickyNote className="w-3.5 h-3.5 text-rose-700" />
+                <span>{canCreateOfficialActivities ? '+ Note / Event' : '+ LGU No-Work Note'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowPrintPoster(true)}
+              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="Open landscape print-ready Monthly PMOC Schedule Poster"
+            >
+              <Printer className="w-3.5 h-3.5 text-sky-700" />
+              <span className="hidden sm:inline">Print Calendar</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Frozen Calendar Weekday Headers (Month View) */}
+        {viewMode === 'month' && (
+          <div className="grid grid-cols-7 border-t border-slate-200 bg-slate-50/90">
             {WEEKDAYS.map((day) => (
               <div
                 key={day}
-                className="px-2 py-2 text-[11px] font-semibold text-slate-500 text-center tracking-wide"
+                className="px-2 py-2 text-[11px] font-bold text-slate-600 text-center tracking-wide uppercase"
               >
                 {day}
               </div>
             ))}
           </div>
+        )}
+      </div>
 
+      {viewMode === 'month' ? (
+        <>
           {/* Calendar Grid */}
           <div className="grid grid-cols-7 divide-x divide-y divide-slate-200 border-b border-slate-100">
             {calendarDays.map((cell) => {
@@ -1073,27 +1116,57 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
                         : isPast
                         ? 'bg-slate-50/55'
                         : 'bg-white'
+                      : cell.edgeKind === 'next'
+                      ? hasNoWorkOnDay
+                        ? 'bg-rose-50/25'
+                        : 'bg-indigo-50/25'
                       : 'bg-slate-50/60'
                   }`}
                 >
-                  {/* Top Row: Day Number + Add Schedule / Click-to-Add Note Controls */}
+                  {/* Top Row: Day Number + Next/Prev Month Edge Tag + Add Schedule / Click-to-Add Note Controls */}
                   <div className="flex flex-col flex-1 gap-1 min-h-0">
                     <div className="flex items-center justify-between gap-1 px-0.5 shrink-0">
-                      <span
-                        className={`font-mono-tabular text-xs font-semibold leading-none ${
-                          isToday
-                            ? 'w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center'
-                            : hasNoWorkOnDay && cell.inCurrentMonth
-                            ? 'text-rose-700'
-                            : isPast
-                            ? 'text-slate-400'
-                            : cell.inCurrentMonth
-                            ? 'text-slate-800'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        {cell.dayNumber}
-                      </span>
+                      {cell.edgeKind === 'next' ? (
+                        <button
+                          type="button"
+                          onClick={() => shiftMonth(1)}
+                          title={`Jump to ${cell.monthShort}`}
+                          className={`inline-flex items-center gap-1 font-mono-tabular text-[11px] font-bold leading-none cursor-pointer transition ${
+                            cell.dayNumber === 1
+                              ? 'px-1.5 py-0.5 rounded-md bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs'
+                              : isToday
+                              ? 'px-1.5 py-0.5 rounded-full bg-slate-900 text-white'
+                              : 'text-indigo-700 hover:text-indigo-950'
+                          }`}
+                        >
+                          <span>{cell.monthShort}</span>
+                          <span>{cell.dayNumber}</span>
+                        </button>
+                      ) : cell.edgeKind === 'prev' ? (
+                        <button
+                          type="button"
+                          onClick={() => shiftMonth(-1)}
+                          title={`Jump to ${cell.monthShort}`}
+                          className="inline-flex items-center gap-0.5 font-mono-tabular text-[11px] font-semibold leading-none text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <span className="hidden sm:inline">{cell.monthShort}</span>
+                          <span>{cell.dayNumber}</span>
+                        </button>
+                      ) : (
+                        <span
+                          className={`font-mono-tabular text-xs font-semibold leading-none ${
+                            isToday
+                              ? 'w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center'
+                              : hasNoWorkOnDay
+                              ? 'text-rose-700'
+                              : isPast
+                              ? 'text-slate-400'
+                              : 'text-slate-800'
+                          }`}
+                        >
+                          {cell.dayNumber}
+                        </span>
+                      )}
 
                       {!draggingSession && (
                         <div className="flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">

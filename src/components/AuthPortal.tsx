@@ -30,12 +30,17 @@ import {
   ArrowRight,
   FlaskConical,
   Cake,
+  Calendar,
+  Award,
 } from 'lucide-react';
 import {
   clearSavedRecentCouple,
   loadSavedRecentCouple,
+  saveRecentCouple,
   SavedRecentCouple,
 } from '../utils/recentCoupleStorage';
+import { fetchIntakeBundleByCode } from '../lib/supabaseService';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 
 import type { LogoOriginRect } from './LoginCardFlipTransition';
 
@@ -511,6 +516,74 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [savedRecentCouple, setSavedRecentCouple] = useState<SavedRecentCouple | null>(() =>
     loadSavedRecentCouple()
   );
+  const [savedCoupleLiveChecked, setSavedCoupleLiveChecked] = useState(false);
+
+  // Keep the saved-on-device couple card silently updated with live schedule & Part 2 status
+  useEffect(() => {
+    const code = savedRecentCouple?.code;
+    if (!code) return;
+    let active = true;
+
+    const syncSavedCouplePreview = async () => {
+      try {
+        const bundle = await fetchIntakeBundleByCode(code);
+        if (!active || !bundle.couple) return;
+        const c = bundle.couple;
+        const s = bundle.session;
+        const currentSaved = loadSavedRecentCouple();
+        const myParty =
+          currentSaved && currentSaved.code === c.registrationNo
+            ? currentSaved.lastParty
+            : undefined;
+        const groomP2 = Boolean(c.intake.part2GroomSubmittedAt);
+        const brideP2 = Boolean(c.intake.part2BrideSubmittedAt);
+        const bothP2 = groomP2 && brideP2;
+        const myP2 =
+          myParty === 'groom' ? groomP2 : myParty === 'bride' ? brideP2 : bothP2;
+        const certIssued = Boolean(
+          (c.orientationCertificate && !c.orientationCertificate.revokedAt) ||
+            (c.counselingCertificate && !c.counselingCertificate.revokedAt)
+        );
+        const updatedEntry = {
+          code: c.registrationNo,
+          municipalityName: bundle.municipality?.name || currentSaved?.municipalityName,
+          groomLabel: c.groomLabel,
+          brideLabel: c.brideLabel,
+          lastParty: myParty,
+          myPart2Done: myP2,
+          bothPart2Done: bothP2,
+          hasSchedule: Boolean(s),
+          scheduleDate: s?.date || '',
+          scheduleTime: s ? `${s.startTime} – ${s.endTime}` : '',
+          scheduleVenue: s?.venue || '',
+          scheduleTrack: s?.track || '',
+          certIssued,
+        };
+        saveRecentCouple(updatedEntry);
+        const reloaded = loadSavedRecentCouple();
+        if (active && reloaded) {
+          setSavedRecentCouple(reloaded);
+          setSavedCoupleLiveChecked(true);
+        }
+      } catch {
+        // Silent background check — keep cached card intact if offline
+      }
+    };
+
+    syncSavedCouplePreview();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        syncSavedCouplePreview();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [savedRecentCouple?.code]);
 
   // Desktop Certificate Authenticity Verification Lookup (Civil Registrars & third parties)
   const [verifyCodeInput, setVerifyCodeInput] = useState('');
@@ -880,52 +953,113 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         );
       })()}
 
-      {/* Auto-Saved Recent Couple Code 1-Tap Resume */}
-      {savedRecentCouple && (
-        <div className="mt-3.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2 min-w-0">
-              <BookmarkCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold text-emerald-950">
-                  Saved Application on This Device
-                </p>
-                <p className="text-xs font-mono-tabular font-bold text-emerald-900 mt-0.5">
-                  {savedRecentCouple.code}
-                </p>
-                {(savedRecentCouple.groomLabel || savedRecentCouple.brideLabel) && (
-                  <p className="text-[11px] text-emerald-800 truncate">
-                    {savedRecentCouple.groomLabel || 'Groom'} &amp;{' '}
-                    {savedRecentCouple.brideLabel || 'Bride'}
-                    {savedRecentCouple.municipalityName
-                      ? ` · ${savedRecentCouple.municipalityName}`
-                      : ''}
+      {/* Auto-Saved Recent Couple Code 1-Tap Direct Schedule / Resume */}
+      {savedRecentCouple && (() => {
+        const directToSchedule = Boolean(
+          savedRecentCouple.hasSchedule ||
+            savedRecentCouple.bothPart2Done ||
+            savedRecentCouple.myPart2Done ||
+            savedRecentCouple.certIssued
+        );
+        return (
+          <div className="mt-3.5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                {directToSchedule ? (
+                  <Calendar className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <BookmarkCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-[11px] font-bold text-emerald-950">
+                      {directToSchedule ? 'Your Connected Application' : 'Saved Application on This Device'}
+                    </p>
+                    {savedCoupleLiveChecked && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-[9px] font-bold text-emerald-900">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Live
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-mono-tabular font-bold text-emerald-900 mt-0.5">
+                    {savedRecentCouple.code}
+                  </p>
+                  {(savedRecentCouple.groomLabel || savedRecentCouple.brideLabel) && (
+                    <p className="text-[11px] text-emerald-800 truncate">
+                      {savedRecentCouple.groomLabel || 'Groom'} &amp;{' '}
+                      {savedRecentCouple.brideLabel || 'Bride'}
+                      {savedRecentCouple.municipalityName
+                        ? ` · ${savedRecentCouple.municipalityName}`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearSavedRecentCouple();
+                  setSavedRecentCouple(null);
+                  setSavedCoupleLiveChecked(false);
+                }}
+                title="Remove saved couple code from this device"
+                className="p-1 text-emerald-700/70 hover:text-emerald-950 rounded-md hover:bg-emerald-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {savedRecentCouple.hasSchedule && savedRecentCouple.scheduleDate ? (
+              <div className="p-2.5 rounded-lg bg-white border border-emerald-200/90 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-emerald-900">
+                    PMOC Schedule: {formatDateMmDdYyyy(savedRecentCouple.scheduleDate)}
+                  </span>
+                  {savedRecentCouple.certIssued && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                      <Award className="w-3 h-3" />
+                      Cert Ready
+                    </span>
+                  )}
+                </div>
+                {savedRecentCouple.scheduleTime && (
+                  <p className="text-slate-700 font-mono-tabular">
+                    {savedRecentCouple.scheduleTime}
+                    {savedRecentCouple.scheduleVenue ? ` · ${savedRecentCouple.scheduleVenue}` : ''}
                   </p>
                 )}
               </div>
-            </div>
+            ) : directToSchedule ? (
+              <div className="px-2.5 py-1.5 rounded-lg bg-white/90 border border-emerald-200/80 text-[11px] text-emerald-900 font-medium">
+                {savedRecentCouple.bothPart2Done
+                  ? 'Part 2 complete · Connected live for your PMOC schedule'
+                  : 'Your Part 2 is sealed · Tap below for live schedule updates'}
+              </div>
+            ) : null}
+
             <button
               type="button"
-              onClick={() => {
-                clearSavedRecentCouple();
-                setSavedRecentCouple(null);
-              }}
-              title="Remove saved couple code from this device"
-              className="p-1 text-emerald-700/70 hover:text-emerald-950 rounded-md hover:bg-emerald-100 cursor-pointer shrink-0"
+              onClick={() =>
+                onLaunchPhoneIntake(
+                  savedRecentCouple.code,
+                  savedRecentCouple.lastParty || null
+                )
+              }
+              className="w-full py-2.5 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
             >
-              <X className="w-3.5 h-3.5" />
+              <span>
+                {savedRecentCouple.hasSchedule
+                  ? 'Open My Live PMOC Schedule'
+                  : directToSchedule
+                  ? 'Go Directly to Live Schedule & Status'
+                  : 'Resume Saved Application'}
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onLaunchPhoneIntake(savedRecentCouple.code, null)}
-            className="w-full py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <span>Resume Saved Application</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Primary New Couple CTA */}
       {onLaunchProvincialApply && (

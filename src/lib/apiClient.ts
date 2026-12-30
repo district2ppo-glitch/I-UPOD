@@ -172,6 +172,7 @@ export async function fetchPublicIntakeBundleApi(registrationNo: string): Promis
   form: FormTemplate | null;
   session: PMOCSession | null;
   leadCounselorName?: string;
+  coCounselorNames?: string[];
   error?: string;
 }> {
   const q = encodeURIComponent(registrationNo.trim().toUpperCase());

@@ -773,6 +773,7 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
   form: FormTemplate | null;
   session: PMOCSession | null;
   leadCounselorName?: string;
+  coCounselorNames?: string[];
   error?: string;
 }> {
   try {
@@ -852,16 +853,33 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
       null;
 
     let leadCounselorName: string | undefined;
-    if (matchedSession?.leadCounselorId) {
-      const { data: counsRow } = await supabase
+    let coCounselorNames: string[] = [];
+    const counselorIdsToFetch = Array.from(
+      new Set(
+        [
+          matchedSession?.leadCounselorId,
+          ...(Array.isArray(matchedSession?.coCounselorIds) ? matchedSession.coCounselorIds : []),
+        ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      )
+    );
+    if (counselorIdsToFetch.length > 0) {
+      const { data: counsRows } = await supabase
         .from('counselors')
-        .select('name, title')
-        .eq('id', matchedSession.leadCounselorId)
-        .maybeSingle();
-      if (counsRow?.name) {
-        leadCounselorName = counsRow.title
-          ? `${counsRow.name} (${counsRow.title})`
-          : counsRow.name;
+        .select('id, name, title')
+        .in('id', counselorIdsToFetch);
+      const byId = new Map<string, string>();
+      (counsRows || []).forEach((row: any) => {
+        if (row?.id && row?.name) {
+          byId.set(row.id, row.title ? `${row.name} (${row.title})` : row.name);
+        }
+      });
+      if (matchedSession?.leadCounselorId) {
+        leadCounselorName = byId.get(matchedSession.leadCounselorId);
+      }
+      if (Array.isArray(matchedSession?.coCounselorIds)) {
+        coCounselorNames = matchedSession.coCounselorIds
+          .map((id) => byId.get(id))
+          .filter((name): name is string => Boolean(name));
       }
     }
 
@@ -871,6 +889,7 @@ export async function fetchIntakeBundleByCode(registrationNo: string): Promise<{
       form: muniForm || globalForm,
       session: matchedSession,
       leadCounselorName,
+      coCounselorNames,
     };
   } catch (err: any) {
     return {

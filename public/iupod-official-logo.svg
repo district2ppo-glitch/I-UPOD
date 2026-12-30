@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 250" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="250" viewBox="0 0 680 250" fill="none" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
     <linearGradient id="iupodTeal" x1="0" y1="45" x2="0" y2="195" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0ec794" />

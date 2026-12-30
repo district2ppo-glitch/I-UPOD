@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { CoupleRecord, FormTemplate, Municipality } from '../types';
 import {
   buildCrosstabCsv,
@@ -7,19 +7,36 @@ import {
   computeCrosstabMatrix,
   CrosstabDimensionId,
   CrosstabDimensionOption,
-  LIVELY_CROSSTAB_COLORS,
 } from '../utils/crosstabUtils';
+import {
+  buildSmoothMonotonePath,
+  computeNiceScale,
+  PunchyDonutChart,
+} from './DashboardCharts';
 import {
   ArrowLeftRight,
   BarChart3,
-  CircleDot,
   Download,
   HeartHandshake,
   Layers,
-  Sparkles,
+  PieChart as PieChartIcon,
   Table2,
+  TrendingUp,
   Users,
 } from 'lucide-react';
+
+const EXECUTIVE_SERIES_COLORS = [
+  '#0F766E', // Deep Teal
+  '#1D4ED8', // Executive Royal Blue
+  '#D97706', // Warm Amber
+  '#BE123C', // Institutional Crimson
+  '#4F46E5', // Indigo
+  '#059669', // Civic Emerald
+  '#0284C7', // Cerulean
+  '#7C3AED', // Royal Violet
+  '#C2410C', // Burnt Sienna
+  '#334155', // Slate Charcoal
+];
 
 interface CoupleCrosstabAnalyticsCardProps {
   couples: CoupleRecord[];
@@ -28,9 +45,10 @@ interface CoupleCrosstabAnalyticsCardProps {
   municipalities: Municipality[];
   scopeLabel: string;
   activeMunicipalityName?: string | null;
+  presentation?: boolean;
 }
 
-type GraphVisualMode = 'stacked_100' | 'grouped_columns' | 'bubble_matrix';
+type GraphVisualMode = 'grouped_columns' | 'multi_line' | 'pie_donut' | 'stacked_100';
 type PctBasis = 'row' | 'col' | 'total';
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -49,7 +67,9 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
   municipalities,
   scopeLabel,
   activeMunicipalityName = null,
+  presentation = false,
 }) => {
+  const uid = useId();
   const dimensions = useMemo(
     () => collectCrosstabDimensions(couples, forms, activeForm, municipalities),
     [couples, forms, activeForm, municipalities]
@@ -68,9 +88,11 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
   );
   const [partyFilter, setPartyFilter] = useState<'all' | 'groom' | 'bride'>('all');
   const [useGroupedSummary, setUseGroupedSummary] = useState<boolean>(true);
-  const [visualMode, setVisualMode] = useState<GraphVisualMode>('stacked_100');
+  const [visualMode, setVisualMode] = useState<GraphVisualMode>('grouped_columns');
+  const [pieRowIdx, setPieRowIdx] = useState<number | 'all'>('all');
   const [pctBasis, setPctBasis] = useState<PctBasis>('row');
   const [hoveredColIdx, setHoveredColIdx] = useState<number | null>(null);
+  const [hoveredRowIdx, setHoveredRowIdx] = useState<number | null>(null);
   const [hoveredCell, setHoveredCell] = useState<{ r: number; c: number } | null>(null);
 
   const dimById = useMemo(
@@ -201,50 +223,53 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
   return (
     <section
       onClick={(e) => e.stopPropagation()}
-      className="chart-print-card bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
+      className={`chart-print-card bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs ${
+        presentation ? 'border-slate-300' : ''
+      }`}
     >
-      {/* Lively Vibrant Gradient Top Accent Ribbon */}
+      {/* Refined Executive Navy-Teal Top Accent Rule */}
       <div
         aria-hidden="true"
-        className="h-1.5 w-full"
+        className="h-1 w-full"
         style={{
-          background:
-            'linear-gradient(90deg, #0EA5E9 0%, #10B981 28%, #8B5CF6 56%, #EC4899 80%, #F97316 100%)',
+          background: 'linear-gradient(90deg, #0F172A 0%, #0F766E 55%, #1D4ED8 100%)',
         }}
       />
 
-      <div className="p-5 space-y-5">
+      <div className={presentation ? 'p-6 space-y-5' : 'p-5 space-y-5'}>
         {/* Header + Export */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 via-violet-500 to-pink-500 text-white inline-flex items-center justify-center shadow-xs shrink-0">
-                  <Sparkles className="w-4 h-4" />
+        {!presentation && (
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-lg bg-slate-900 text-white inline-flex items-center justify-center shadow-xs shrink-0">
+                    <BarChart3 className="w-4 h-4 text-teal-400" />
+                  </span>
+                  <span>Executive Couple Insights &amp; Crosstab Graphs</span>
+                </h2>
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                  {scopeLabel}
                 </span>
-                <span>Couple Data Insights &amp; Crosstab Comparison</span>
-              </h2>
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-violet-50 text-violet-800 border border-violet-200">
-                {scopeLabel}
-              </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Presentation-ready Bar, Line, Pie/Donut, and Stacked charts cross-comparing encoded couple responses and Groom vs Bride alignment.
+              </p>
             </div>
-            <p className="text-xs text-slate-500">
-              Cross-compare any two encoded couple answers—or match Groom vs Bride responses—to uncover counseling priorities, age/livelihood patterns, and partner alignment.
-            </p>
-          </div>
 
-          <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={!matrix || matrix.grandTotal === 0}
-              onClick={handleExportCsv}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-            >
-              <Download className="w-3.5 h-3.5 text-sky-600" />
-              <span>Export Crosstab CSV</span>
-            </button>
+            <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!matrix || matrix.grandTotal === 0}
+                onClick={handleExportCsv}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700" />
+                <span>Export Crosstab CSV</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* 1-Click Smart Useful Presets */}
         <div className="no-print space-y-1.5">
@@ -284,7 +309,8 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
           </div>
         </div>
 
-        {/* Crosstab Variable Builder Controls */}
+        {/* Crosstab Variable Builder Controls (hidden in fullscreen presentation slide) */}
+        {!presentation && (
         <div className="no-print p-3.5 rounded-xl bg-slate-50/90 border border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Analysis Mode Switch */}
@@ -430,6 +456,7 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
             </div>
           </div>
         </div>
+        )}
 
         {/* Empty State if Chosen Variables Have No Overlapping Data */}
         {!matrix || matrix.grandTotal === 0 ? (
@@ -506,89 +533,549 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
                   </p>
                 </div>
 
-                {/* Graph Style Switcher */}
-                <div className="no-print inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setVisualMode('stacked_100')}
-                    className={`px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 cursor-pointer transition ${
-                      visualMode === 'stacked_100'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5 text-sky-600" />
-                    <span>100% Stacked</span>
-                  </button>
+                {/* Executive Graph Style Switcher: Bar, Line, Pie/Donut, Stacked */}
+                <div className="no-print inline-flex flex-wrap items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold self-start sm:self-auto">
                   <button
                     type="button"
                     onClick={() => setVisualMode('grouped_columns')}
-                    className={`px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 cursor-pointer transition ${
+                    className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition ${
                       visualMode === 'grouped_columns'
                         ? 'bg-white text-slate-900 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <BarChart3 className="w-3.5 h-3.5 text-violet-600" />
-                    <span>Grouped Bars</span>
+                    <BarChart3 className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Bar Graph</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setVisualMode('bubble_matrix')}
-                    className={`px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 cursor-pointer transition ${
-                      visualMode === 'bubble_matrix'
+                    onClick={() => setVisualMode('multi_line')}
+                    className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition ${
+                      visualMode === 'multi_line'
                         ? 'bg-white text-slate-900 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <CircleDot className="w-3.5 h-3.5 text-pink-600" />
-                    <span>Bubble Matrix</span>
+                    <TrendingUp className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Line Graph</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPieRowIdx('all');
+                      setVisualMode('pie_donut');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition ${
+                      visualMode === 'pie_donut'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <PieChartIcon className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Pie / Donut</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisualMode('stacked_100')}
+                    className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition ${
+                      visualMode === 'stacked_100'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 text-indigo-700" />
+                    <span>100% Stacked</span>
                   </button>
                 </div>
               </div>
 
-              {/* Interactive Colorful Column Legend (hover highlights across graph + table) */}
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                {matrix.colLabels.map((cLbl, cIdx) => {
-                  const color = LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
-                  const isActive = hoveredColIdx === cIdx;
-                  const isDimmed = hoveredColIdx !== null && !isActive;
-                  const colShare =
-                    matrix.grandTotal > 0
-                      ? Math.round((matrix.colTotals[cIdx] / matrix.grandTotal) * 100)
-                      : 0;
-                  return (
-                    <button
-                      key={cLbl}
-                      type="button"
-                      onMouseEnter={() => setHoveredColIdx(cIdx)}
-                      onMouseLeave={() => setHoveredColIdx(null)}
-                      onClick={() => setHoveredColIdx((cur) => (cur === cIdx ? null : cIdx))}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1.5 transition cursor-pointer ${
-                        isActive
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                          : 'bg-white text-slate-800 border-slate-200 hover:border-slate-400'
-                      }`}
-                      style={{ opacity: isDimmed ? 0.45 : 1 }}
+              {/* Interactive Executive Column Legend (hover highlights across graph + table) */}
+              {visualMode !== 'pie_donut' && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {matrix.colLabels.map((cLbl, cIdx) => {
+                    const color = EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
+                    const isActive = hoveredColIdx === cIdx;
+                    const isDimmed = hoveredColIdx !== null && !isActive;
+                    const colShare =
+                      matrix.grandTotal > 0
+                        ? Math.round((matrix.colTotals[cIdx] / matrix.grandTotal) * 100)
+                        : 0;
+                    return (
+                      <button
+                        key={cLbl}
+                        type="button"
+                        onMouseEnter={() => setHoveredColIdx(cIdx)}
+                        onMouseLeave={() => setHoveredColIdx(null)}
+                        onClick={() => setHoveredColIdx((cur) => (cur === cIdx ? null : cIdx))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                          isActive
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                            : 'bg-white text-slate-800 border-slate-200 hover:border-slate-400'
+                        }`}
+                        style={{ opacity: isDimmed ? 0.45 : 1 }}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: color }}
+                        />
+                        <span className="truncate max-w-[160px]">{cLbl}</span>
+                        <span
+                          className={`font-mono-tabular text-[10px] ${
+                            isActive ? 'text-slate-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {matrix.colTotals[cIdx]} ({colShare}%)
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* VISUAL MODE 1: Executive Grouped Vertical Column Bar Graph */}
+              {visualMode === 'grouped_columns' && (() => {
+                const { niceMax, ticks } = computeNiceScale(Math.max(1, matrix.maxCellCount), 4);
+                const numCols = Math.max(1, matrix.colLabels.length);
+                const groupWidth = Math.max(96, numCols * 28 + 34);
+                const padLeft = 42;
+                const padRight = 20;
+                const padTop = 30;
+                const padBottom = 48;
+                const vbWidth = Math.max(
+                  presentation ? 600 : 480,
+                  padLeft + padRight + matrix.rowLabels.length * groupWidth
+                );
+                const vbHeight = presentation ? 300 : 265;
+                const plotW = vbWidth - padLeft - padRight;
+                const plotH = vbHeight - padTop - padBottom;
+                const slotW = plotW / Math.max(1, matrix.rowLabels.length);
+                const innerW = slotW * 0.76;
+                const barGap = 5;
+                const barW = Math.min(34, Math.max(12, (innerW - barGap * (numCols - 1)) / numCols));
+
+                return (
+                  <div className="w-full overflow-x-auto pt-1">
+                    <svg
+                      viewBox={`0 0 ${vbWidth} ${vbHeight}`}
+                      className="w-full h-auto min-w-[360px] select-none"
+                      role="img"
+                      aria-label="Executive grouped comparison bar graph"
                     >
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: color }}
-                      />
-                      <span className="truncate max-w-[160px]">{cLbl}</span>
-                      <span
-                        className={`font-mono-tabular text-[10px] ${
-                          isActive ? 'text-slate-300' : 'text-slate-500'
+                      <defs>
+                        {matrix.colLabels.map((_, cIdx) => {
+                          const color =
+                            EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
+                          return (
+                            <linearGradient
+                              key={`cg-${cIdx}`}
+                              id={`${uid}-cg-${cIdx}`}
+                              x1="0"
+                              y1="0"
+                              x2="0"
+                              y2="1"
+                            >
+                              <stop offset="0%" stopColor={color} stopOpacity="1" />
+                              <stop offset="100%" stopColor={color} stopOpacity="0.8" />
+                            </linearGradient>
+                          );
+                        })}
+                      </defs>
+
+                      {ticks.map((tick, step) => {
+                        const frac = step / Math.max(1, ticks.length - 1);
+                        const y = padTop + plotH * (1 - frac);
+                        return (
+                          <g key={step}>
+                            <line
+                              x1={padLeft}
+                              x2={vbWidth - padRight}
+                              y1={y}
+                              y2={y}
+                              stroke={step === 0 ? '#94A3B8' : '#E2E8F0'}
+                              strokeWidth={step === 0 ? 1.4 : 1}
+                              strokeDasharray={step === 0 ? undefined : '4 4'}
+                            />
+                            <text
+                              x={padLeft - 10}
+                              y={y + 3.5}
+                              textAnchor="end"
+                              fontSize="10.5"
+                              fontWeight="600"
+                              fill="#64748B"
+                              className="font-mono-tabular"
+                            >
+                              {tick}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {matrix.rowLabels.map((rLbl, rIdx) => {
+                        const groupCenter = padLeft + rIdx * slotW + slotW / 2;
+                        const totalBarsW = numCols * barW + (numCols - 1) * barGap;
+                        const startX = groupCenter - totalBarsW / 2;
+                        const shortRow = rLbl.length > 16 ? `${rLbl.slice(0, 15)}…` : rLbl;
+
+                        return (
+                          <g key={rLbl}>
+                            {matrix.cells[rIdx].map((cell, cIdx) => {
+                              const barH =
+                                cell.count > 0 ? Math.max(5, (cell.count / niceMax) * plotH) : 0;
+                              const x = startX + cIdx * (barW + barGap);
+                              const y = padTop + plotH - barH;
+                              const isDimmed = hoveredColIdx !== null && hoveredColIdx !== cIdx;
+                              const rRad = Math.min(5, barW / 2, barH);
+                              const barPath =
+                                barH > 0
+                                  ? `M ${x.toFixed(1)} ${(y + barH).toFixed(1)} L ${x.toFixed(1)} ${(y + rRad).toFixed(1)} Q ${x.toFixed(1)} ${y.toFixed(1)} ${(x + rRad).toFixed(1)} ${y.toFixed(1)} L ${(x + barW - rRad).toFixed(1)} ${y.toFixed(1)} Q ${(x + barW).toFixed(1)} ${y.toFixed(1)} ${(x + barW).toFixed(1)} ${(y + rRad).toFixed(1)} L ${(x + barW).toFixed(1)} ${(y + barH).toFixed(1)} Z`
+                                  : '';
+
+                              return (
+                                <g
+                                  key={cell.colKey}
+                                  onMouseEnter={() => {
+                                    setHoveredColIdx(cIdx);
+                                    setHoveredCell({ r: rIdx, c: cIdx });
+                                  }}
+                                  onMouseLeave={() => {
+                                    setHoveredColIdx(null);
+                                    setHoveredCell(null);
+                                  }}
+                                  className="cursor-pointer"
+                                >
+                                  <title>
+                                    {`${rLbl} × ${cell.colKey}: ${cell.count} ${matrix.unitLabel} (${cell.rowPct}% of row)`}
+                                  </title>
+                                  {barH > 0 && (
+                                    <path
+                                      d={barPath}
+                                      fill={`url(#${uid}-cg-${cIdx})`}
+                                      opacity={isDimmed ? 0.3 : 1}
+                                      className="transition-opacity duration-150"
+                                    />
+                                  )}
+                                  {cell.count > 0 && (
+                                    <text
+                                      x={x + barW / 2}
+                                      y={Math.max(14, y - 6)}
+                                      textAnchor="middle"
+                                      fontSize={presentation ? 11.5 : 10.5}
+                                      fontWeight="800"
+                                      fill="#0F172A"
+                                      opacity={isDimmed ? 0.3 : 1}
+                                      className="font-mono-tabular"
+                                    >
+                                      {cell.count}
+                                    </text>
+                                  )}
+                                </g>
+                              );
+                            })}
+
+                            <text
+                              x={groupCenter}
+                              y={padTop + plotH + 19}
+                              textAnchor="middle"
+                              fontSize={presentation ? 11.5 : 10.5}
+                              fontWeight="700"
+                              fill="#1E293B"
+                            >
+                              {shortRow}
+                            </text>
+                            <text
+                              x={groupCenter}
+                              y={padTop + plotH + 34}
+                              textAnchor="middle"
+                              fontSize="9.5"
+                              fontWeight="600"
+                              fill="#64748B"
+                              className="font-mono-tabular"
+                            >
+                              n={matrix.rowTotals[rIdx]}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                );
+              })()}
+
+              {/* VISUAL MODE 2: Executive Multi-Series Smooth Line Graph */}
+              {visualMode === 'multi_line' && (() => {
+                const { niceMax, ticks } = computeNiceScale(Math.max(1, matrix.maxCellCount), 4);
+                const padLeft = 44;
+                const padRight = 28;
+                const padTop = 30;
+                const padBottom = 46;
+                const vbWidth = Math.max(presentation ? 620 : 520, matrix.rowLabels.length * 98);
+                const vbHeight = presentation ? 300 : 265;
+                const plotW = vbWidth - padLeft - padRight;
+                const plotH = vbHeight - padTop - padBottom;
+                const baselineY = padTop + plotH;
+
+                const getX = (rIdx: number) =>
+                  matrix.rowLabels.length <= 1
+                    ? padLeft + plotW / 2
+                    : padLeft + (rIdx / (matrix.rowLabels.length - 1)) * plotW;
+                const getY = (val: number) => padTop + plotH - (val / niceMax) * plotH;
+
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between min-h-[22px] text-[11px]">
+                      {hoveredRowIdx !== null && matrix.rowLabels[hoveredRowIdx] ? (
+                        <div className="flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono-tabular text-[11px] font-bold">
+                          <span className="text-slate-300">{matrix.rowLabels[hoveredRowIdx]}:</span>
+                          {matrix.cells[hoveredRowIdx].map((cell, cIdx) => (
+                            <span key={cell.colKey} className="inline-flex items-center gap-1">
+                              <span
+                                className="w-2 h-2 rounded-full"
+                                style={{
+                                  backgroundColor:
+                                    EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length],
+                                }}
+                              />
+                              <span>
+                                {cell.colKey}: {cell.count}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">
+                          Hover any category along the X-axis to compare all series values
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="w-full overflow-x-auto">
+                      <svg
+                        viewBox={`0 0 ${vbWidth} ${vbHeight}`}
+                        className="w-full h-auto min-w-[360px] select-none"
+                        role="img"
+                        aria-label="Executive multi-series comparison line graph"
+                      >
+                        {ticks.map((tick, step) => {
+                          const frac = step / Math.max(1, ticks.length - 1);
+                          const y = padTop + plotH * (1 - frac);
+                          return (
+                            <g key={step}>
+                              <line
+                                x1={padLeft}
+                                x2={vbWidth - padRight}
+                                y1={y}
+                                y2={y}
+                                stroke={step === 0 ? '#94A3B8' : '#E2E8F0'}
+                                strokeWidth={step === 0 ? 1.4 : 1}
+                                strokeDasharray={step === 0 ? undefined : '4 4'}
+                              />
+                              <text
+                                x={padLeft - 10}
+                                y={y + 3.5}
+                                textAnchor="end"
+                                fontSize="10.5"
+                                fontWeight="600"
+                                fill="#64748B"
+                                className="font-mono-tabular"
+                              >
+                                {tick}
+                              </text>
+                            </g>
+                          );
+                        })}
+
+                        {/* Vertical hover crosshair */}
+                        {hoveredRowIdx !== null && (
+                          <line
+                            x1={getX(hoveredRowIdx)}
+                            x2={getX(hoveredRowIdx)}
+                            y1={padTop}
+                            y2={baselineY}
+                            stroke="#64748B"
+                            strokeWidth={1.25}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+
+                        {/* Smooth Spline Series Lines */}
+                        {matrix.colLabels.map((cLbl, cIdx) => {
+                          const color =
+                            EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
+                          const pts = matrix.rowLabels.map((_, rIdx) => ({
+                            x: getX(rIdx),
+                            y: getY(matrix.cells[rIdx][cIdx].count),
+                          }));
+                          const isDimmed = hoveredColIdx !== null && hoveredColIdx !== cIdx;
+                          const isHotSeries = hoveredColIdx === cIdx;
+
+                          return (
+                            <g
+                              key={cLbl}
+                              opacity={isDimmed ? 0.22 : 1}
+                              className="transition-opacity duration-150"
+                            >
+                              {pts.length > 1 && (
+                                <path
+                                  d={buildSmoothMonotonePath(pts)}
+                                  fill="none"
+                                  stroke={color}
+                                  strokeWidth={isHotSeries ? 3.8 : presentation ? 3.2 : 2.75}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              )}
+                              {pts.map((pt, rIdx) => {
+                                const cell = matrix.cells[rIdx][cIdx];
+                                const isHotPt = hoveredRowIdx === rIdx || isHotSeries;
+                                return (
+                                  <g key={`${cLbl}-${rIdx}`}>
+                                    {isHotPt && (
+                                      <circle cx={pt.x} cy={pt.y} r={8.5} fill={color} opacity={0.18} />
+                                    )}
+                                    <circle
+                                      cx={pt.x}
+                                      cy={pt.y}
+                                      r={isHotPt ? 5.2 : 4}
+                                      fill="#FFFFFF"
+                                      stroke={color}
+                                      strokeWidth={2.5}
+                                    />
+                                    {cell.count > 0 && (matrix.colLabels.length <= 3 || isHotPt) && (
+                                      <text
+                                        x={pt.x}
+                                        y={Math.max(14, pt.y - 9)}
+                                        textAnchor="middle"
+                                        fontSize="10"
+                                        fontWeight="800"
+                                        fill={color}
+                                        className="font-mono-tabular"
+                                      >
+                                        {cell.count}
+                                      </text>
+                                    )}
+                                  </g>
+                                );
+                              })}
+                            </g>
+                          );
+                        })}
+
+                        {/* Interactive X-axis hit zones & labels */}
+                        {matrix.rowLabels.map((rLbl, rIdx) => {
+                          const x = getX(rIdx);
+                          const shortRow = rLbl.length > 16 ? `${rLbl.slice(0, 15)}…` : rLbl;
+                          const hitW = Math.max(
+                            44,
+                            plotW / Math.max(1, matrix.rowLabels.length)
+                          );
+                          return (
+                            <g
+                              key={`x-${rLbl}`}
+                              onMouseEnter={() => setHoveredRowIdx(rIdx)}
+                              onMouseLeave={() => setHoveredRowIdx(null)}
+                              className="cursor-pointer"
+                            >
+                              <rect
+                                x={x - hitW / 2}
+                                y={padTop}
+                                width={hitW}
+                                height={plotH}
+                                fill="transparent"
+                              />
+                              <text
+                                x={x}
+                                y={baselineY + 19}
+                                textAnchor="middle"
+                                fontSize={presentation ? 11.5 : 10.5}
+                                fontWeight={hoveredRowIdx === rIdx ? '800' : '700'}
+                                fill={hoveredRowIdx === rIdx ? '#0F172A' : '#334155'}
+                              >
+                                {shortRow}
+                              </text>
+                              <text
+                                x={x}
+                                y={baselineY + 34}
+                                textAnchor="middle"
+                                fontSize="9.5"
+                                fill="#64748B"
+                                className="font-mono-tabular"
+                              >
+                                n={matrix.rowTotals[rIdx]}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* VISUAL MODE 3: Executive Pie / Donut Distribution Graph */}
+              {visualMode === 'pie_donut' && (() => {
+                const safeRowIdx =
+                  pieRowIdx !== 'all' && pieRowIdx < matrix.rowLabels.length ? pieRowIdx : 'all';
+                const pieSlices = matrix.colLabels.map((cLbl, cIdx) => {
+                  const val =
+                    safeRowIdx === 'all'
+                      ? matrix.colTotals[cIdx]
+                      : matrix.cells[safeRowIdx][cIdx].count;
+                  return {
+                    label: cLbl,
+                    value: val,
+                    color: EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length],
+                    sublabel:
+                      safeRowIdx === 'all'
+                        ? `All ${matrix.rowDimension.shortLabel}`
+                        : matrix.rowLabels[safeRowIdx],
+                  };
+                });
+
+                return (
+                  <div className="space-y-4 pt-1">
+                    {/* Row Slice Filter Pills */}
+                    <div className="no-print flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-slate-500 mr-1">Slice by:</span>
+                      <button
+                        type="button"
+                        onClick={() => setPieRowIdx('all')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                          safeRowIdx === 'all'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        {matrix.colTotals[cIdx]} ({colShare}%)
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        All Combined (n={matrix.grandTotal})
+                      </button>
+                      {matrix.rowLabels.map((rLbl, rIdx) => (
+                        <button
+                          key={rLbl}
+                          type="button"
+                          onClick={() => setPieRowIdx(rIdx)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
+                            safeRowIdx === rIdx
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {rLbl} ({matrix.rowTotals[rIdx]})
+                        </button>
+                      ))}
+                    </div>
 
-              {/* VISUAL MODE 1: Lively 100% Stacked Horizontal Comparison Bars */}
+                    <PunchyDonutChart
+                      data={pieSlices}
+                      size={presentation ? 250 : 206}
+                      presentation={presentation}
+                      centerLabel={
+                        safeRowIdx === 'all' ? matrix.unitLabel : matrix.rowLabels[safeRowIdx]
+                      }
+                    />
+                  </div>
+                );
+              })()}
+
+              {/* VISUAL MODE 4: Executive 100% Stacked Horizontal Comparison Bars */}
               {visualMode === 'stacked_100' && (
                 <div className="space-y-3 pt-1">
                   {matrix.rowLabels.map((rLbl, rIdx) => {
@@ -613,7 +1100,7 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
                             if (cell.count === 0) return null;
                             const exactPct = rTotal > 0 ? (cell.count / rTotal) * 100 : 0;
                             const color =
-                              LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
+                              EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
                             const isHighlighted =
                               hoveredColIdx === cIdx ||
                               (hoveredCell?.r === rIdx && hoveredCell?.c === cIdx);
@@ -652,247 +1139,10 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
                   })}
                 </div>
               )}
-
-              {/* VISUAL MODE 2: Lively Grouped Vertical Column SVG Graph */}
-              {visualMode === 'grouped_columns' && (() => {
-                const maxVal = Math.max(1, matrix.maxCellCount);
-                const niceMax = maxVal <= 4 ? 4 : Math.ceil(maxVal * 1.18);
-                const numCols = Math.max(1, matrix.colLabels.length);
-                const groupWidth = Math.max(88, numCols * 24 + 28);
-                const padLeft = 38;
-                const padRight = 18;
-                const padTop = 26;
-                const padBottom = 46;
-                const vbWidth = Math.max(460, padLeft + padRight + matrix.rowLabels.length * groupWidth);
-                const vbHeight = 250;
-                const plotW = vbWidth - padLeft - padRight;
-                const plotH = vbHeight - padTop - padBottom;
-                const slotW = plotW / Math.max(1, matrix.rowLabels.length);
-                const innerW = slotW * 0.78;
-                const barGap = 4;
-                const barW = Math.min(28, Math.max(10, (innerW - barGap * (numCols - 1)) / numCols));
-
-                return (
-                  <div className="w-full overflow-x-auto pt-1">
-                    <svg
-                      viewBox={`0 0 ${vbWidth} ${vbHeight}`}
-                      className="w-full h-auto min-w-[360px] select-none"
-                      role="img"
-                      aria-label="Grouped crosstab comparison bar chart"
-                    >
-                      {[0, 1, 2, 3, 4].map((step) => {
-                        const frac = step / 4;
-                        const y = padTop + plotH * (1 - frac);
-                        const tick = Math.round(niceMax * frac);
-                        return (
-                          <g key={step}>
-                            <line
-                              x1={padLeft}
-                              x2={vbWidth - padRight}
-                              y1={y}
-                              y2={y}
-                              stroke={step === 0 ? '#CBD5E1' : '#E2E8F0'}
-                              strokeWidth={step === 0 ? 1.25 : 1}
-                              strokeDasharray={step === 0 ? undefined : '3 3'}
-                            />
-                            <text
-                              x={padLeft - 8}
-                              y={y + 3.5}
-                              textAnchor="end"
-                              fontSize="10"
-                              fill="#64748B"
-                              className="font-mono-tabular"
-                            >
-                              {tick}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {matrix.rowLabels.map((rLbl, rIdx) => {
-                        const groupCenter = padLeft + rIdx * slotW + slotW / 2;
-                        const totalBarsW = numCols * barW + (numCols - 1) * barGap;
-                        const startX = groupCenter - totalBarsW / 2;
-                        const shortRow = rLbl.length > 15 ? `${rLbl.slice(0, 14)}…` : rLbl;
-
-                        return (
-                          <g key={rLbl}>
-                            {matrix.cells[rIdx].map((cell, cIdx) => {
-                              const color =
-                                LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
-                              const barH =
-                                cell.count > 0 ? Math.max(4, (cell.count / niceMax) * plotH) : 0;
-                              const x = startX + cIdx * (barW + barGap);
-                              const y = padTop + plotH - barH;
-                              const isDimmed = hoveredColIdx !== null && hoveredColIdx !== cIdx;
-
-                              return (
-                                <g
-                                  key={cell.colKey}
-                                  onMouseEnter={() => {
-                                    setHoveredColIdx(cIdx);
-                                    setHoveredCell({ r: rIdx, c: cIdx });
-                                  }}
-                                  onMouseLeave={() => {
-                                    setHoveredColIdx(null);
-                                    setHoveredCell(null);
-                                  }}
-                                  className="cursor-pointer"
-                                >
-                                  <title>
-                                    {`${rLbl} × ${cell.colKey}: ${cell.count} ${matrix.unitLabel} (${cell.rowPct}% of row)`}
-                                  </title>
-                                  <rect
-                                    x={x}
-                                    y={y}
-                                    width={barW}
-                                    height={barH}
-                                    rx={5}
-                                    fill={color}
-                                    opacity={isDimmed ? 0.3 : 1}
-                                    className="transition-opacity duration-150"
-                                  />
-                                  {cell.count > 0 && (
-                                    <text
-                                      x={x + barW / 2}
-                                      y={Math.max(13, y - 5)}
-                                      textAnchor="middle"
-                                      fontSize="10"
-                                      fontWeight="700"
-                                      fill="#0F172A"
-                                      opacity={isDimmed ? 0.3 : 1}
-                                      className="font-mono-tabular"
-                                    >
-                                      {cell.count}
-                                    </text>
-                                  )}
-                                </g>
-                              );
-                            })}
-
-                            <text
-                              x={groupCenter}
-                              y={padTop + plotH + 18}
-                              textAnchor="middle"
-                              fontSize="10.5"
-                              fontWeight="700"
-                              fill="#334155"
-                            >
-                              {shortRow}
-                            </text>
-                            <text
-                              x={groupCenter}
-                              y={padTop + plotH + 32}
-                              textAnchor="middle"
-                              fontSize="9.5"
-                              fill="#64748B"
-                              className="font-mono-tabular"
-                            >
-                              n={matrix.rowTotals[rIdx]}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
-                );
-              })()}
-
-              {/* VISUAL MODE 3: Lively Proportional Bubble Matrix */}
-              {visualMode === 'bubble_matrix' && (
-                <div className="overflow-x-auto pt-1">
-                  <div className="min-w-[440px] space-y-2">
-                    <div
-                      className="grid gap-2 items-center text-[11px] font-bold text-slate-600 pb-1 border-b border-slate-200"
-                      style={{
-                        gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${matrix.colLabels.length}, minmax(64px, 1fr))`,
-                      }}
-                    >
-                      <span className="text-slate-500">
-                        {mode === 'couple_pair' ? 'Groom ↓ / Bride →' : 'Row ↓ / Col →'}
-                      </span>
-                      {matrix.colLabels.map((cLbl, cIdx) => (
-                        <span
-                          key={cLbl}
-                          className="text-center truncate px-1"
-                          style={{
-                            color: LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length],
-                          }}
-                          title={cLbl}
-                        >
-                          {cLbl}
-                        </span>
-                      ))}
-                    </div>
-
-                    {matrix.rowLabels.map((rLbl, rIdx) => (
-                      <div
-                        key={rLbl}
-                        className="grid gap-2 items-center py-1"
-                        style={{
-                          gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${matrix.colLabels.length}, minmax(64px, 1fr))`,
-                        }}
-                      >
-                        <div className="text-xs font-bold text-slate-800 truncate pr-2" title={rLbl}>
-                          {rLbl}
-                        </div>
-                        {matrix.cells[rIdx].map((cell, cIdx) => {
-                          const color =
-                            LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
-                          const ratio =
-                            matrix.maxCellCount > 0 ? cell.count / matrix.maxCellCount : 0;
-                          const sizePx = cell.count === 0 ? 10 : Math.round(24 + Math.sqrt(ratio) * 32);
-                          const isDiag = matrix.isPairAlignment && rLbl === cell.colKey;
-                          const isDimmed = hoveredColIdx !== null && hoveredColIdx !== cIdx;
-
-                          return (
-                            <div
-                              key={cell.colKey}
-                              className="flex items-center justify-center h-14"
-                              onMouseEnter={() => {
-                                setHoveredColIdx(cIdx);
-                                setHoveredCell({ r: rIdx, c: cIdx });
-                              }}
-                              onMouseLeave={() => {
-                                setHoveredColIdx(null);
-                                setHoveredCell(null);
-                              }}
-                            >
-                              {cell.count === 0 ? (
-                                <span className="w-2 h-2 rounded-full bg-slate-200" />
-                              ) : (
-                                <div
-                                  title={`${rLbl} × ${cell.colKey}: ${cell.count} ${matrix.unitLabel} (${cell.rowPct}% of row · ${cell.totalPct}% of total)`}
-                                  style={{
-                                    width: sizePx,
-                                    height: sizePx,
-                                    backgroundColor: color,
-                                    boxShadow: isDiag
-                                      ? `0 0 0 3px #FFFFFF, 0 0 0 5px #10B981`
-                                      : `0 6px 14px -4px ${hexToRgba(color, 0.55)}`,
-                                    opacity: isDimmed ? 0.3 : 1,
-                                  }}
-                                  className="rounded-full text-white font-extrabold font-mono-tabular text-xs flex flex-col items-center justify-center leading-none transition-all duration-150 cursor-pointer"
-                                >
-                                  <span>{cell.count}</span>
-                                  {sizePx >= 42 && (
-                                    <span className="text-[9px] font-semibold opacity-90 mt-0.5">
-                                      {cell.rowPct}%
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* Interactive Color-Heatmap Crosstab Matrix Table */}
+            {/* Interactive Color-Heatmap Crosstab Matrix Table (compact / hidden on presentation slide) */}
+            {!presentation && (
             <div className="border border-slate-200 rounded-2xl overflow-hidden">
               <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -941,7 +1191,7 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
                           : `${matrix.rowDimension.shortLabel} \\ ${matrix.colDimension.shortLabel}`}
                       </th>
                       {matrix.colLabels.map((cLbl, cIdx) => {
-                        const color = LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
+                        const color = EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
                         const isColHot = hoveredColIdx === cIdx;
                         return (
                           <th
@@ -985,7 +1235,7 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
 
                           {matrix.cells[rIdx].map((cell, cIdx) => {
                             const color =
-                              LIVELY_CROSSTAB_COLORS[cIdx % LIVELY_CROSSTAB_COLORS.length];
+                              EXECUTIVE_SERIES_COLORS[cIdx % EXECUTIVE_SERIES_COLORS.length];
                             const pct = getCellPct(cell);
                             const intensity =
                               cell.count === 0
@@ -1065,6 +1315,7 @@ export const CoupleCrosstabAnalyticsCard: React.FC<CoupleCrosstabAnalyticsCardPr
                 </table>
               </div>
             </div>
+            )}
           </>
         )}
       </div>
