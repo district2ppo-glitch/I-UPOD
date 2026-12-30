@@ -248,13 +248,6 @@ export function getMissingStaffProfileFields(user?: User | null): string[] {
   if (!user.name?.trim()) missing.push('Full Name');
   if (!isValidIsoDate(user.birthday)) missing.push('Birthday');
   if (!user.sex?.trim()) missing.push('Sex');
-  if (
-    !user.email?.trim() ||
-    !user.email.includes('@') ||
-    user.email.trim().toLowerCase().endsWith('@iupod.local')
-  ) {
-    missing.push('Official Email');
-  }
   if (!user.contactNumber?.trim() || user.contactNumber.replace(/\D/g, '').length < 7) {
     missing.push('Contact Number');
   }

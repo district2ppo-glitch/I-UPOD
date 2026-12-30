@@ -684,6 +684,9 @@ function MainShell() {
   const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [paperGliderOpen, setPaperGliderOpen] = useState(false);
+  useEffect(() => {
+    setProfileModalOpen(false);
+  }, [currentUser?.id]);
   const [goLiveNote, setGoLiveNote] = useState('');
   const [goLiveBusy, setGoLiveBusy] = useState(false);
   const [goLiveFeedback, setGoLiveFeedback] = useState<{

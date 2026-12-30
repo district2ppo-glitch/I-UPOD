@@ -33,15 +33,9 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
 }) => {
   const { currentUser, updateOwnProfile, logout } = useIUPOD();
 
-  const initialEmail =
-    currentUser?.email && !currentUser.email.toLowerCase().endsWith('@iupod.local')
-      ? currentUser.email
-      : '';
-
   const [name, setName] = useState(currentUser?.name || '');
   const [birthday, setBirthday] = useState(currentUser?.birthday || '');
   const [sex, setSex] = useState(currentUser?.sex || '');
-  const [email, setEmail] = useState(initialEmail);
   const [contactNumber, setContactNumber] = useState(currentUser?.contactNumber || '');
   const [designation, setDesignation] = useState(currentUser?.designation || '');
   const [officeEmployed, setOfficeEmployed] = useState(currentUser?.officeEmployed || '');
@@ -49,7 +43,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
     currentUser?.educationalAttainment || ''
   );
   const [course, setCourse] = useState(currentUser?.course || '');
-  const [employeeId, setEmployeeId] = useState(currentUser?.employeeId || '');
   const [accreditationNumber, setAccreditationNumber] = useState(
     currentUser?.accreditationNumber || ''
   );
@@ -63,17 +56,11 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
     setName(currentUser.name || '');
     setBirthday(currentUser.birthday || '');
     setSex(currentUser.sex || '');
-    setEmail(
-      currentUser.email && !currentUser.email.toLowerCase().endsWith('@iupod.local')
-        ? currentUser.email
-        : ''
-    );
     setContactNumber(currentUser.contactNumber || '');
     setDesignation(currentUser.designation || '');
     setOfficeEmployed(currentUser.officeEmployed || '');
     setEducationalAttainment(currentUser.educationalAttainment || '');
     setCourse(currentUser.course || '');
-    setEmployeeId(currentUser.employeeId || '');
     setAccreditationNumber(currentUser.accreditationNumber || '');
   }, [currentUser?.id]);
 
@@ -89,7 +76,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
       name,
       birthday,
       sex,
-      email,
       contactNumber,
       designation,
       officeEmployed,
@@ -101,7 +87,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
     name,
     birthday,
     sex,
-    email,
     contactNumber,
     designation,
     officeEmployed,
@@ -128,10 +113,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
       setErrorMsg('Please check your birth year — staff age must be between 16 and 95 years old.');
       return;
     }
-    if (email.trim().toLowerCase().endsWith('@iupod.local')) {
-      setErrorMsg('Please provide your real official or personal email address.');
-      return;
-    }
     if (liveMissingFields.length > 0) {
       setErrorMsg(`Please complete all required fields: ${liveMissingFields.join(', ')}.`);
       return;
@@ -140,7 +121,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
     setSaving(true);
     const res = await updateOwnProfile({
       name,
-      email,
       designation,
       contactNumber,
       birthday,
@@ -148,7 +128,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
       officeEmployed,
       educationalAttainment,
       course: needsCourse ? course : course.trim() || undefined,
-      employeeId: employeeId.trim() || undefined,
       accreditationNumber: accreditationNumber.trim() || undefined,
     });
     setSaving(false);
@@ -159,8 +138,8 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
     }
 
     setSavedNotice(true);
-    if (!mandatory && onClose) {
-      window.setTimeout(() => onClose(), 600);
+    if (onClose) {
+      window.setTimeout(() => onClose(), 550);
     }
   };
 
@@ -322,18 +301,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Official Email *</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="e.g., name@iloilo.gov.ph or name@gmail.com"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div>
               <label className="block font-semibold text-slate-700 mb-1">Contact Number *</label>
               <input
                 type="tel"
@@ -341,6 +308,19 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
                 value={contactNumber}
                 onChange={(e) => setContactNumber(e.target.value)}
                 placeholder="e.g., 0917 123 4567"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-tabular"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                PMOC / CPD Accreditation No. (Optional)
+              </label>
+              <input
+                type="text"
+                value={accreditationNumber}
+                onChange={(e) => setAccreditationNumber(e.target.value)}
+                placeholder="If also accredited counselor"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-tabular"
               />
             </div>
@@ -403,32 +383,6 @@ export const StaffProfileCompletionModal: React.FC<StaffProfileCompletionModalPr
                 onChange={(e) => setCourse(e.target.value)}
                 placeholder="e.g., BS Social Work / BS Nursing / AB Psychology"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Employee / LGU ID No. (Optional)
-              </label>
-              <input
-                type="text"
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value)}
-                placeholder="Optional"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-tabular"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                PMOC / CPD Accreditation No. (Optional)
-              </label>
-              <input
-                type="text"
-                value={accreditationNumber}
-                onChange={(e) => setAccreditationNumber(e.target.value)}
-                placeholder="If also accredited counselor"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-tabular"
               />
             </div>
           </div>

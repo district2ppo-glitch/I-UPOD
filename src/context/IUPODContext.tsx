@@ -244,7 +244,7 @@ interface IUPODContextValue {
   needsMandatoryProfileCompletion: boolean;
   updateOwnProfile: (profile: {
     name: string;
-    email: string;
+    email?: string;
     designation: string;
     contactNumber: string;
     birthday: string;
@@ -1750,6 +1750,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Non-Super-Admin staff working inside any municipality/scope still in SANDBOX are locked to Sandbox until Super Admin approves Live
   const isCurrentScopeLockedToSandbox = useMemo(() => {
     if (!currentUser || isSuperAdmin) return false;
+    // While municipalities/sandbox config are still loading, default safely to Sandbox so Live-only gates don't flash prematurely
+    if (municipalities.length === 0) return true;
     if (activeMunicipality) {
       return isMunicipalityInSandbox(activeMunicipality.id);
     }
@@ -1757,7 +1759,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return isDistrictInSandbox(assignedDistrict);
     }
     if (
-      visibleMunicipalities.length > 0 &&
+      visibleMunicipalities.length === 0 ||
       visibleMunicipalities.every((m) => isMunicipalityInSandbox(m.id))
     ) {
       return true;
@@ -1766,6 +1768,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [
     currentUser,
     isSuperAdmin,
+    municipalities.length,
     activeMunicipality,
     isMunicipalityInSandbox,
     isDistrictSupervisor,
@@ -1837,17 +1840,25 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     () =>
       Boolean(
         currentUser &&
+          !loading &&
+          municipalities.length > 0 &&
           isStaffProfileRequiredRole(currentUser.role) &&
           !isEffectiveSandboxMode &&
           !isOwnProfileComplete
       ),
-    [currentUser, isEffectiveSandboxMode, isOwnProfileComplete]
+    [
+      currentUser,
+      loading,
+      municipalities.length,
+      isEffectiveSandboxMode,
+      isOwnProfileComplete,
+    ]
   );
 
   const updateOwnProfile = useCallback(
     async (profile: {
       name: string;
-      email: string;
+      email?: string;
       designation: string;
       contactNumber: string;
       birthday: string;
@@ -1861,10 +1872,16 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!currentUser) {
         return { success: false, error: 'You must be signed in to update your profile.' };
       }
+      const resolvedEmail =
+        profile.email !== undefined ? profile.email.trim().toLowerCase() : currentUser.email;
+      const resolvedEmpId =
+        profile.employeeId !== undefined
+          ? (profile.employeeId || '').trim() || undefined
+          : currentUser.employeeId;
       const nextUser: User = {
         ...currentUser,
         name: profile.name.trim(),
-        email: profile.email.trim().toLowerCase(),
+        email: resolvedEmail,
         designation: profile.designation.trim(),
         contactNumber: profile.contactNumber.trim(),
         birthday: profile.birthday.trim(),
@@ -1872,13 +1889,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         officeEmployed: profile.officeEmployed.trim(),
         educationalAttainment: profile.educationalAttainment.trim(),
         course: (profile.course || '').trim() || undefined,
-        employeeId: (profile.employeeId || '').trim() || undefined,
+        employeeId: resolvedEmpId,
         accreditationNumber: (profile.accreditationNumber || '').trim() || undefined,
       };
       const res = await updateOwnProfileRemote({
         id: currentUser.id,
         name: profile.name.trim(),
-        email: profile.email.trim().toLowerCase(),
+        ...(profile.email !== undefined ? { email: profile.email.trim().toLowerCase() } : {}),
         designation: profile.designation.trim(),
         contactNumber: profile.contactNumber.trim(),
         birthday: profile.birthday.trim(),
@@ -1886,7 +1903,9 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         officeEmployed: profile.officeEmployed.trim(),
         educationalAttainment: profile.educationalAttainment.trim(),
         course: (profile.course || '').trim() || undefined,
-        employeeId: (profile.employeeId || '').trim() || undefined,
+        ...(profile.employeeId !== undefined
+          ? { employeeId: (profile.employeeId || '').trim() || undefined }
+          : {}),
         accreditationNumber: (profile.accreditationNumber || '').trim() || undefined,
       });
       if (res.error) {

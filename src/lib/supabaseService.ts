@@ -1196,7 +1196,7 @@ export async function upsertUserRemote(u: User): Promise<{ error?: string }> {
 export async function updateOwnProfileRemote(profile: {
   id: string;
   name: string;
-  email: string;
+  email?: string;
   contactNumber: string;
   birthday: string;
   sex: string;
@@ -1215,22 +1215,28 @@ export async function updateOwnProfileRemote(profile: {
     }
   }
 
+  const updateFields: Record<string, any> = {
+    name: profile.name.trim(),
+    contact_number: profile.contactNumber.trim() || null,
+    birthday: profile.birthday.trim() || null,
+    sex: profile.sex.trim() || null,
+    designation: profile.designation.trim(),
+    office_employed: profile.officeEmployed.trim() || null,
+    educational_attainment: profile.educationalAttainment.trim() || null,
+    course: profile.course?.trim() || null,
+    accreditation_number: profile.accreditationNumber?.trim() || null,
+    updated_at: new Date().toISOString(),
+  };
+  if (profile.email !== undefined && profile.email.trim()) {
+    updateFields.email = profile.email.trim().toLowerCase();
+  }
+  if (profile.employeeId !== undefined) {
+    updateFields.employee_id = profile.employeeId.trim() || null;
+  }
+
   const { data, error } = await supabase
     .from('users')
-    .update({
-      name: profile.name.trim(),
-      email: profile.email.trim().toLowerCase(),
-      contact_number: profile.contactNumber.trim() || null,
-      birthday: profile.birthday.trim() || null,
-      sex: profile.sex.trim() || null,
-      designation: profile.designation.trim(),
-      office_employed: profile.officeEmployed.trim() || null,
-      educational_attainment: profile.educationalAttainment.trim() || null,
-      course: profile.course?.trim() || null,
-      employee_id: profile.employeeId?.trim() || null,
-      accreditation_number: profile.accreditationNumber?.trim() || null,
-      updated_at: new Date().toISOString(),
-    })
+    .update(updateFields)
     .eq('id', profile.id)
     .select('*')
     .single();

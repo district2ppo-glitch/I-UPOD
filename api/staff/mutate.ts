@@ -399,7 +399,8 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'updateOwnProfile') {
       const p = payload || {};
       const cleanName = String(p.name || '').trim();
-      const cleanEmail = String(p.email || '').trim().toLowerCase();
+      const hasEmail = typeof p.email === 'string' && p.email.trim().length > 0;
+      const cleanEmail = hasEmail ? String(p.email).trim().toLowerCase() : undefined;
       const cleanContact = String(p.contactNumber || '').trim();
       const cleanBirthday = String(p.birthday || '').trim();
       const cleanSex = String(p.sex || '').trim();
@@ -407,29 +408,32 @@ export async function POST(request: Request): Promise<Response> {
       const cleanOffice = String(p.officeEmployed || '').trim();
       const cleanEdu = String(p.educationalAttainment || '').trim();
       const cleanCourse = String(p.course || '').trim();
-      const cleanEmpId = String(p.employeeId || '').trim();
+      const hasEmpId = p.employeeId !== undefined;
+      const cleanEmpId = hasEmpId ? String(p.employeeId || '').trim() : undefined;
       const cleanAccred = String(p.accreditationNumber || '').trim();
 
-      if (!cleanName || !cleanBirthday || !cleanEmail) {
-        return respond({ error: 'Name, birthday, and official email are required.' }, 400);
+      if (!cleanName || !cleanBirthday) {
+        return respond({ error: 'Name and birthday are required.' }, 400);
       }
+
+      const updateFields: Record<string, any> = {
+        name: cleanName,
+        contact_number: cleanContact || null,
+        birthday: cleanBirthday || null,
+        sex: cleanSex || null,
+        designation: cleanDesignation || actor.designation,
+        office_employed: cleanOffice || null,
+        educational_attainment: cleanEdu || null,
+        course: cleanCourse || null,
+        accreditation_number: cleanAccred || null,
+        updated_at: new Date().toISOString(),
+      };
+      if (cleanEmail) updateFields.email = cleanEmail;
+      if (hasEmpId) updateFields.employee_id = cleanEmpId || null;
 
       const { data: updatedRow, error } = await admin
         .from('users')
-        .update({
-          name: cleanName,
-          email: cleanEmail,
-          contact_number: cleanContact || null,
-          birthday: cleanBirthday || null,
-          sex: cleanSex || null,
-          designation: cleanDesignation || actor.designation,
-          office_employed: cleanOffice || null,
-          educational_attainment: cleanEdu || null,
-          course: cleanCourse || null,
-          employee_id: cleanEmpId || null,
-          accreditation_number: cleanAccred || null,
-          updated_at: new Date().toISOString(),
-        })
+        .update(updateFields)
         .eq('id', actor.id)
         .select('*')
         .single();
