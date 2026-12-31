@@ -1,15 +1,10 @@
 /* i-UPOD Progressive Web App Service Worker
- * Keeps the app natively installable / shortcut-ready in mobile & desktop browsers
- * while keeping all /api/, Supabase, and manifest requests fresh.
+ * Fast-activating service worker so Android Chrome & Desktop browsers immediately
+ * recognize full PWA installability while keeping all /api/, Supabase, and manifest traffic fresh.
  */
 
-const CACHE_VERSION = 'iupod-pwa-v2';
-const APP_SHELL_ASSETS = [
-  '/',
-  '/icons/icon-192x192.png',
-  '/icons/icon-512x512.png',
-  '/icons/icon-maskable-512x512.png',
-];
+const CACHE_VERSION = 'iupod-pwa-v3';
+const APP_SHELL_ASSETS = ['/', '/icons/icon-192x192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

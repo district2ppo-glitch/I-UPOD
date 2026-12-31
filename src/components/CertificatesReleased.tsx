@@ -47,6 +47,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
+  Building2,
   Calendar,
   CheckCheck,
   CheckCircle2,
@@ -244,6 +245,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     visibleMunicipalities,
     activeMunicipalityId,
     isSuperAdmin,
+    isViewOnly,
     isMunicipalEncoder,
     isMunicipalAssistant,
     canOperateAsEncoderInMunicipality,
@@ -328,6 +330,20 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     [visibleMunicipalities]
   );
 
+  // Flexible per-tab municipality filter across all 3 PMOC Archive sub-tabs
+  const [selectedMuniFilter, setSelectedMuniFilter] = useState<string>('all');
+  useEffect(() => {
+    setSelectedMuniFilter('all');
+  }, [activeMunicipalityId]);
+
+  const filterableMunicipalities = useMemo(() => {
+    const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
+    return [...pool].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isSuperAdmin, municipalities, visibleMunicipalities]);
+
+  const effectiveMuniFilterId =
+    activeMunicipalityId !== 'all' ? activeMunicipalityId : selectedMuniFilter;
+
   const muniById = useMemo(
     () => new Map(municipalities.map((m) => [m.id, m])),
     [municipalities]
@@ -368,12 +384,12 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   }, [counselors]);
 
   const scopedCouples = useMemo(() => {
-    if (activeMunicipalityId === 'all') {
+    if (effectiveMuniFilterId === 'all') {
       if (isSuperAdmin) return couples;
       return couples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
     }
-    return couples.filter((c) => c.municipalityId === activeMunicipalityId);
-  }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+    return couples.filter((c) => c.municipalityId === effectiveMuniFilterId);
+  }, [couples, effectiveMuniFilterId, isSuperAdmin, visibleMuniIdSet]);
 
   const couplesById = useMemo(
     () => new Map(couples.map((c) => [c.id, c])),
@@ -384,11 +400,11 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   // (past midnight PH time AND every enrolled couple settled).
   const scheduledDoneItems = useMemo<ScheduledDoneSessionItem[]>(() => {
     const scoped =
-      activeMunicipalityId === 'all'
+      effectiveMuniFilterId === 'all'
         ? isSuperAdmin
           ? sessions
           : sessions.filter((s) => visibleMuniIdSet.has(s.municipalityId))
-        : sessions.filter((s) => s.municipalityId === activeMunicipalityId);
+        : sessions.filter((s) => s.municipalityId === effectiveMuniFilterId);
 
     const results: ScheduledDoneSessionItem[] = [];
     for (const s of scoped) {
@@ -410,7 +426,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     });
   }, [
     sessions,
-    activeMunicipalityId,
+    effectiveMuniFilterId,
     isSuperAdmin,
     visibleMuniIdSet,
     couplesById,
@@ -418,31 +434,34 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     muniById,
   ]);
 
+  // Supervisory & Managerial roles (isViewOnly) are strictly view-only in PMOC Archive
   const canPrintCertInMuni = useCallback(
     (muniId: string) => {
       if (isSuperAdmin) return true;
+      if (isViewOnly) return false;
       if (isMunicipalAssistant) return true;
       return canOperateAsEncoderInMunicipality(muniId);
     },
-    [isSuperAdmin, isMunicipalAssistant, canOperateAsEncoderInMunicipality]
+    [isSuperAdmin, isViewOnly, isMunicipalAssistant, canOperateAsEncoderInMunicipality]
   );
 
   const canApproveCrossLguInMuni = useCallback(
     (muniId: string) => {
       if (isSuperAdmin) return true;
+      if (isViewOnly) return false;
       if (isMunicipalEncoder) return canOperateAsEncoderInMunicipality(muniId);
       return false;
     },
-    [isSuperAdmin, isMunicipalEncoder, canOperateAsEncoderInMunicipality]
+    [isSuperAdmin, isViewOnly, isMunicipalEncoder, canOperateAsEncoderInMunicipality]
   );
 
   const scopedCrossLguReferrals = useMemo(() => {
-    if (activeMunicipalityId !== 'all') {
-      return crossLguReferrals.filter((r) => r.homeMunicipalityId === activeMunicipalityId);
+    if (effectiveMuniFilterId !== 'all') {
+      return crossLguReferrals.filter((r) => r.homeMunicipalityId === effectiveMuniFilterId);
     }
     if (isSuperAdmin) return crossLguReferrals;
     return crossLguReferrals.filter((r) => visibleMuniIdSet.has(r.homeMunicipalityId));
-  }, [crossLguReferrals, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+  }, [crossLguReferrals, effectiveMuniFilterId, isSuperAdmin, visibleMuniIdSet]);
 
   const crossLguCounts = useMemo(() => {
     let pending = 0;
@@ -971,7 +990,29 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0 self-start xl:self-auto">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start xl:self-auto">
+            {activeMunicipalityId === 'all' && filterableMunicipalities.length > 1 && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs">
+                <Building2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <select
+                  aria-label="Filter PMOC Archive by municipality"
+                  value={selectedMuniFilter}
+                  onChange={(e) => setSelectedMuniFilter(e.target.value)}
+                  className="bg-transparent text-slate-800 font-semibold focus:outline-none cursor-pointer max-w-[180px]"
+                >
+                  <option value="all">
+                    All Municipalities ({filterableMunicipalities.length})
+                  </option>
+                  {filterableMunicipalities.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
             <button
               type="button"
               onClick={() => setActiveSection('certificates')}
@@ -1041,8 +1082,15 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               )}
             </button>
           </div>
+          </div>
         </div>
       </StickyTabHeader>
+
+      {isViewOnly && (
+        <div className="no-print bg-slate-100 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-700">
+          <strong>View-Only Mode:</strong> You can inspect released certificates, verify QR codes, review completed schedules, and view Cross-LGU resident referrals across your jurisdiction. Printing, amending, and residency approval are reserved for Municipal Encoders and Super Admin.
+        </div>
+      )}
 
       {activeSection === 'certificates' && (
         <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1091,7 +1139,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
           canApproveInMuni={canApproveCrossLguInMuni}
           onDecide={decideCrossLguResidency}
           onOpenVerifyCertificate={onOpenVerifyCertificate}
-          showHomeMuniBadge={activeMunicipalityId === 'all'}
+          showHomeMuniBadge={effectiveMuniFilterId === 'all'}
         />
       ) : (
         <>
@@ -1263,7 +1311,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {isMunicipalEncoder &&
+                  {!isViewOnly &&
+                    isMunicipalEncoder &&
                     canOperateAsEncoderInMunicipality(enlargedEntry.couple.municipalityId) && (
                       <button
                         type="button"
@@ -1276,18 +1325,20 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                       </button>
                     )}
 
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>
-                      {(enlargedEntry.cert.previousCertificates?.length || 0) > 0
-                        ? 'Print Latest Amended Copy'
-                        : 'Reprint Official Copy'}
-                    </span>
-                  </button>
+                  {canPrintCertInMuni(enlargedEntry.couple.municipalityId) && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>
+                        {(enlargedEntry.cert.previousCertificates?.length || 0) > 0
+                          ? 'Print Latest Amended Copy'
+                          : 'Reprint Official Copy'}
+                      </span>
+                    </button>
+                  )}
 
                   {onOpenVerifyCertificate && (
                     <button

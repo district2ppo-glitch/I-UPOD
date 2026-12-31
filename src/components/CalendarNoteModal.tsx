@@ -167,10 +167,11 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
   }, [allowedDistricts, encoderDistricts]);
 
   // Creatable kinds by role:
-  // - Supervisors / Managers / Super Admins: all 5 event types + LGU No-Work
+  // - Managers / Super Admins: all 5 event types + LGU No-Work
+  // - District Supervisors: District Meeting, General Conference, Other Events, LGU No-Work (NO RP/AHYD — those are municipal-encoder events)
   // - Encoders: RP Lecture, AHYD Lecture, Other Events (Municipal), LGU No-Work
   const creatableKinds: CalendarNoteKind[] = useMemo(() => {
-    if (canCreateOfficialActivities) {
+    if (isManagerOrAdmin) {
       return [
         'district_meeting',
         'general_conference',
@@ -180,8 +181,16 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
         'lgu_no_work',
       ];
     }
+    if (isSupervisorOnly || canCreateOfficialActivities) {
+      return [
+        'district_meeting',
+        'general_conference',
+        'other_event',
+        'lgu_no_work',
+      ];
+    }
     return ['rp_lecture', 'ahyd_lecture', 'other_event', 'lgu_no_work'];
-  }, [canCreateOfficialActivities]);
+  }, [isManagerOrAdmin, isSupervisorOnly, canCreateOfficialActivities]);
 
   // Reset form/view state whenever modal opens for a new target
   useEffect(() => {
@@ -748,6 +757,12 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                   RP &amp; AHYD Lectures automatically appear across your entire District. District
                   Meetings &amp; General Conferences are scheduled by Supervisors, Managers, or
                   Super Admins.
+                </p>
+              )}
+              {isSupervisorOnly && (
+                <p className="text-[10.5px] text-slate-500 mt-1.5">
+                  RP &amp; AHYD Lectures are municipal events plotted by Municipal Encoders and
+                  appear automatically on your District calendar for viewing and RSVP.
                 </p>
               )}
             </div>

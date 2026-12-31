@@ -36,14 +36,7 @@ import {
   resolveCouplePartnerAges,
   resolveInitialCertificateSignatories,
 } from '../utils/certificateLayout';
-import {
-  CounselorFaceFrame,
-  SessionCounselorMovingStrip,
-} from './CounselorMovingCards';
-import {
-  MunicipalityLogoBadge,
-  resolveSessionTeamCounselors,
-} from './DistrictScheduleCalendar';
+import { MunicipalityLogoBadge } from './DistrictScheduleCalendar';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
 import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
@@ -60,6 +53,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   Award,
+  Building2,
   Calendar,
   CalendarClock,
   CheckCheck,
@@ -74,7 +68,6 @@ import {
   Lock,
   MapPin,
   Pencil,
-  Plus,
   Printer,
   RefreshCw,
   RotateCw,
@@ -82,7 +75,6 @@ import {
   Search,
   ShieldAlert,
   Unlock,
-  UserCheck,
   UserMinus,
   Users,
   X,
@@ -280,16 +272,12 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     sessions,
     couples,
     counselors,
-    counselorLendings,
     forms,
     activeForm,
     canOperateAsEncoderInMunicipality,
-    canAssignCounselorsInMunicipality,
     enrollCoupleInSession,
     unenrollCoupleFromSession,
     rescheduleCoupleSession,
-    assignCounselorToSession,
-    removeCounselorFromSession,
     updateCoupleAttendance,
     updateCoupleCoreDetails,
     amendAndReissueCoupleCertificates,
@@ -312,32 +300,44 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
 
   const prefersReducedMotion = useReducedMotion();
 
+  // Supervisory & Managerial roles (isViewOnly) are strictly view-only in PMOC Hub
   const canOperateCouplesInMuni = (muniId: string): boolean => {
     if (isSuperAdmin) return true;
+    if (isViewOnly) return false;
     if (isMunicipalAssistant) return true; // Assistant is strictly locked to home municipality in context
     return canOperateAsEncoderInMunicipality(muniId);
   };
 
   const canMoveCouplesToPmcInMuni = (muniId: string): boolean => {
     if (isSuperAdmin) return true;
-    if (isMunicipalAssistant) return false;
+    if (isViewOnly || isMunicipalAssistant) return false;
     return canOperateAsEncoderInMunicipality(muniId);
   };
 
   const canOpenStudioInMuni = (muniId: string): boolean =>
     Boolean(onOpenCertificateStudio) &&
+    !isViewOnly &&
     !isMunicipalAssistant &&
     (isSuperAdmin || canOperateAsEncoderInMunicipality(muniId));
-
-  const canDragDeckCounselors =
-    activeMunicipalityId !== 'all'
-      ? canAssignCounselorsInMunicipality(activeMunicipalityId)
-      : isSuperAdmin || isEffectiveDistrictSupervisor || (!isViewOnly && !isMunicipalAssistant);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
     [visibleMunicipalities]
   );
+
+  // Flexible per-tab municipality filter for Supervisors, Managers, Super Admin & multi-LGU accounts
+  const [selectedMuniFilter, setSelectedMuniFilter] = useState<string>('all');
+  useEffect(() => {
+    setSelectedMuniFilter('all');
+  }, [activeMunicipalityId]);
+
+  const filterableMunicipalities = useMemo(() => {
+    const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
+    return [...pool].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isSuperAdmin, municipalities, visibleMunicipalities]);
+
+  const effectiveMuniFilterId =
+    activeMunicipalityId !== 'all' ? activeMunicipalityId : selectedMuniFilter;
 
   const muniById = useMemo(
     () => new Map(municipalities.map((m) => [m.id, m])),
@@ -345,12 +345,12 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   );
 
   const scopedSessionsInScope = useMemo(() => {
-    return activeMunicipalityId === 'all'
+    return effectiveMuniFilterId === 'all'
       ? isSuperAdmin
         ? sessions
         : sessions.filter((s) => visibleMuniIdSet.has(s.municipalityId))
-      : sessions.filter((s) => s.municipalityId === activeMunicipalityId);
-  }, [sessions, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+      : sessions.filter((s) => s.municipalityId === effectiveMuniFilterId);
+  }, [sessions, effectiveMuniFilterId, isSuperAdmin, visibleMuniIdSet]);
 
   const pendingApprovalCount = useMemo(
     () => scopedSessionsInScope.filter((s) => Boolean(s.pendingApproval)).length,
@@ -427,12 +427,12 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   );
 
   const scopedCouples = useMemo(() => {
-    if (activeMunicipalityId === 'all') {
+    if (effectiveMuniFilterId === 'all') {
       if (isSuperAdmin) return couples;
       return couples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
     }
-    return couples.filter((c) => c.municipalityId === activeMunicipalityId);
-  }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+    return couples.filter((c) => c.municipalityId === effectiveMuniFilterId);
+  }, [couples, effectiveMuniFilterId, isSuperAdmin, visibleMuniIdSet]);
 
   const enrolledCoupleIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -453,33 +453,17 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     return sessions.find((s) => s.enrolledCoupleIds.includes(cp.id)) || null;
   };
 
-  // Column & Counselor Deck filters
+  // Column filters
   const [mobileHubLane, setMobileHubLane] = useState<'queue' | 'schedules' | 'print'>('queue');
   const [col1Search, setCol1Search] = useState('');
   const [col2Search, setCol2Search] = useState('');
   const [col3TrackFilter, setCol3TrackFilter] = useState<PrintTrackFilter>('all');
   const [col3Search, setCol3Search] = useState('');
-  const [counselorSearch, setCounselorSearch] = useState('');
-  const [includeDistrictCounselors, setIncludeDistrictCounselors] = useState(
-    isEffectiveDistrictSupervisor
-  );
 
-  useEffect(() => {
-    if (isEffectiveDistrictSupervisor) {
-      setIncludeDistrictCounselors(true);
-    }
-  }, [isEffectiveDistrictSupervisor]);
-
-  // Drag-and-drop state (Couples -> Schedule & Counselors -> Schedule)
+  // Drag-and-drop state (Couples -> Schedule)
   const [draggingCoupleId, setDraggingCoupleId] = useState<string | null>(null);
-  const [draggingCounselorId, setDraggingCounselorId] = useState<string | null>(null);
   const [dragOverSessionId, setDragOverSessionId] = useState<string | null>(null);
-  const [dragOverCounselorTarget, setDragOverCounselorTarget] = useState<{
-    sessionId: string;
-    lane: 'orientation' | 'counseling';
-  } | null>(null);
   const [busyEnrollId, setBusyEnrollId] = useState<string | null>(null);
-  const [busyCounselorKey, setBusyCounselorKey] = useState<string | null>(null);
 
   // Flipped Big Schedule Card Modal state
   const [flippedSessionId, setFlippedSessionId] = useState<string | null>(null);
@@ -489,11 +473,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [draggingModalCoupleId, setDraggingModalCoupleId] = useState<string | null>(null);
   const [dragOverAfternoonZone, setDragOverAfternoonZone] = useState(false);
-  const [draggingModalCounselorId, setDraggingModalCounselorId] = useState<string | null>(null);
-  const [dragOverCounselorSidebarLane, setDragOverCounselorSidebarLane] = useState<
-    'orientation' | 'counseling' | null
-  >(null);
-  const [showAfternoonCounselorAdd, setShowAfternoonCounselorAdd] = useState(false);
 
   // Printing & Certificate Release state
   const [busyIssueKey, setBusyIssueKey] = useState<string | null>(null);
@@ -541,9 +520,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   useEffect(() => {
     setDraggingModalCoupleId(null);
     setDragOverAfternoonZone(false);
-    setDraggingModalCounselorId(null);
-    setDragOverCounselorSidebarLane(null);
-    setShowAfternoonCounselorAdd(false);
   }, [flippedSessionId]);
 
   // Close flipped modal on Escape
@@ -682,110 +658,9 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
       .reduce((sum, s) => sum + s.enrolledCoupleIds.length, 0);
   }, [scopedSessions]);
 
-  // Scoped active counselors for the PMOC Hub Draggable Counselor Deck
-  const activeScopeDistrict = useMemo(() => {
-    if (activeMunicipalityId !== 'all') {
-      return muniById.get(activeMunicipalityId)?.district || null;
-    }
-    return null;
-  }, [activeMunicipalityId, muniById]);
-
-  const lentToActiveMuniMap = useMemo(() => {
-    const map = new Map<string, (typeof counselorLendings)[number]>();
-    for (const l of counselorLendings) {
-      if (activeMunicipalityId === 'all') {
-        if (isSuperAdmin || visibleMuniIdSet.has(l.toMunicipalityId)) {
-          if (!map.has(l.counselorId)) map.set(l.counselorId, l);
-        }
-      } else if (l.toMunicipalityId === activeMunicipalityId) {
-        map.set(l.counselorId, l);
-      }
-    }
-    return map;
-  }, [counselorLendings, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
-
-  const municipalDeckCounselors = useMemo(() => {
-    return counselors
-      .filter((c) => {
-        if (c.status !== 'Active') return false;
-        if (activeMunicipalityId === 'all') {
-          return isSuperAdmin
-            ? true
-            : visibleMuniIdSet.has(c.municipalityId) || lentToActiveMuniMap.has(c.id);
-        }
-        return c.municipalityId === activeMunicipalityId || lentToActiveMuniMap.has(c.id);
-      })
-      .sort((a, b) => {
-        const aLocal =
-          activeMunicipalityId === 'all' || a.municipalityId === activeMunicipalityId ? 0 : 1;
-        const bLocal =
-          activeMunicipalityId === 'all' || b.municipalityId === activeMunicipalityId ? 0 : 1;
-        if (aLocal !== bLocal) return aLocal - bLocal;
-        return a.name.localeCompare(b.name);
-      });
-  }, [counselors, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet, lentToActiveMuniMap]);
-
-  const districtDeckCounselors = useMemo(() => {
-    if (!activeScopeDistrict) return municipalDeckCounselors;
-    const districtMuniIds = new Set(
-      municipalities.filter((m) => m.district === activeScopeDistrict).map((m) => m.id)
-    );
-    return counselors
-      .filter(
-        (c) =>
-          c.status === 'Active' &&
-          (districtMuniIds.has(c.municipalityId) || lentToActiveMuniMap.has(c.id))
-      )
-      .sort((a, b) => {
-        const aRank =
-          a.municipalityId === activeMunicipalityId ? 0 : lentToActiveMuniMap.has(a.id) ? 1 : 2;
-        const bRank =
-          b.municipalityId === activeMunicipalityId ? 0 : lentToActiveMuniMap.has(b.id) ? 1 : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.name.localeCompare(b.name);
-      });
-  }, [
-    counselors,
-    municipalities,
-    activeScopeDistrict,
-    activeMunicipalityId,
-    municipalDeckCounselors,
-    lentToActiveMuniMap,
-  ]);
-
-  const deckCounselors = useMemo(() => {
-    const base =
-      includeDistrictCounselors && districtDeckCounselors.length > municipalDeckCounselors.length
-        ? districtDeckCounselors
-        : municipalDeckCounselors;
-    const q = counselorSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((c) => {
-      const mName = muniById.get(c.municipalityId)?.name || '';
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.title.toLowerCase().includes(q) ||
-        c.department.toLowerCase().includes(q) ||
-        (c.accreditationNumber || '').toLowerCase().includes(q) ||
-        mName.toLowerCase().includes(q)
-      );
-    });
-  }, [
-    includeDistrictCounselors,
-    districtDeckCounselors,
-    municipalDeckCounselors,
-    counselorSearch,
-    muniById,
-  ]);
-
   const draggingCouple = useMemo(
     () => (draggingCoupleId ? couples.find((c) => c.id === draggingCoupleId) || null : null),
     [draggingCoupleId, couples]
-  );
-
-  const draggingCounselor = useMemo(
-    () => (draggingCounselorId ? counselors.find((c) => c.id === draggingCounselorId) || null : null),
-    [draggingCounselorId, counselors]
   );
 
   // Assign couple to schedule (via drag-drop OR accessible dropdown)
@@ -841,102 +716,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     });
   };
 
-  // Assign counselor to schedule (Morning Orientation PMO or Afternoon Counseling PMC)
-  const handleAssignCounselorToSchedule = async (
-    session: PMOCSession,
-    counselorId: string,
-    preferredLane?: 'orientation' | 'counseling'
-  ) => {
-    if (!canAssignCounselorsInMunicipality(session.municipalityId)) return;
-    const counselor = counselors.find((c) => c.id === counselorId);
-    if (!counselor) return;
-    setHubNotice(null);
-
-    if (session.status === 'Cancelled') {
-      setHubNotice({
-        type: 'err',
-        text: `Schedule ${session.sessionCode} is cancelled and cannot accept counselor assignments.`,
-      });
-      return;
-    }
-
-    const team = resolveSessionTeamCounselors(session, counselors);
-    const alreadyInPmo = team.orientation.some((c) => c.id === counselor.id);
-    const alreadyInPmc = team.counseling.some((c) => c.id === counselor.id);
-    const targetLane: 'orientation' | 'counseling' =
-      preferredLane || (alreadyInPmo && !alreadyInPmc ? 'counseling' : 'orientation');
-
-    const busyKey = `${session.id}-${counselor.id}-${targetLane}`;
-    setBusyCounselorKey(busyKey);
-    const res = await assignCounselorToSession(session.id, counselor.id, targetLane);
-    setBusyCounselorKey(null);
-
-    if (!res.success) {
-      setHubNotice({
-        type: 'err',
-        text: res.error || 'Could not assign counselor to schedule.',
-      });
-      return;
-    }
-
-    const laneLabel =
-      targetLane === 'counseling' ? 'Afternoon Counseling (PMC)' : 'Morning Orientation (PMO)';
-
-    if (res.alreadyAssigned) {
-      setHubNotice({
-        type: 'ok',
-        text: `${counselor.name} is already assigned to ${laneLabel} for ${session.sessionCode}.`,
-      });
-      return;
-    }
-
-    // Check if the counselor is also scheduled in another municipality on the same date
-    const otherSession = sessions.find(
-      (s) =>
-        s.id !== session.id &&
-        s.status !== 'Cancelled' &&
-        s.date === session.date &&
-        ((s.orientationCounselorIds || []).includes(counselor.id) ||
-          (s.counselingCounselorIds || []).includes(counselor.id) ||
-          s.leadCounselorId === counselor.id)
-    );
-    const otherMuniName = otherSession
-      ? muniById.get(otherSession.municipalityId)?.name || 'another municipality'
-      : null;
-
-    setHubNotice({
-      type: 'ok',
-      text: otherMuniName
-        ? `Assigned ${counselor.name} to ${laneLabel} on ${session.sessionCode} (${session.date}). Note: also booked in ${otherMuniName} on this date.`
-        : `Assigned ${counselor.name} to ${laneLabel} on ${session.sessionCode} (${session.date}).`,
-    });
-  };
-
-  const handleRemoveCounselorFromSchedule = async (
-    session: PMOCSession,
-    counselorId: string,
-    lane: 'orientation' | 'counseling'
-  ) => {
-    if (!canAssignCounselorsInMunicipality(session.municipalityId)) return;
-    const counselor = counselors.find((c) => c.id === counselorId);
-    setBusyCounselorKey(`${session.id}-${counselorId}-${lane}`);
-    const res = await removeCounselorFromSession(session.id, counselorId, lane);
-    setBusyCounselorKey(null);
-    if (!res.success) {
-      setHubNotice({
-        type: 'err',
-        text: res.error || 'Could not remove counselor from schedule.',
-      });
-      return;
-    }
-    const laneLabel =
-      lane === 'counseling' ? 'Afternoon Counseling (PMC)' : 'Morning Orientation (PMO)';
-    setHubNotice({
-      type: 'ok',
-      text: `Removed ${counselor?.name || 'counselor'} from ${laneLabel} on ${session.sessionCode}.`,
-    });
-  };
-
   // Move enrolled couple into Afternoon Counseling (PMC) via drag-and-drop or button
   const handleMoveCoupleToAfternoonPmc = async (cp: CoupleRecord) => {
     if (!canMoveCouplesToPmcInMuni(cp.municipalityId)) return;
@@ -989,10 +768,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     ? muniById.get(flippedSession.municipalityId) || null
     : null;
 
-  const flippedSessionTeam = flippedSession
-    ? resolveSessionTeamCounselors(flippedSession, counselors)
-    : { orientation: [], counseling: [] };
-
   const flippedEnrolledCouples = useMemo(() => {
     if (!flippedSession) return [];
     const byId = new Map(couples.map((c) => [c.id, c]));
@@ -1025,65 +800,15 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     if (!flippedSession) return false;
     return (
       flippedAfternoonPmcCouples.length > 0 ||
-      flippedSessionTeam.counseling.length > 0 ||
-      flippedSession.track.includes('Counseling') ||
-      showAfternoonCounselorAdd
+      flippedSession.track.includes('Counseling')
     );
-  }, [
-    flippedSession,
-    flippedAfternoonPmcCouples.length,
-    flippedSessionTeam.counseling.length,
-    showAfternoonCounselorAdd,
-  ]);
-
-  const flippedAvailableCounselorsPool = useMemo(() => {
-    if (!flippedSession) return [];
-    const sessionMuni = muniById.get(flippedSession.municipalityId);
-    const districtMuniIds = sessionMuni
-      ? new Set(
-          municipalities
-            .filter((m) => m.district === sessionMuni.district)
-            .map((m) => m.id)
-        )
-      : new Set([flippedSession.municipalityId]);
-    const lentIdsForSessionMuni = new Set(
-      counselorLendings
-        .filter((l) => l.toMunicipalityId === flippedSession.municipalityId)
-        .map((l) => l.counselorId)
-    );
-
-    return counselors
-      .filter(
-        (c) =>
-          c.status === 'Active' &&
-          (districtMuniIds.has(c.municipalityId) || lentIdsForSessionMuni.has(c.id))
-      )
-      .sort((a, b) => {
-        const aRank =
-          a.municipalityId === flippedSession.municipalityId
-            ? 0
-            : lentIdsForSessionMuni.has(a.id)
-            ? 1
-            : 2;
-        const bRank =
-          b.municipalityId === flippedSession.municipalityId
-            ? 0
-            : lentIdsForSessionMuni.has(b.id)
-            ? 1
-            : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.name.localeCompare(b.name);
-      });
-  }, [flippedSession, counselors, municipalities, muniById, counselorLendings]);
+  }, [flippedSession, flippedAfternoonPmcCouples.length]);
 
   const flippedCanOperateCouples = flippedSession
     ? canOperateCouplesInMuni(flippedSession.municipalityId)
     : false;
   const flippedCanMovePmc = flippedSession
     ? canMoveCouplesToPmcInMuni(flippedSession.municipalityId)
-    : false;
-  const flippedCanManageCounselors = flippedSession
-    ? canAssignCounselorsInMunicipality(flippedSession.municipalityId)
     : false;
 
   const flippedUnconfirmedPmoCount = flippedEnrolledCouples.filter(
@@ -1632,6 +1357,27 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {activeMunicipalityId === 'all' && filterableMunicipalities.length > 1 && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs">
+                <Building2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <select
+                  aria-label="Filter PMOC Hub by municipality"
+                  value={selectedMuniFilter}
+                  onChange={(e) => setSelectedMuniFilter(e.target.value)}
+                  className="bg-transparent text-slate-800 font-semibold focus:outline-none cursor-pointer max-w-[180px]"
+                >
+                  <option value="all">
+                    All Municipalities ({filterableMunicipalities.length})
+                  </option>
+                  {filterableMunicipalities.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 whitespace-nowrap"
               title="Auto-syncs every 12 seconds so newly completed Part 2 couples arrive automatically"
@@ -1717,26 +1463,27 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
         </div>
       </div>
 
-      {/* District Supervisor Read-Only + Cross-LGU Counselor Assignment Banner */}
-      {isEffectiveDistrictSupervisor &&
-        (activeMunicipalityId === 'all' || !canOperateCouplesInMuni(activeMunicipalityId)) && (
-          <div className="no-print rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-950 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <strong className="font-semibold">
-                {isTempDistrictSupervisor
-                  ? 'Temporary District Supervisor Mode:'
-                  : 'District Supervisor Mode:'}
-              </strong>{' '}
-              Viewing{' '}
-              <span className="font-semibold">
-                {activeMunicipalityId === 'all'
-                  ? 'all municipalities in your assigned district'
-                  : muniById.get(activeMunicipalityId)?.name || 'this municipality'}
-              </span>{' '}
-              in read-only mode for couples, attendance, and certificate printing, with active cross-municipality counselor assignment.
-            </div>
+      {/* Supervisory / Managerial View-Only Banner */}
+      {(isViewOnly || (isEffectiveDistrictSupervisor && (effectiveMuniFilterId === 'all' || !canOperateCouplesInMuni(effectiveMuniFilterId)))) && (
+        <div className="no-print rounded-xl border border-slate-200 bg-slate-100 px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong className="font-semibold text-slate-900">
+              {isTempDistrictSupervisor
+                ? 'Temporary District Supervisor Mode (View-Only):'
+                : isEffectiveDistrictSupervisor
+                ? 'District Supervisor Mode (View-Only):'
+                : 'View-Only Mode:'}
+            </strong>{' '}
+            Inspecting{' '}
+            <span className="font-semibold text-slate-900">
+              {effectiveMuniFilterId === 'all'
+                ? 'all municipalities in your assigned jurisdiction'
+                : muniById.get(effectiveMuniFilterId)?.name || 'this municipality'}
+            </span>
+            . Couple scheduling, attendance confirmation, editing, and certificate printing are reserved for Municipal Encoders and Assistants.
           </div>
-        )}
+        </div>
+      )}
 
       {/* Status Notice Banner */}
       {hubNotice && (
@@ -1802,127 +1549,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
           </div>
         </div>
       )}
-
-      {/* PARTNER COUNSELORS CARD DECK (DRAGGABLE ONTO SCHEDULE CARDS) */}
-      <section className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <UserCheck className="w-4 h-4 text-sky-700 shrink-0" />
-              <span>Partner Counselors</span>
-              <span className="font-mono-tabular text-xs font-semibold text-slate-500">
-                ({deckCounselors.length})
-              </span>
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {canDragDeckCounselors
-                ? isEffectiveDistrictSupervisor
-                  ? 'Drag any counselor from your district onto a schedule card in Column 2 to assign them to Morning Orientation (PMO) or Afternoon Counseling (PMC).'
-                  : 'Drag any counselor card onto a schedule card in Column 2 to assign them to Morning Orientation (PMO) or Afternoon Counseling (PMC).'
-                : 'Active partner counselors in this municipal scope. Municipal Encoders and District Supervisors manage counselor assignments.'}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {districtDeckCounselors.length > municipalDeckCounselors.length && (
-              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={includeDistrictCounselors}
-                  onChange={(e) => setIncludeDistrictCounselors(e.target.checked)}
-                  className="accent-slate-900"
-                />
-                <span>Include District Counselors</span>
-              </label>
-            )}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={counselorSearch}
-                onChange={(e) => setCounselorSearch(e.target.value)}
-                placeholder="Filter counselors..."
-                className="w-44 pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="p-3">
-          {deckCounselors.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-500">
-              {municipalDeckCounselors.length === 0
-                ? 'No active counselors registered in this municipal scope yet.'
-                : 'No counselors match your filter.'}
-            </p>
-          ) : (
-            <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
-              {deckCounselors.map((c) => {
-                const isDraggingThis = draggingCounselorId === c.id;
-                const cMuni = muniById.get(c.municipalityId);
-                const lentRec = lentToActiveMuniMap.get(c.id);
-                const isLentHere =
-                  Boolean(lentRec) &&
-                  (activeMunicipalityId === 'all' || c.municipalityId !== activeMunicipalityId);
-                const isGuest =
-                  activeMunicipalityId !== 'all' &&
-                  c.municipalityId !== activeMunicipalityId &&
-                  !isLentHere;
-
-                return (
-                  <div
-                    key={c.id}
-                    draggable={canDragDeckCounselors}
-                    onDragStart={(e) => {
-                      if (!canDragDeckCounselors) return;
-                      e.dataTransfer.setData('text/plain', `counselor:${c.id}`);
-                      e.dataTransfer.effectAllowed = 'copyMove';
-                      setDraggingCoupleId(null);
-                      setDraggingCounselorId(c.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingCounselorId(null);
-                      setDragOverSessionId(null);
-                      setDragOverCounselorTarget(null);
-                    }}
-                    className={`w-56 shrink-0 rounded-xl border p-2.5 bg-white transition flex items-center gap-2.5 select-none ${
-                      isDraggingThis
-                        ? 'opacity-50 border-sky-500 bg-sky-50/40'
-                        : canDragDeckCounselors
-                        ? 'border-slate-200 hover:border-sky-400 cursor-grab active:cursor-grabbing'
-                        : 'border-slate-200'
-                    }`}
-                  >
-                    <CounselorFaceFrame counselor={c} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-1">
-                        <p className="text-xs font-bold text-slate-900 truncate leading-snug">
-                          {c.name}
-                        </p>
-                        {canDragDeckCounselors && (
-                          <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                        )}
-                      </div>
-                      <p className="text-[10.5px] text-slate-600 truncate">
-                        {c.title} · {c.department}
-                      </p>
-                      <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
-                        {c.accreditationNumber || c.accreditationLevel}
-                        {isGuest && cMuni ? ` · ${cMuni.name}` : ''}
-                      </p>
-                      {isLentHere && cMuni && (
-                        <p className="text-[10px] font-semibold text-sky-700 truncate">
-                          Lent from {cMuni.name}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
 
       {/* Native Mobile 3-Lane Switcher (< lg) so phone users switch cleanly between Queue, Schedules, and Print */}
       <div
@@ -2048,7 +1674,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                       if (!canOperateThisCouple || hasConflict) return;
                       e.dataTransfer.setData('text/plain', `couple:${cp.id}`);
                       e.dataTransfer.effectAllowed = 'move';
-                      setDraggingCounselorId(null);
                       setDraggingCoupleId(cp.id);
                     }}
                     onDragEnd={() => {
@@ -2253,7 +1878,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
             ) : (
               col2Sessions.map((session) => {
                 const muni = muniById.get(session.municipalityId) || null;
-                const team = resolveSessionTeamCounselors(session, counselors);
                 const evalInfo = sessionArchiveEvalMap.get(session.id);
                 const enrolledList =
                   evalInfo?.enrolledCouples ||
@@ -2275,18 +1899,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                   draggingCouple!.municipalityId === session.municipalityId;
                 const isIncompatibleCoupleDrag =
                   Boolean(draggingCouple) && !isCompatibleCoupleDrag;
-                const canCounselorDropOnSession = canAssignCounselorsInMunicipality(
-                  session.municipalityId
-                );
                 const canCoupleDropOnSession = canOperateCouplesInMuni(session.municipalityId);
-                const isCounselorDragTarget =
-                  Boolean(draggingCounselor) && canCounselorDropOnSession && !isCancelled;
-                const isOverPmoLane =
-                  dragOverCounselorTarget?.sessionId === session.id &&
-                  dragOverCounselorTarget.lane === 'orientation';
-                const isOverPmcLane =
-                  dragOverCounselorTarget?.sessionId === session.id &&
-                  dragOverCounselorTarget.lane === 'counseling';
 
                 return (
                   <div
@@ -2302,14 +1915,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                     }}
                     onDragOver={(e) => {
                       if (isCancelled) return;
-                      if (isCounselorDragTarget) {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'copy';
-                        if (dragOverSessionId !== session.id) {
-                          setDragOverSessionId(session.id);
-                        }
-                        return;
-                      }
                       if (!canCoupleDropOnSession) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = isCompatibleCoupleDrag ? 'move' : 'none';
@@ -2322,26 +1927,12 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         if (dragOverSessionId === session.id) {
                           setDragOverSessionId(null);
                         }
-                        if (dragOverCounselorTarget?.sessionId === session.id) {
-                          setDragOverCounselorTarget(null);
-                        }
                       }
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
                       setDragOverSessionId(null);
-                      setDragOverCounselorTarget(null);
                       const raw = e.dataTransfer.getData('text/plain') || '';
-                      if (raw.startsWith('counselor:') || draggingCounselorId) {
-                        const cid = raw.startsWith('counselor:')
-                          ? raw.slice('counselor:'.length)
-                          : draggingCounselorId || '';
-                        setDraggingCounselorId(null);
-                        if (cid) {
-                          void handleAssignCounselorToSchedule(session, cid);
-                        }
-                        return;
-                      }
                       const coupleId = raw.startsWith('couple:')
                         ? raw.slice('couple:'.length)
                         : raw || draggingCoupleId || '';
@@ -2355,10 +1946,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         ? 'border-emerald-600 ring-2 ring-emerald-500/30 bg-emerald-50/50'
                         : isDragOver && isIncompatibleCoupleDrag
                         ? 'border-rose-400 ring-2 ring-rose-400/20 bg-rose-50/40'
-                        : isDragOver && isCounselorDragTarget
-                        ? 'border-sky-600 ring-2 ring-sky-500/30 bg-sky-50/40'
-                        : isCounselorDragTarget
-                        ? 'border-sky-300 border-dashed bg-sky-50/15'
                         : isCompatibleCoupleDrag
                         ? 'border-emerald-300 border-dashed bg-emerald-50/20'
                         : isCancelled
@@ -2463,93 +2050,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                       </div>
                     </div>
 
-                    {(team.orientation.length > 0 || team.counseling.length > 0) && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="pt-0.5"
-                      >
-                        <SessionCounselorMovingStrip
-                          orientationCounselors={team.orientation}
-                          counselingCounselors={team.counseling}
-                        />
-                      </div>
-                    )}
-
-                    {/* Direct Morning PMO / Afternoon PMC Drop Targets when dragging a Counselor */}
-                    {isCounselorDragTarget && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="grid grid-cols-2 gap-1.5 pt-1"
-                      >
-                        <div
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            e.dataTransfer.dropEffect = 'copy';
-                            setDragOverSessionId(session.id);
-                            setDragOverCounselorTarget({
-                              sessionId: session.id,
-                              lane: 'orientation',
-                            });
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setDragOverSessionId(null);
-                            setDragOverCounselorTarget(null);
-                            const raw = e.dataTransfer.getData('text/plain') || '';
-                            const cid = raw.startsWith('counselor:')
-                              ? raw.slice('counselor:'.length)
-                              : draggingCounselorId || '';
-                            setDraggingCounselorId(null);
-                            if (cid) {
-                              void handleAssignCounselorToSchedule(session, cid, 'orientation');
-                            }
-                          }}
-                          className={`rounded-lg border border-dashed px-2 py-2 text-center text-[10.5px] font-semibold transition ${
-                            isOverPmoLane
-                              ? 'border-emerald-600 bg-emerald-100 text-emerald-950'
-                              : 'border-emerald-300 bg-emerald-50/70 text-emerald-800'
-                          }`}
-                        >
-                          Drop → Morning (PMO)
-                        </div>
-                        <div
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            e.dataTransfer.dropEffect = 'copy';
-                            setDragOverSessionId(session.id);
-                            setDragOverCounselorTarget({
-                              sessionId: session.id,
-                              lane: 'counseling',
-                            });
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setDragOverSessionId(null);
-                            setDragOverCounselorTarget(null);
-                            const raw = e.dataTransfer.getData('text/plain') || '';
-                            const cid = raw.startsWith('counselor:')
-                              ? raw.slice('counselor:'.length)
-                              : draggingCounselorId || '';
-                            setDraggingCounselorId(null);
-                            if (cid) {
-                              void handleAssignCounselorToSchedule(session, cid, 'counseling');
-                            }
-                          }}
-                          className={`rounded-lg border border-dashed px-2 py-2 text-center text-[10.5px] font-semibold transition ${
-                            isOverPmcLane
-                              ? 'border-sky-600 bg-sky-100 text-sky-950'
-                              : 'border-sky-300 bg-sky-50/70 text-sky-800'
-                          }`}
-                        >
-                          Drop → Afternoon (PMC)
-                        </div>
-                      </div>
-                    )}
-
                     <div className="flex items-center justify-between pt-1 text-[11px] font-semibold text-emerald-800">
                       <span>
                         {isDragOver && isCompatibleCoupleDrag
@@ -2558,9 +2058,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                           ? isFull
                             ? 'Session is full'
                             : 'Different municipality'
-                          : isCounselorDragTarget
-                          ? `Drop ${draggingCounselor?.name || 'counselor'} onto Morning or Afternoon`
-                          : 'Click to open full schedule & counselors'}
+                          : 'Click to open full schedule & attendees'}
                       </span>
                       <RotateCw className="w-3.5 h-3.5 shrink-0" />
                     </div>
@@ -2858,10 +2356,9 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 </div>
               </div>
 
-              {/* Big Card 2-Column Split Body: Left = Couples (Morning + Afternoon) | Right = Counselor List */}
-              <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-                {/* LEFT MAIN COLUMN: MORNING ORIENTATION & AFTERNOON COUNSELING COUPLES */}
-                <div className="lg:col-span-8 overflow-y-auto p-6 space-y-6">
+              {/* Big Card Full-Width Couples Body (Morning Orientation + Afternoon Counseling) */}
+              <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                <div className="flex-1 overflow-y-auto p-6 space-y-6">
                   {/* EXACT-TIME ATTENDANCE LOCK STATUS BANNER (PMO & PMC) */}
                   <div
                     className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
@@ -3623,331 +3120,6 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                     )}
                   </div>
                 </div>
-
-                {/* RIGHT SIDE COLUMN: ASSIGNED COUNSELOR LIST (DIVIDED BY AFTERNOON IF THERE IS ONE) */}
-                <aside className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50/60 overflow-y-auto p-5 space-y-5">
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                        <UserCheck className="w-4 h-4 text-sky-700 shrink-0" />
-                        <span>Assigned Counselors</span>
-                      </h3>
-                      <p className="text-[11px] text-slate-500">
-                        {flippedHasAfternoonSection
-                          ? 'Divided into Morning Orientation & Afternoon Counseling'
-                          : 'Morning Orientation (PMO) counselor roster'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* MORNING ORIENTATION (PMO) COUNSELORS */}
-                  <div
-                    onDragOver={(e) => {
-                      if (!flippedCanManageCounselors || !draggingModalCounselorId) return;
-                      e.preventDefault();
-                      setDragOverCounselorSidebarLane('orientation');
-                    }}
-                    onDragLeave={() =>
-                      setDragOverCounselorSidebarLane((curr) =>
-                        curr === 'orientation' ? null : curr
-                      )
-                    }
-                    onDrop={(e) => {
-                      if (!flippedCanManageCounselors) return;
-                      e.preventDefault();
-                      setDragOverCounselorSidebarLane(null);
-                      const cid = draggingModalCounselorId;
-                      setDraggingModalCounselorId(null);
-                      if (cid) {
-                        void handleAssignCounselorToSchedule(
-                          flippedSession,
-                          cid,
-                          'orientation'
-                        );
-                      }
-                    }}
-                    className={`space-y-2.5 rounded-xl transition ${
-                      dragOverCounselorSidebarLane === 'orientation'
-                        ? 'p-2.5 border border-dashed border-emerald-500 bg-emerald-50/50'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-emerald-900">
-                        Morning Orientation (PMO)
-                      </p>
-                      <span
-                        className={`font-mono-tabular text-[11px] font-bold ${
-                          flippedSessionTeam.orientation.length >= 2
-                            ? 'text-emerald-700'
-                            : 'text-amber-700'
-                        }`}
-                      >
-                        {flippedSessionTeam.orientation.length}/2+
-                      </span>
-                    </div>
-
-                    {flippedSessionTeam.orientation.length === 0 ? (
-                      <div className="p-3.5 rounded-xl border border-dashed border-slate-300 bg-white text-center text-[11px] text-slate-500">
-                        No Morning Orientation counselors assigned yet.
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {flippedSessionTeam.orientation.map((c) => {
-                          const isBusy =
-                            busyCounselorKey === `${flippedSession.id}-${c.id}-orientation`;
-                          return (
-                            <div
-                              key={`pmo-${c.id}`}
-                              draggable={flippedCanManageCounselors}
-                              onDragStart={() => setDraggingModalCounselorId(c.id)}
-                              onDragEnd={() => {
-                                setDraggingModalCounselorId(null);
-                                setDragOverCounselorSidebarLane(null);
-                              }}
-                              className={`bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 ${
-                                flippedCanManageCounselors
-                                  ? 'hover:border-slate-300 cursor-grab active:cursor-grabbing'
-                                  : ''
-                              }`}
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <CounselorFaceFrame counselor={c} size="sm" />
-                                <div className="min-w-0">
-                                  <p className="text-xs font-bold text-slate-900 truncate">
-                                    {c.name}
-                                  </p>
-                                  <p className="text-[10.5px] text-slate-500 truncate">
-                                    {c.title} · {c.department}
-                                  </p>
-                                  {c.accreditationNumber && (
-                                    <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
-                                      Accred. {c.accreditationNumber}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              {flippedCanManageCounselors && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleRemoveCounselorFromSchedule(
-                                      flippedSession,
-                                      c.id,
-                                      'orientation'
-                                    )
-                                  }
-                                  className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer shrink-0 disabled:opacity-40"
-                                  title="Remove from Morning Orientation"
-                                  aria-label={`Remove ${c.name} from Morning Orientation`}
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {flippedCanManageCounselors && (
-                      <select
-                        aria-label="Add Morning Orientation counselor"
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            void handleAssignCounselorToSchedule(
-                              flippedSession,
-                              e.target.value,
-                              'orientation'
-                            );
-                          }
-                        }}
-                        className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-700 font-medium cursor-pointer"
-                      >
-                        <option value="">+ Add Morning (PMO) counselor...</option>
-                        {flippedAvailableCounselorsPool
-                          .filter(
-                            (c) => !flippedSessionTeam.orientation.some((x) => x.id === c.id)
-                          )
-                          .map((c) => {
-                            const cMuni = muniById.get(c.municipalityId);
-                            const isGuest = c.municipalityId !== flippedSession.municipalityId;
-                            return (
-                              <option key={c.id} value={c.id}>
-                                {c.name} · {c.department}
-                                {isGuest && cMuni ? ` (${cMuni.name})` : ''}
-                              </option>
-                            );
-                          })}
-                      </select>
-                    )}
-                  </div>
-
-                  {/* AFTERNOON COUNSELING (PMC) COUNSELORS — DIVIDED WHEN AN AFTERNOON SESSION EXISTS */}
-                  {flippedHasAfternoonSection ? (
-                    <div
-                      onDragOver={(e) => {
-                        if (!flippedCanManageCounselors || !draggingModalCounselorId) return;
-                        e.preventDefault();
-                        setDragOverCounselorSidebarLane('counseling');
-                      }}
-                      onDragLeave={() =>
-                        setDragOverCounselorSidebarLane((curr) =>
-                          curr === 'counseling' ? null : curr
-                        )
-                      }
-                      onDrop={(e) => {
-                        if (!flippedCanManageCounselors) return;
-                        e.preventDefault();
-                        setDragOverCounselorSidebarLane(null);
-                        const cid = draggingModalCounselorId;
-                        setDraggingModalCounselorId(null);
-                        if (cid) {
-                          void handleAssignCounselorToSchedule(
-                            flippedSession,
-                            cid,
-                            'counseling'
-                          );
-                        }
-                      }}
-                      className={`pt-5 border-t border-slate-200 space-y-2.5 transition ${
-                        dragOverCounselorSidebarLane === 'counseling'
-                          ? 'p-2.5 rounded-xl border border-dashed border-sky-500 bg-sky-50/60'
-                          : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold text-sky-900">
-                          Afternoon Counseling (PMC)
-                        </p>
-                        <span
-                          className={`font-mono-tabular text-[11px] font-bold ${
-                            flippedSessionTeam.counseling.length >= 1
-                              ? 'text-sky-700'
-                              : 'text-amber-700'
-                          }`}
-                        >
-                          {flippedSessionTeam.counseling.length}/1+
-                        </span>
-                      </div>
-
-                      {flippedSessionTeam.counseling.length === 0 ? (
-                        <div className="p-3.5 rounded-xl border border-dashed border-sky-300 bg-white text-center text-[11px] text-slate-500">
-                          No Afternoon Counseling counselors assigned yet.
-                          {flippedCanManageCounselors
-                            ? ' Drag a Morning counselor here or select one below.'
-                            : ''}
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {flippedSessionTeam.counseling.map((c) => {
-                            const isBusy =
-                              busyCounselorKey === `${flippedSession.id}-${c.id}-counseling`;
-                            return (
-                              <div
-                                key={`pmc-${c.id}`}
-                                draggable={flippedCanManageCounselors}
-                                onDragStart={() => setDraggingModalCounselorId(c.id)}
-                                onDragEnd={() => {
-                                  setDraggingModalCounselorId(null);
-                                  setDragOverCounselorSidebarLane(null);
-                                }}
-                                className={`bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 ${
-                                  flippedCanManageCounselors
-                                    ? 'hover:border-slate-300 cursor-grab active:cursor-grabbing'
-                                    : ''
-                                }`}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <CounselorFaceFrame counselor={c} size="sm" />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-bold text-slate-900 truncate">
-                                      {c.name}
-                                    </p>
-                                    <p className="text-[10.5px] text-slate-500 truncate">
-                                      {c.title} · {c.department}
-                                    </p>
-                                    {c.accreditationNumber && (
-                                      <p className="text-[10px] font-mono-tabular text-slate-500 truncate">
-                                        Accred. {c.accreditationNumber}
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                                {flippedCanManageCounselors && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() =>
-                                      void handleRemoveCounselorFromSchedule(
-                                        flippedSession,
-                                        c.id,
-                                        'counseling'
-                                      )
-                                    }
-                                    className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer shrink-0 disabled:opacity-40"
-                                    title="Remove from Afternoon Counseling"
-                                    aria-label={`Remove ${c.name} from Afternoon Counseling`}
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {flippedCanManageCounselors && (
-                        <select
-                          aria-label="Add Afternoon Counseling counselor"
-                          value=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              void handleAssignCounselorToSchedule(
-                                flippedSession,
-                                e.target.value,
-                                'counseling'
-                              );
-                            }
-                          }}
-                          className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-700 font-medium cursor-pointer"
-                        >
-                          <option value="">+ Add Afternoon (PMC) counselor...</option>
-                          {flippedAvailableCounselorsPool
-                            .filter(
-                              (c) => !flippedSessionTeam.counseling.some((x) => x.id === c.id)
-                            )
-                            .map((c) => {
-                              const cMuni = muniById.get(c.municipalityId);
-                              const isGuest = c.municipalityId !== flippedSession.municipalityId;
-                              return (
-                                <option key={c.id} value={c.id}>
-                                  {c.name} · {c.department}
-                                  {isGuest && cMuni ? ` (${cMuni.name})` : ''}
-                                </option>
-                              );
-                            })}
-                        </select>
-                      )}
-                    </div>
-                  ) : (
-                    flippedCanManageCounselors && (
-                      <div className="pt-4 border-t border-slate-200">
-                        <button
-                          type="button"
-                          onClick={() => setShowAfternoonCounselorAdd(true)}
-                          className="w-full px-3 py-2 border border-dashed border-slate-300 hover:border-sky-400 bg-white text-slate-700 hover:text-sky-900 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Add Afternoon Counseling Counselor</span>
-                        </button>
-                      </div>
-                    )
-                  )}
-                </aside>
               </div>
 
               {/* Big Card Footer */}

@@ -3928,12 +3928,20 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // Enforce kind permission:
     // - Encoders can create LGU No-Work, RP Lecture, AHYD Lecture, and Municipal Other Events
+    // - District Supervisors CANNOT plot RP or AHYD Lectures (municipal-encoder events)
     // - District Meetings & General Conferences require District Supervisor, Province Manager, or Super Admin
     if (isEncoderOnly && isSupervisorOnlyCalendarKind(input.kind)) {
       return {
         success: false,
         error:
           'Only District Supervisors, Province Managers, or Super Admins can schedule District Meetings or General Conferences.',
+      };
+    }
+    if (isSupervisorOnly && (input.kind === 'rp_lecture' || input.kind === 'ahyd_lecture')) {
+      return {
+        success: false,
+        error:
+          'RP Lectures and AHYD Lectures are municipal events plotted by Municipal Encoders.',
       };
     }
 

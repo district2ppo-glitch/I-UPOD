@@ -54,6 +54,7 @@ import {
   ShieldAlert,
   Globe,
   ClipboardCheck,
+  Building2,
 } from 'lucide-react';
 
 interface CouplesAndResolverProps {
@@ -105,24 +106,27 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     return () => window.clearInterval(id);
   }, [refreshAll, idleScreensaverActive]);
 
+  // Supervisory & Managerial roles (isViewOnly) are strictly view-only in Couple Pending
   const canOperateCouplesInMuni = (muniId: string): boolean => {
     if (isSuperAdmin) return true;
+    if (isViewOnly) return false;
     if (isMunicipalAssistant) return true; // Strictly locked to single home municipality in context
     return canOperateAsEncoderInMunicipality(muniId);
   };
 
   const canEncoderWriteInMuni = (muniId: string): boolean => {
     if (isSuperAdmin) return true;
-    if (isMunicipalAssistant) return false;
+    if (isViewOnly || isMunicipalAssistant) return false;
     return canOperateAsEncoderInMunicipality(muniId);
   };
 
   const editableMunicipalities = useMemo(() => {
     const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
     if (isSuperAdmin) return pool;
+    if (isViewOnly) return [];
     if (isMunicipalAssistant) return visibleMunicipalities;
     return pool.filter((m) => canOperateAsEncoderInMunicipality(m.id));
-  }, [isSuperAdmin, isMunicipalAssistant, municipalities, visibleMunicipalities, canOperateAsEncoderInMunicipality]);
+  }, [isSuperAdmin, isViewOnly, isMunicipalAssistant, municipalities, visibleMunicipalities, canOperateAsEncoderInMunicipality]);
 
   const canOperateActiveScope =
     activeMunicipalityId === 'all'
@@ -173,13 +177,41 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     [visibleMunicipalities]
   );
 
-  const scopedCouples = useMemo(() => {
+  // Flexible per-tab municipality filter for Supervisors, Managers, Super Admin & multi-LGU accounts
+  const [selectedMuniFilter, setSelectedMuniFilter] = useState<string>('all');
+  useEffect(() => {
+    setSelectedMuniFilter('all');
+  }, [activeMunicipalityId]);
+
+  const filterableMunicipalities = useMemo(() => {
+    const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
+    return [...pool].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isSuperAdmin, municipalities, visibleMunicipalities]);
+
+  const baseScopedCouples = useMemo(() => {
     if (activeMunicipalityId === 'all') {
       if (isSuperAdmin) return couples;
       return couples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
     }
     return couples.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const pendingCountByMuni = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of baseScopedCouples) {
+      if (!isCouplePart2Completed(c)) {
+        map.set(c.municipalityId, (map.get(c.municipalityId) || 0) + 1);
+      }
+    }
+    return map;
+  }, [baseScopedCouples]);
+
+  const scopedCouples = useMemo(() => {
+    if (activeMunicipalityId === 'all' && selectedMuniFilter !== 'all') {
+      return baseScopedCouples.filter((c) => c.municipalityId === selectedMuniFilter);
+    }
+    return baseScopedCouples;
+  }, [baseScopedCouples, activeMunicipalityId, selectedMuniFilter]);
 
   // Couples unfinished with Part 1 or Part 2 stay here; once both finish Part 2 they move to PMOC Hub
   const activeIntakeCouples = useMemo(
@@ -582,6 +614,31 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {activeMunicipalityId === 'all' && filterableMunicipalities.length > 1 && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs">
+              <Building2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+              <select
+                aria-label="Filter Couple Pending by municipality"
+                value={selectedMuniFilter}
+                onChange={(e) => setSelectedMuniFilter(e.target.value)}
+                className="bg-transparent text-slate-800 font-semibold focus:outline-none cursor-pointer max-w-[180px]"
+              >
+                <option value="all">
+                  All Municipalities ({filterableMunicipalities.length})
+                </option>
+                {filterableMunicipalities.map((m) => {
+                  const cnt = pendingCountByMuni.get(m.id) || 0;
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                      {cnt > 0 ? ` (${cnt})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           <div
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 whitespace-nowrap"
             title="Auto-syncs every 12 seconds so Groom & Bride phone submissions appear live"

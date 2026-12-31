@@ -529,6 +529,7 @@ export function canUserManageCalendarNote(
   if (user.role === 'municipal_assistant') return false;
 
   if (user.role === 'district_supervisor') {
+    if (note.kind === 'rp_lecture' || note.kind === 'ahyd_lecture') return false;
     if (note.createdByUserId === user.id) return true;
     // Supervisors can manage LGU encoder notes & lectures inside their authorized district(s), but not Manager/Super Admin entries
     if (
