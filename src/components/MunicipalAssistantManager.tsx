@@ -938,7 +938,7 @@ export const MunicipalAssistantManager: React.FC = () => {
                 <li>Create walk-in couples &amp; copy QR links</li>
                 <li>Unlock Part 2 PINs &amp; launch Office Kiosk</li>
                 <li>Assign couples &amp; confirm attendance in PMOC Hub</li>
-                <li>Print already-issued certificates &amp; view Certificates Released</li>
+                <li>Print already-issued certificates &amp; view PMOC Archive</li>
               </ul>
             </div>
             <div className="pt-2 border-t border-slate-100">

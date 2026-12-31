@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CoupleRecord, FormQuestionField, Municipality } from '../types';
+import {
+  CoupleRecord,
+  CrossLguResidentReferral,
+  FormQuestionField,
+  Municipality,
+} from '../types';
 import { ILOILO_MAP_LGUS } from '../data/iloiloMapPaths';
 import {
   blendHexWithBg,
@@ -26,6 +31,7 @@ import {
   Move,
   Search,
   Trophy,
+  UserCheck,
   Users,
   X,
   ZoomIn,
@@ -50,6 +56,8 @@ interface MunicipalityBarangayHeatmapCardProps {
   onSelectCountMode?: (mode: BarangayHeatCountMode) => void;
   /** Stacked compact layout when placed inside a narrow container */
   compact?: boolean;
+  /** Optional approved Cross-LGU residents that can be optionally layered onto this LGU's barangay heat map */
+  approvedCrossLguReferrals?: CrossLguResidentReferral[];
 }
 
 interface ViewBoxRect {
@@ -139,9 +147,11 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
   countMode: controlledMode,
   onSelectCountMode,
   compact = false,
+  approvedCrossLguReferrals = [],
 }) => {
   const [internalYear, setInternalYear] = useState<'all' | number>('all');
   const [internalMode, setInternalMode] = useState<BarangayHeatCountMode>('partners');
+  const [includeCrossLguResidents, setIncludeCrossLguResidents] = useState<boolean>(false);
   const [hoveredPsgc, setHoveredPsgc] = useState<string | null>(null);
   const [pinnedPsgc, setPinnedPsgc] = useState<string | null>(null);
   const [brgySearch, setBrgySearch] = useState('');
@@ -607,6 +617,8 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
       barangays: mapData?.barangays || [],
       selectedYear,
       selectedMonth,
+      approvedCrossLguReferrals,
+      includeApprovedCrossLgu: includeCrossLguResidents,
     });
   }, [
     couples,
@@ -617,6 +629,8 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
     mapData,
     selectedYear,
     selectedMonth,
+    approvedCrossLguReferrals,
+    includeCrossLguResidents,
   ]);
 
   const dropdownYears = useMemo(() => {
@@ -728,6 +742,12 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                 {periodLabel}
               </span>
             )}
+            {includeCrossLguResidents && heatmap.includedCrossLguCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono-tabular inline-flex items-center gap-1">
+                <UserCheck className="w-3 h-3" />
+                <span>+{heatmap.includedCrossLguCount} Cross-LGU</span>
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-slate-500">
             Seamless barangay map of {resolvedLgu.name} matching the Iloilo Login Map. Pinch,
@@ -780,6 +800,33 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
               Unique Couples
             </button>
           </div>
+
+          {heatmap.availableApprovedCrossLguCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setIncludeCrossLguResidents((v) => !v)}
+              title="Optionally layer approved Cross-LGU Residents onto this municipality's barangay heat map (does not change Provincial or Consolidated Report totals)"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                includeCrossLguResidents
+                  ? 'bg-emerald-700 border-emerald-700 text-white shadow-2xs'
+                  : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400 hover:text-emerald-800'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {includeCrossLguResidents ? 'Cross-LGU Included' : 'Include Cross-LGU'}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular leading-none ${
+                  includeCrossLguResidents
+                    ? 'bg-white/20 text-white'
+                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                }`}
+              >
+                +{heatmap.availableApprovedCrossLguCount}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1115,18 +1162,29 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                     </g>
                   </g>
 
-                  {/* Crisp 1:1 Login-Map Municipal Outer Perimeter Outline */}
+                  {/* Crisp 1:1 Reconciled Municipal Outer Perimeter Outline (white cartographic halo + dark border) */}
                   {muniPerimeterPath && (
-                    <path
-                      d={muniPerimeterPath}
-                      fill="none"
-                      stroke="#0f172a"
-                      strokeWidth={2.1}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                      className="pointer-events-none"
-                    />
+                    <g className="pointer-events-none">
+                      <path
+                        d={muniPerimeterPath}
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeOpacity={0.78}
+                        strokeWidth={3.3}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <path
+                        d={muniPerimeterPath}
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth={1.85}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </g>
                   )}
                 </svg>
               </div>

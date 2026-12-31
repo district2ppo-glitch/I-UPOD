@@ -911,5 +911,65 @@ export interface CustomReportLibraryConfig {
   updatedBy?: string;
 }
 
+export type CrossLguResidencyStatus = 'pending' | 'approved' | 'declined';
+
+export interface CrossLguResidencyDecision {
+  /** Deterministic key: `${coupleId}:${partnerRole}` */
+  id: string;
+  coupleId: string;
+  partnerRole: 'groom' | 'bride';
+  homeMunicipalityId: string;
+  status: CrossLguResidencyStatus;
+  decidedBy: string;
+  decidedById: string;
+  decidedAt: string;
+  note?: string;
+}
+
+export interface CrossLguResidentDecisionsConfig {
+  decisions: Record<string, CrossLguResidencyDecision>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+/**
+ * Privacy-safe cross-municipality resident referral surfaced to a partner's home Iloilo LGU
+ * once the couple completes their required scheduled PMOC (PMO for 26+, or PMO + PMC for <=25 / PMC-assigned).
+ */
+export interface CrossLguResidentReferral {
+  id: string; // `${coupleId}:${partnerRole}`
+  coupleId: string;
+  registrationNo: string;
+  partnerRole: 'groom' | 'bride';
+  residentName: string;
+  residentAgeOnSession: number | null;
+  residentBirthdayIso: string | null;
+  residentBarangay: string;
+  homeMunicipalityId: string;
+  homeMunicipalityName: string;
+  homeDistrict: string;
+  partnerName: string;
+  applyingMunicipalityId: string;
+  applyingMunicipalityName: string;
+  applyingDistrict: string;
+  sessionId?: string;
+  sessionCode?: string;
+  sessionDate?: string; // YYYY-MM-DD
+  pmoAttendedAt?: string;
+  pmcRequired: boolean;
+  pmcAttendedAt?: string;
+  pmoControlNumber?: string;
+  pmoVerificationHash?: string;
+  pmcControlNumber?: string;
+  pmcVerificationHash?: string;
+  completedAt: string;
+  isSandbox: boolean;
+  decisionStatus: CrossLguResidencyStatus;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+}
+
+
 
 

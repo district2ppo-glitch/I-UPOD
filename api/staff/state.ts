@@ -25,6 +25,10 @@ import {
   type EncoderAssistantVault,
 } from '../../src/utils/credentialVaultUtils.js';
 import { getUserVisibleMunicipalities } from '../../src/utils/staffScopeUtils.js';
+import {
+  computeCrossLguResidentReferrals,
+  normalizeCrossLguDecisionsConfig,
+} from '../../src/utils/crossLguReferralUtils.js';
 import type { CoupleRecord, FormTemplate, PMOCSession } from '../../src/types';
 
 function collectNonPiiFieldIds(forms: FormTemplate[]): Set<string> {
@@ -308,6 +312,16 @@ export async function GET(request: Request): Promise<Response> {
         ? customReportsRow.categories.customReportLibrary
         : null;
 
+    const crossLguRow = configs.find(
+      (r: any) =>
+        r.id === 'app_cross_lgu_residency_decisions' ||
+        r.categories?.isCrossLguResidencyDecisions
+    );
+    const crossLguResidencyDecisions = normalizeCrossLguDecisionsConfig(
+      crossLguRow?.categories,
+      crossLguRow?.updated_at
+    );
+
     // Server-side scope filtering for couples & sessions (defense-in-depth per LGU/District)
     const isProvincialFullScope =
       activeUser.role === 'super_admin' ||
@@ -452,6 +466,19 @@ export async function GET(request: Request): Promise<Response> {
         ? { [activeUser.id]: mergedEncoderVaults[activeUser.id] }
         : {};
 
+    // Compute privacy-safe Cross-LGU Resident Referrals across Iloilo municipalities
+    // strictly scoped to the home municipalities visible to the signed-in user.
+    const allCrossLguReferrals = computeCrossLguResidentReferrals({
+      couples: allCouples,
+      sessions: allSessions,
+      municipalities,
+      forms: mappedForms,
+      decisionsConfig: crossLguResidencyDecisions,
+    });
+    const scopedCrossLguReferrals = isProvincialFullScope
+      ? allCrossLguReferrals
+      : allCrossLguReferrals.filter((ref) => allowedMuniIds.has(ref.homeMunicipalityId));
+
     emitMetric('iupod.staff_state.requests', 1, { role: activeUser.role, outcome: 'success' });
     return Response.json(
       {
@@ -478,6 +505,8 @@ export async function GET(request: Request): Promise<Response> {
           calendarNotesConfig,
           reportTemplate,
           customReportLibrary,
+          crossLguReferrals: scopedCrossLguReferrals,
+          crossLguResidencyDecisions,
         },
       },
       {

@@ -121,6 +121,7 @@ export function useVisibleNavItems(): DockNavItem[] {
     visibleMunicipalities,
     activeMunicipalityId,
     liveRequests,
+    pendingCrossLguReferralCount,
   } = useIUPOD();
 
   const visibleMuniIdSet = new Set(visibleMunicipalities.map((m) => m.id));
@@ -231,8 +232,16 @@ export function useVisibleNavItems(): DockNavItem[] {
     },
     {
       id: 'certificates_released',
-      label: 'Certificates Released',
+      label: 'PMOC Archive',
       visible: true,
+      badgeCount: pendingCrossLguReferralCount > 0 ? pendingCrossLguReferralCount : undefined,
+      badgeTitle:
+        pendingCrossLguReferralCount > 0
+          ? `${pendingCrossLguReferralCount} Cross-LGU ${
+              pendingCrossLguReferralCount === 1 ? 'resident awaiting' : 'residents awaiting'
+            } residency verification`
+          : undefined,
+      badgeUrgent: pendingCrossLguReferralCount > 0,
     },
     {
       id: 'couple_qa',

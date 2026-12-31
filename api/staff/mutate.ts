@@ -1245,6 +1245,78 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
+    if (action === 'decideCrossLguResidency') {
+      // Strictly Municipal Encoder (for their authorized home municipality) & Super Admin only
+      const deny = requireRoles(actor, ['super_admin', 'municipal_encoder']);
+      if (deny) return respond({ error: deny }, 403);
+
+      const coupleId = String(payload?.coupleId || '').trim();
+      const partnerRole = payload?.partnerRole === 'bride' ? 'bride' : payload?.partnerRole === 'groom' ? 'groom' : null;
+      const homeMunicipalityId = String(payload?.homeMunicipalityId || '').trim();
+      const status =
+        payload?.status === 'approved' || payload?.status === 'declined' || payload?.status === 'pending'
+          ? payload.status
+          : null;
+      const note = typeof payload?.note === 'string' ? payload.note.trim().slice(0, 400) : undefined;
+
+      if (!coupleId || !partnerRole || !homeMunicipalityId || !status) {
+        return respond({ error: 'Invalid Cross-LGU residency verification payload.' }, 400);
+      }
+
+      if (actor.role !== 'super_admin') {
+        const scope = await getActorScope();
+        if (!isMunicipalityInScope(scope, homeMunicipalityId)) {
+          return respond(
+            { error: 'Permission denied: you can only verify residents for your assigned municipality.' },
+            403
+          );
+        }
+      }
+
+      const updatedAt = new Date().toISOString();
+      const decisionId = `${coupleId}:${partnerRole}`;
+      const { data: existingRow } = await admin
+        .from('questionnaire_configs')
+        .select('categories')
+        .eq('id', 'app_cross_lgu_residency_decisions')
+        .maybeSingle();
+
+      const existingDecisions =
+        existingRow?.categories?.decisions && typeof existingRow.categories.decisions === 'object'
+          ? { ...existingRow.categories.decisions }
+          : {};
+
+      existingDecisions[decisionId] = {
+        id: decisionId,
+        coupleId,
+        partnerRole,
+        homeMunicipalityId,
+        status,
+        decidedBy: actor.name,
+        decidedById: actor.id,
+        decidedAt: updatedAt,
+        ...(note ? { note } : {}),
+      };
+
+      const { error } = await admin.from('questionnaire_configs').upsert(
+        {
+          id: 'app_cross_lgu_residency_decisions',
+          categories: {
+            isCrossLguResidencyDecisions: true,
+            decisions: existingDecisions,
+            updatedAt,
+            updatedBy: actor.name,
+          },
+          updated_at: updatedAt,
+        },
+        { onConflict: 'id' }
+      );
+      return respond(
+        error ? { error: error.message } : { decision: existingDecisions[decisionId] },
+        error ? 500 : 200
+      );
+    }
+
     if (action === 'purgeSandboxRecords') {
       const deny = requireRoles(actor, ['super_admin']);
       if (deny) return respond({ error: deny }, 403);

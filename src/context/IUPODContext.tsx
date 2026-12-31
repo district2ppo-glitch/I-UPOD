@@ -13,6 +13,9 @@ import {
   CertificateSignatorySnapshot,
   CertificateType,
   ConsolidatedReportTemplate,
+  CrossLguResidencyStatus,
+  CrossLguResidentDecisionsConfig,
+  CrossLguResidentReferral,
   CustomReportLibraryConfig,
   Counselor,
   CounselorLendingRecord,
@@ -46,6 +49,7 @@ import {
   resolveInitialCertificateSignatories,
 } from '../utils/certificateLayout';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
+import { computeCrossLguResidentReferrals } from '../utils/crossLguReferralUtils';
 import {
   DEFAULT_CERTIFICATE_DESIGN,
   DEFAULT_RECOMMENDED_SANDBOX_DAYS,
@@ -70,6 +74,7 @@ import {
   upsertCalendarNotesConfigRemote,
   upsertReportTemplateRemote,
   upsertCustomReportLibraryRemote,
+  saveCrossLguResidencyDecisionRemote,
   upsertCounselorRemote,
   upsertCoupleRemote,
   upsertDelegationConfigRemote,
@@ -428,6 +433,13 @@ interface IUPODContextValue {
   saveCustomReportLibrary: (
     library: CustomReportLibraryConfig
   ) => Promise<{ success: boolean; error?: string }>;
+  crossLguReferrals: CrossLguResidentReferral[];
+  pendingCrossLguReferralCount: number;
+  decideCrossLguResidency: (
+    referral: Pick<CrossLguResidentReferral, 'coupleId' | 'partnerRole' | 'homeMunicipalityId'>,
+    status: CrossLguResidencyStatus,
+    note?: string
+  ) => Promise<{ success: boolean; error?: string }>;
   almanacVersion: number;
   almanacSyncedAt: string | null;
   saveAlmanacRepository: (
@@ -732,6 +744,11 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     useState<ConsolidatedReportTemplate | null>(null);
   const [customReportLibrary, setCustomReportLibrary] =
     useState<CustomReportLibraryConfig | null>(null);
+  const [remoteCrossLguReferrals, setRemoteCrossLguReferrals] = useState<
+    CrossLguResidentReferral[] | null
+  >(null);
+  const [crossLguDecisionsConfig, setCrossLguDecisionsConfig] =
+    useState<CrossLguResidentDecisionsConfig | null>(null);
   const [publicTodayBirthdays, setPublicTodayBirthdays] = useState<PublicBirthdayHighlight[]>([]);
   const [userThemeId, setUserThemeIdState] = useState<string>('ocean');
 
@@ -926,6 +943,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setCalendarNotes(cnc?.notes || []);
             setConsolidatedReportTemplate(res.data.reportTemplate ?? null);
             setCustomReportLibrary(res.data.customReportLibrary ?? null);
+            setRemoteCrossLguReferrals(res.data.crossLguReferrals ?? null);
+            setCrossLguDecisionsConfig(res.data.crossLguResidencyDecisions ?? null);
             setSuperAdminIconUrl(res.data.superAdminIconUrl);
             if (res.data.publicDashboardConfig) {
               setPublicDashboardConfig(res.data.publicDashboardConfig);
@@ -2110,6 +2129,58 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const src = allBenchmarkSessions || allSessions;
     return src.filter((s) => Boolean(s.isSandbox) === isEffectiveSandboxMode);
   }, [allBenchmarkSessions, allSessions, isEffectiveSandboxMode]);
+
+  // Privacy-safe Cross-LGU Resident Referrals (isolated strictly by Live vs Sandbox mode)
+  const crossLguReferrals = useMemo<CrossLguResidentReferral[]>(() => {
+    const base =
+      remoteCrossLguReferrals !== null
+        ? remoteCrossLguReferrals
+        : computeCrossLguResidentReferrals({
+            couples: allCouples,
+            sessions: allSessions,
+            municipalities,
+            forms,
+            decisionsConfig: crossLguDecisionsConfig,
+          });
+    const decisionMap = crossLguDecisionsConfig?.decisions || {};
+    return base
+      .filter((ref) => Boolean(ref.isSandbox) === isEffectiveSandboxMode)
+      .map((ref) => {
+        const liveDec = decisionMap[ref.id];
+        if (!liveDec) return ref;
+        return {
+          ...ref,
+          decisionStatus: liveDec.status,
+          decidedBy: liveDec.decidedBy,
+          decidedAt: liveDec.decidedAt,
+          decisionNote: liveDec.note,
+        };
+      });
+  }, [
+    remoteCrossLguReferrals,
+    allCouples,
+    allSessions,
+    municipalities,
+    forms,
+    crossLguDecisionsConfig,
+    isEffectiveSandboxMode,
+  ]);
+
+  // Pending Cross-LGU resident verifications in active scope (drives live badge on PMOC Archive tab)
+  const pendingCrossLguReferralCount = useMemo(() => {
+    if (!currentUser) return 0;
+    const isApprover =
+      currentUser.role === 'super_admin' || currentUser.role === 'municipal_encoder';
+    if (!isApprover) return 0;
+    const visIds = new Set(visibleMunicipalities.map((m) => m.id));
+    return crossLguReferrals.filter((r) => {
+      if (r.decisionStatus !== 'pending') return false;
+      if (activeMunicipalityId !== 'all') {
+        return r.homeMunicipalityId === activeMunicipalityId;
+      }
+      return currentUser.role === 'super_admin' || visIds.has(r.homeMunicipalityId);
+    }).length;
+  }, [currentUser, crossLguReferrals, activeMunicipalityId, visibleMunicipalities]);
 
   // Strict municipality isolation for Assistant Encoders: expose ONLY their directly assigned municipality(ies) across the entire app
   const assistantAllowedMuniIdSet = useMemo(() => {
@@ -7088,6 +7159,72 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const res = await upsertCustomReportLibraryRemote(nextLib);
           if (res.error) return { success: false, error: res.error };
           setCustomReportLibrary(nextLib);
+          return { success: true };
+        },
+        crossLguReferrals,
+        pendingCrossLguReferralCount,
+        decideCrossLguResidency: async (
+          referral: Pick<CrossLguResidentReferral, 'coupleId' | 'partnerRole' | 'homeMunicipalityId'>,
+          status: CrossLguResidencyStatus,
+          note?: string
+        ) => {
+          if (!currentUser) return { success: false, error: 'Not signed in.' };
+          const allowed =
+            currentUser.role === 'super_admin' ||
+            (currentUser.role === 'municipal_encoder' &&
+              canOperateAsEncoderInMunicipality(referral.homeMunicipalityId));
+          if (!allowed) {
+            return {
+              success: false,
+              error: 'Only the Municipal Encoder (or Super Admin) can approve or decline resident verifications.',
+            };
+          }
+          const res = await saveCrossLguResidencyDecisionRemote({
+            coupleId: referral.coupleId,
+            partnerRole: referral.partnerRole,
+            homeMunicipalityId: referral.homeMunicipalityId,
+            status,
+            note,
+            actorName: currentUser.name,
+            actorId: currentUser.id,
+          });
+          if (res.error) return { success: false, error: res.error };
+          const nowIso = res.decision?.decidedAt || new Date().toISOString();
+          const decisionId = `${referral.coupleId}:${referral.partnerRole}`;
+          const savedDecision = res.decision || {
+            id: decisionId,
+            coupleId: referral.coupleId,
+            partnerRole: referral.partnerRole,
+            homeMunicipalityId: referral.homeMunicipalityId,
+            status,
+            decidedBy: currentUser.name,
+            decidedById: currentUser.id,
+            decidedAt: nowIso,
+            ...(note?.trim() ? { note: note.trim() } : {}),
+          };
+          setCrossLguDecisionsConfig((prev) => ({
+            decisions: {
+              ...(prev?.decisions || {}),
+              [decisionId]: savedDecision,
+            },
+            updatedAt: nowIso,
+            updatedBy: currentUser.name,
+          }));
+          setRemoteCrossLguReferrals((prev) =>
+            prev
+              ? prev.map((r) =>
+                  r.id === decisionId
+                    ? {
+                        ...r,
+                        decisionStatus: savedDecision.status,
+                        decidedBy: savedDecision.decidedBy,
+                        decidedAt: savedDecision.decidedAt,
+                        decisionNote: savedDecision.note,
+                      }
+                    : r
+                )
+              : prev
+          );
           return { success: true };
         },
       }}

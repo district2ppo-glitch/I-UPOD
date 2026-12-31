@@ -24,6 +24,10 @@ import {
   CalendarNotesConfig,
   CertificateDesign,
   ConsolidatedReportTemplate,
+  CrossLguResidencyDecision,
+  CrossLguResidencyStatus,
+  CrossLguResidentDecisionsConfig,
+  CrossLguResidentReferral,
   CustomReportLibraryConfig,
   Counselor,
   CounselorLendingRecord,
@@ -48,6 +52,10 @@ import {
 } from '../types';
 import { doAnswersMatch, generateSecurePin } from '../utils/pmocUtils';
 import { evaluatePart1ResidencyPolicy } from '../utils/residencyPolicy';
+import {
+  computeCrossLguResidentReferrals,
+  normalizeCrossLguDecisionsConfig,
+} from '../utils/crossLguReferralUtils';
 import {
   AlmanacRepositoryPayload,
   getDefaultAlmanacRepository,
@@ -104,6 +112,8 @@ export interface RemoteState {
   calendarNotesConfig: CalendarNotesConfig;
   reportTemplate?: ConsolidatedReportTemplate | null;
   customReportLibrary?: CustomReportLibraryConfig | null;
+  crossLguReferrals?: CrossLguResidentReferral[];
+  crossLguResidencyDecisions?: CrossLguResidentDecisionsConfig;
 }
 
 export function getDefaultApplicantGuide(
@@ -615,6 +625,12 @@ export async function fetchAllStateFromSupabase(): Promise<{
           calendarNotesConfig: res.data.calendarNotesConfig,
           reportTemplate: res.data.reportTemplate ?? null,
           customReportLibrary: res.data.customReportLibrary ?? null,
+          crossLguReferrals: Array.isArray(res.data.crossLguReferrals)
+            ? res.data.crossLguReferrals
+            : undefined,
+          crossLguResidencyDecisions: res.data.crossLguResidencyDecisions
+            ? normalizeCrossLguDecisionsConfig(res.data.crossLguResidencyDecisions)
+            : undefined,
         },
       };
     }
@@ -762,17 +778,39 @@ export async function fetchAllStateFromSupabase(): Promise<{
         ? (customReportsRow.categories.customReportLibrary as CustomReportLibraryConfig)
         : null;
 
+    const crossLguRow = (formRes.data || []).find(
+      (r: any) =>
+        r.id === 'app_cross_lgu_residency_decisions' ||
+        r.categories?.isCrossLguResidencyDecisions
+    );
+    const crossLguResidencyDecisions = normalizeCrossLguDecisionsConfig(
+      crossLguRow?.categories,
+      crossLguRow?.updated_at
+    );
+
+    const mappedMunis = (muniRes.data || []).map(mapMunicipalityFromRow);
+    const mappedCouples = (coupleRes.data || []).map(mapCoupleFromRow);
+    const mappedSessions = (sessRes.data || []).map(mapSessionFromRow);
+    const mappedForms = (formRes.data || [])
+      .map(mapFormFromRow)
+      .filter((f): f is FormTemplate => f !== null);
+    const crossLguReferrals = computeCrossLguResidentReferrals({
+      couples: mappedCouples,
+      sessions: mappedSessions,
+      municipalities: mappedMunis,
+      forms: mappedForms,
+      decisionsConfig: crossLguResidencyDecisions,
+    });
+
     return {
       success: true,
       data: {
-        municipalities: (muniRes.data || []).map(mapMunicipalityFromRow),
+        municipalities: mappedMunis,
         users: (userRes.data || []).map(mapUserFromRow),
         counselors: (counsRes.data || []).map(mapCounselorFromRow),
-        couples: (coupleRes.data || []).map(mapCoupleFromRow),
-        sessions: (sessRes.data || []).map(mapSessionFromRow),
-        forms: (formRes.data || [])
-          .map(mapFormFromRow)
-          .filter((f): f is FormTemplate => f !== null),
+        couples: mappedCouples,
+        sessions: mappedSessions,
+        forms: mappedForms,
         superAdminIconUrl,
         publicDashboardConfig,
         almanacSyncedAt,
@@ -784,6 +822,8 @@ export async function fetchAllStateFromSupabase(): Promise<{
         calendarNotesConfig,
         reportTemplate,
         customReportLibrary,
+        crossLguReferrals,
+        crossLguResidencyDecisions,
       },
     };
   } catch (err: any) {
@@ -2584,6 +2624,74 @@ export async function upsertCustomReportLibraryRemote(
     { onConflict: 'id' }
   );
   return error ? { error: error.message } : {};
+}
+
+export async function saveCrossLguResidencyDecisionRemote(params: {
+  coupleId: string;
+  partnerRole: 'groom' | 'bride';
+  homeMunicipalityId: string;
+  status: CrossLguResidencyStatus;
+  note?: string;
+  actorName: string;
+  actorId: string;
+}): Promise<{ decision?: CrossLguResidencyDecision; error?: string }> {
+  try {
+    return await staffMutateApi<{ decision?: CrossLguResidencyDecision; error?: string }>(
+      'decideCrossLguResidency',
+      {
+        coupleId: params.coupleId,
+        partnerRole: params.partnerRole,
+        homeMunicipalityId: params.homeMunicipalityId,
+        status: params.status,
+        note: params.note,
+      }
+    );
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Failed to save residency verification decision.' };
+    }
+  }
+
+  const updatedAt = new Date().toISOString();
+  const decisionId = `${params.coupleId}:${params.partnerRole}`;
+  const { data: existingRow } = await supabase
+    .from('questionnaire_configs')
+    .select('categories')
+    .eq('id', 'app_cross_lgu_residency_decisions')
+    .maybeSingle();
+
+  const existingDecisions =
+    existingRow?.categories?.decisions && typeof existingRow.categories.decisions === 'object'
+      ? { ...existingRow.categories.decisions }
+      : {};
+
+  const decision: CrossLguResidencyDecision = {
+    id: decisionId,
+    coupleId: params.coupleId,
+    partnerRole: params.partnerRole,
+    homeMunicipalityId: params.homeMunicipalityId,
+    status: params.status,
+    decidedBy: params.actorName,
+    decidedById: params.actorId,
+    decidedAt: updatedAt,
+    ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+  };
+  existingDecisions[decisionId] = decision;
+
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_cross_lgu_residency_decisions',
+      categories: {
+        isCrossLguResidencyDecisions: true,
+        decisions: existingDecisions,
+        updatedAt,
+        updatedBy: params.actorName,
+      },
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : { decision };
 }
 
 /**

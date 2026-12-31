@@ -525,7 +525,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
       setFlippedSessionId(null);
       setHubNotice({
         type: 'ok',
-        text: `Schedule ${archivedSession?.sessionCode || ''} is now fully settled and has been transferred to Certificates Released → Scheduled Done.`,
+        text: `Schedule ${archivedSession?.sessionCode || ''} is now fully settled and has been transferred to PMOC Archive → Scheduled Done.`,
         showScheduledDoneLink: Boolean(onGoToScheduledDone || onGoToCertificatesReleased),
       });
     }
@@ -1592,7 +1592,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     setDidTriggerBrowserPrint(false);
     setHubNotice({
       type: 'ok',
-      text: `${label} certificate (${controlNo}) for ${pairLabel} confirmed printed and transferred to Certificates Released with its exact layout preserved.`,
+      text: `${label} certificate (${controlNo}) for ${pairLabel} confirmed printed and transferred to PMOC Archive with its exact layout preserved.`,
       showReleasedLink: Boolean(onGoToCertificatesReleased),
     });
   };
@@ -1627,7 +1627,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               <span>PMOC Hub</span>
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
-              Drag Part 2–completed couples onto a PMOC schedule, flip any schedule card to confirm morning Orientation &amp; mandatory afternoon Counseling (≤25), then print and transfer to Certificates Released.
+              Drag Part 2–completed couples onto a PMOC schedule, flip any schedule card to confirm morning Orientation &amp; mandatory afternoon Counseling (≤25), then print and transfer to PMOC Archive.
             </p>
           </div>
 
@@ -1675,7 +1675,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <FileBadge2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Certificates Released</span>
+                <span>PMOC Archive</span>
                 <span className="font-mono-tabular text-slate-300">({releasedCount})</span>
               </button>
             )}
@@ -1774,7 +1774,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 onClick={onGoToCertificatesReleased}
                 className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-900 text-white rounded-md font-semibold cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
               >
-                <span>Open Certificates Released</span>
+                <span>Open PMOC Archive</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
@@ -4054,8 +4054,8 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
             <div className="no-print px-5 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
               <span>
                 {didTriggerBrowserPrint
-                  ? 'Once printing finishes, click "Confirm Printed & Transfer" to lock this exact certificate format into Certificates Released.'
-                  : 'Step 1: Click "Print Certificate". Step 2: Click "Confirm Printed & Transfer" to freeze this exact visual copy in Certificates Released.'}
+                  ? 'Once printing finishes, click "Confirm Printed & Transfer" to lock this exact certificate format into PMOC Archive.'
+                  : 'Step 1: Click "Print Certificate". Step 2: Click "Confirm Printed & Transfer" to freeze this exact visual copy in PMOC Archive.'}
               </span>
             </div>
 
@@ -4367,7 +4367,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                 type: 'ok',
                 text: mandatoryPmcTriggered
                   ? `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel}. Corrected age on schedule date is ≤25 — couple was automatically added to Afternoon Counseling (PMC) below!`
-                  : `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel}. The previous copy is archived as SUPERSEDED below the new copy in Certificates Released.`,
+                  : `Amended & reissued ${trackSummary} for ${updatedCp.groomLabel} & ${updatedCp.brideLabel}. The previous copy is archived as SUPERSEDED below the new copy in PMOC Archive.`,
                 showReleasedLink: true,
               });
             }}

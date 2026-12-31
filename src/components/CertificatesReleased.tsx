@@ -37,6 +37,7 @@ import {
   ScheduledDoneSessionItem,
   ScheduledDoneSessionsPanel,
 } from './ScheduledDoneSessionsPanel';
+import { CrossLguResidentsPanel } from './CrossLguResidentsPanel';
 import {
   evaluateSessionArchiveStatus,
   getActiveCoupleCert,
@@ -59,11 +60,12 @@ import {
   Printer,
   QrCode,
   Search,
+  UserCheck,
   X,
 } from 'lucide-react';
 
 type ReleasedTrackFilter = 'all' | 'orientation' | 'counseling';
-type CertificatesReleasedSection = 'certificates' | 'scheduled_done';
+type CertificatesReleasedSection = 'certificates' | 'scheduled_done' | 'cross_lgu_residents';
 
 interface CertificatesReleasedProps {
   initialSection?: CertificatesReleasedSection;
@@ -254,6 +256,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     issueCoupleCertificate,
     markCertificatePrinted,
     amendAndReissueCoupleCertificates,
+    crossLguReferrals,
+    decideCrossLguResidency,
   } = useIUPOD();
 
   const prefersReducedMotion = useReducedMotion();
@@ -422,6 +426,33 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     },
     [isSuperAdmin, isMunicipalAssistant, canOperateAsEncoderInMunicipality]
   );
+
+  const canApproveCrossLguInMuni = useCallback(
+    (muniId: string) => {
+      if (isSuperAdmin) return true;
+      if (isMunicipalEncoder) return canOperateAsEncoderInMunicipality(muniId);
+      return false;
+    },
+    [isSuperAdmin, isMunicipalEncoder, canOperateAsEncoderInMunicipality]
+  );
+
+  const scopedCrossLguReferrals = useMemo(() => {
+    if (activeMunicipalityId !== 'all') {
+      return crossLguReferrals.filter((r) => r.homeMunicipalityId === activeMunicipalityId);
+    }
+    if (isSuperAdmin) return crossLguReferrals;
+    return crossLguReferrals.filter((r) => visibleMuniIdSet.has(r.homeMunicipalityId));
+  }, [crossLguReferrals, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const crossLguCounts = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    for (const r of scopedCrossLguReferrals) {
+      if (r.decisionStatus === 'approved') approved += 1;
+      else if (r.decisionStatus === 'pending') pending += 1;
+    }
+    return { pending, approved, total: scopedCrossLguReferrals.length };
+  }, [scopedCrossLguReferrals]);
 
   // Helper for rare legacy printed records lacking printedSnapshot (O(1) map lookups)
   const buildFallbackSnapshot = useCallback(
@@ -897,34 +928,54 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         </div>
       )}
 
-      {/* Frozen Header & 2-Section Switcher */}
+      {/* Frozen Header & 3-Section Switcher */}
       <StickyTabHeader
-        mobileTitle={activeSection === 'scheduled_done' ? 'Scheduled Done' : 'Certificates Released'}
+        mobileTitle={
+          activeSection === 'scheduled_done'
+            ? 'Scheduled Done'
+            : activeSection === 'cross_lgu_residents'
+            ? 'Cross-LGU Residents'
+            : 'PMOC Archive'
+        }
         mobileBadge={
-          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono-tabular font-bold text-emerald-800">
-            {activeSection === 'scheduled_done' ? scheduledDoneItems.length : metrics.total}
+          <span
+            className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-bold border ${
+              activeSection === 'cross_lgu_residents' && crossLguCounts.pending > 0
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            {activeSection === 'scheduled_done'
+              ? scheduledDoneItems.length
+              : activeSection === 'cross_lgu_residents'
+              ? crossLguCounts.pending > 0
+                ? `${crossLguCounts.pending} Pending`
+                : crossLguCounts.approved
+              : metrics.total}
           </span>
         }
         expandLabel="Sections"
       >
-        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+        <div className="p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
               <FileBadge2 className="w-5 h-5 text-emerald-700" />
-              <span>Certificates Released</span>
+              <span>PMOC Archive</span>
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
               {activeSection === 'certificates'
                 ? 'Immutable visual archive of printed Orientation (PMO) and Counseling (PMC) certificates. Each card retains the exact layout, logos, and wording printed on its release date.'
-                : 'Completed PMOC schedules transferred automatically from PMOC Hub after end of day (12:00 AM PH) once every enrolled couple is settled, with full attendee roster, attendance logs, and certificates.'}
+                : activeSection === 'scheduled_done'
+                ? 'Completed PMOC schedules transferred automatically from PMOC Hub after end of day (12:00 AM PH) once every enrolled couple is settled, with full attendee roster, attendance logs, and certificates.'
+                : 'Residents of your municipality who completed their full required PMOC schedule in another Iloilo LGU, ready for Municipal Encoder residency verification and archival.'}
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0 self-start lg:self-auto">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0 self-start xl:self-auto">
             <button
               type="button"
               onClick={() => setActiveSection('certificates')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
+              className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
                 activeSection === 'certificates'
                   ? 'bg-slate-900 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -945,7 +996,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('scheduled_done')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
+              className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
                 activeSection === 'scheduled_done'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -962,6 +1013,32 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               >
                 {scheduledDoneItems.length}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('cross_lgu_residents')}
+              className={`px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
+                activeSection === 'cross_lgu_residents'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>Cross-LGU Residents</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none ${
+                  activeSection === 'cross_lgu_residents'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-teal-100 text-teal-800'
+                }`}
+              >
+                {crossLguCounts.approved}
+              </span>
+              {crossLguCounts.pending > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none bg-amber-500 text-white shadow-2xs animate-pulse">
+                  {crossLguCounts.pending} Pending
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -1007,6 +1084,14 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
           onOpenReleasedCert={handleOpenEnlarged}
           onPrintUnprintedCert={handleOpenPendingPrintFromScheduledDone}
           onOpenAttendanceSheet={(s) => setAttendanceSheetSession(s)}
+        />
+      ) : activeSection === 'cross_lgu_residents' ? (
+        <CrossLguResidentsPanel
+          referrals={scopedCrossLguReferrals}
+          canApproveInMuni={canApproveCrossLguInMuni}
+          onDecide={decideCrossLguResidency}
+          onOpenVerifyCertificate={onOpenVerifyCertificate}
+          showHomeMuniBadge={activeMunicipalityId === 'all'}
         />
       ) : (
         <>

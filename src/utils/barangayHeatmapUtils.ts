@@ -1,4 +1,4 @@
-import { CoupleRecord, FormQuestionField } from '../types';
+import { CoupleRecord, CrossLguResidentReferral, FormQuestionField } from '../types';
 import { normalizeLguKey, StructuredAddressMeta } from '../data/phAddressData';
 import { getActivePmoCertificate, getPmoCertifiedDateIso } from './dashboardPrivacyUtils';
 import { getFieldStage } from './pmocUtils';
@@ -49,6 +49,8 @@ export interface MunicipalityBarangayHeatmapResult {
   activeBarangaysCount: number;
   maxPartners: number;
   maxUniqueCouples: number;
+  availableApprovedCrossLguCount: number;
+  includedCrossLguCount: number;
 }
 
 export interface ChoroplethSwatch {
@@ -146,7 +148,9 @@ export async function loadMunicipalityBarangayMap(
 
   const promise = (async () => {
     try {
-      const res = await fetch(`/maps/barangays/${encodeURIComponent(cleanPsgc)}.json`);
+      const res = await fetch(
+        `/maps/barangays/${encodeURIComponent(cleanPsgc)}.json?v=20261231-reconciled`
+      );
       if (!res.ok) return null;
       const data = (await res.json()) as MunicipalityBarangayMapData;
       if (!data || !Array.isArray(data.barangays)) return null;
@@ -386,6 +390,8 @@ export function computeMunicipalityBarangayHeatmap(params: {
   barangays: BarangayPolygon[];
   selectedYear: 'all' | number;
   selectedMonth?: 'all' | string;
+  approvedCrossLguReferrals?: CrossLguResidentReferral[];
+  includeApprovedCrossLgu?: boolean;
 }): MunicipalityBarangayHeatmapResult {
   const {
     couples,
@@ -395,6 +401,8 @@ export function computeMunicipalityBarangayHeatmap(params: {
     barangays,
     selectedYear,
     selectedMonth = 'all',
+    approvedCrossLguReferrals = [],
+    includeApprovedCrossLgu = false,
   } = params;
   const targetMuniKey = normalizeLguKey(municipalityName);
   const addressFieldIds = getCurrentAddressFieldIds(formFields);
@@ -439,12 +447,45 @@ export function computeMunicipalityBarangayHeatmap(params: {
     });
   }
 
+  // Match approved Cross-LGU residents whose home address is this municipality
+  const eligibleApprovedReferrals: Array<{
+    referral: CrossLguResidentReferral;
+    year: number | null;
+    month: string | null;
+  }> = [];
+
+  for (const ref of approvedCrossLguReferrals) {
+    if (ref.decisionStatus !== 'approved') continue;
+    const matchesMuni = municipalityId
+      ? ref.homeMunicipalityId === municipalityId ||
+        (Boolean(targetMuniKey) && normalizeLguKey(ref.homeMunicipalityName) === targetMuniKey)
+      : Boolean(targetMuniKey) && normalizeLguKey(ref.homeMunicipalityName) === targetMuniKey;
+    if (!matchesMuni) continue;
+
+    const refIso =
+      ref.completedAt || (ref.sessionDate ? `${ref.sessionDate}T12:00:00+08:00` : null);
+    const parsed = refIso ? new Date(refIso) : null;
+    const validDate = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+    const year = validDate ? validDate.getFullYear() : null;
+    const month = validDate ? String(validDate.getMonth() + 1).padStart(2, '0') : null;
+    if (year) yearSet.add(year);
+    eligibleApprovedReferrals.push({ referral: ref, year, month });
+  }
+
   const availableYears = Array.from(yearSet).sort((a, b) => b - a);
   const filteredCouples = eligibleCouples.filter((item) => {
     if (selectedYear !== 'all' && item.year !== selectedYear) return false;
     if (selectedMonth !== 'all' && item.month !== selectedMonth) return false;
     return true;
   });
+
+  const periodApprovedReferrals = eligibleApprovedReferrals
+    .filter((item) => {
+      if (selectedYear !== 'all' && item.year !== selectedYear) return false;
+      if (selectedMonth !== 'all' && item.month !== selectedMonth) return false;
+      return true;
+    })
+    .map((item) => item.referral);
 
   let totalLocalPartners = 0;
   let totalLocalUniqueCouples = 0;
@@ -504,6 +545,42 @@ export function computeMunicipalityBarangayHeatmap(params: {
     }
   }
 
+  let includedCrossLguCount = 0;
+  if (includeApprovedCrossLgu && periodApprovedReferrals.length > 0) {
+    const byCoupleId = new Map<string, CrossLguResidentReferral[]>();
+    for (const ref of periodApprovedReferrals) {
+      const list = byCoupleId.get(ref.coupleId) || [];
+      list.push(ref);
+      byCoupleId.set(ref.coupleId, list);
+    }
+
+    for (const refs of byCoupleId.values()) {
+      const coupleCrossPsgcs = new Set<string>();
+      for (const ref of refs) {
+        includedCrossLguCount += 1;
+        const matched = ref.residentBarangay
+          ? matchBarangayPolygon(ref.residentBarangay, barangayByNormKey, barangays)
+          : null;
+        if (matched) {
+          const stat = byPsgc[matched.psgc];
+          if (ref.partnerRole === 'groom') stat.grooms += 1;
+          else stat.brides += 1;
+          stat.partners += 1;
+          totalLocalPartners += 1;
+          coupleCrossPsgcs.add(matched.psgc);
+        } else {
+          unmappedLocalPartners += 1;
+        }
+      }
+      if (coupleCrossPsgcs.size > 0) {
+        totalLocalUniqueCouples += 1;
+        for (const psgc of coupleCrossPsgcs) {
+          byPsgc[psgc].uniqueCouples += 1;
+        }
+      }
+    }
+  }
+
   let maxPartners = 0;
   let maxUniqueCouples = 0;
   let activeBarangaysCount = 0;
@@ -538,5 +615,7 @@ export function computeMunicipalityBarangayHeatmap(params: {
     activeBarangaysCount,
     maxPartners,
     maxUniqueCouples,
+    availableApprovedCrossLguCount: periodApprovedReferrals.length,
+    includedCrossLguCount,
   };
 }

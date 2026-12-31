@@ -154,9 +154,15 @@ export const StatisticsDashboard: React.FC = () => {
     consolidatedReportTemplate,
     publicDashboardConfig,
     updatePublicDashboardConfig,
+    crossLguReferrals,
     refreshAll,
     syncing,
   } = useIUPOD();
+
+  const approvedCrossLguReferrals = useMemo(
+    () => crossLguReferrals.filter((r) => r.decisionStatus === 'approved'),
+    [crossLguReferrals]
+  );
 
   const effectiveAssignedDistrict =
     assignedDistrict ||
@@ -1400,6 +1406,7 @@ export const StatisticsDashboard: React.FC = () => {
               countMode={barangayHeatmapCountMode}
               onSelectCountMode={setBarangayHeatmapCountMode}
               compact={false}
+              approvedCrossLguReferrals={approvedCrossLguReferrals}
             />
           </div>
         ) : (
@@ -1677,6 +1684,7 @@ export const StatisticsDashboard: React.FC = () => {
             periodLabel={periodLabel}
             countMode={barangayHeatmapCountMode}
             onSelectCountMode={setBarangayHeatmapCountMode}
+            approvedCrossLguReferrals={approvedCrossLguReferrals}
           />
         </div>
       )}
