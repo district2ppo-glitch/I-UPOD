@@ -128,23 +128,41 @@ const CertificateCanvasEditorInner: React.FC<CertificateCanvasEditorProps> = ({
   );
 
   // Track available preview container width for crisp Fit-to-Screen scaling.
-  // When fixedStageWidth is supplied (e.g., gallery thumbnails sharing one parent ResizeObserver),
-  // skip per-card ResizeObserver & getBoundingClientRect to avoid layout thrashing on mount.
+  // Uses rAF + scrollbar-safe hysteresis (>18px after initial measurement) so an
+  // appearing/disappearing 15px OS scrollbar can NEVER trigger an infinite resize-shake loop.
   useEffect(() => {
     if (typeof fixedStageWidth === 'number' && fixedStageWidth > 80) return;
     const el = stageContainerRef.current;
     if (!el) return;
     const pad = compactThumbnail ? 8 : 28;
-    const ro = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      const w = entry ? entry.contentRect.width : el.clientWidth;
+    let rafId: number | null = null;
+    let hasMeasuredOnce = false;
+
+    const measure = () => {
+      rafId = null;
+      const w = el.clientWidth;
       if (w > 80) {
         const nextW = Math.round(w - pad);
-        setStageWidth((prev) => (Math.abs(prev - nextW) > 1 ? nextW : prev));
+        setStageWidth((prev) => {
+          if (!hasMeasuredOnce) {
+            hasMeasuredOnce = true;
+            return nextW;
+          }
+          return Math.abs(prev - nextW) > 18 ? nextW : prev;
+        });
       }
+    };
+
+    measure();
+    const ro = new ResizeObserver(() => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(measure);
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [compactThumbnail, fixedStageWidth]);
 
   const effectiveStageWidth =
@@ -876,7 +894,7 @@ const CertificateCanvasEditorInner: React.FC<CertificateCanvasEditorProps> = ({
         className={
           compactThumbnail
             ? 'w-full overflow-hidden rounded-lg bg-slate-100/80 p-1 flex justify-center items-center pointer-events-none'
-            : 'w-full overflow-auto rounded-xl border border-slate-200 bg-slate-100/90 p-3.5 flex justify-center items-start min-h-[420px]'
+            : 'w-full overflow-x-auto overflow-y-hidden rounded-xl border border-slate-200 bg-slate-100/90 p-3.5 flex justify-center items-start min-h-[420px]'
         }
       >
         <div

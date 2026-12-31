@@ -148,10 +148,7 @@ const ReleasedCertificateCard = React.memo<ReleasedCertificateCardProps>(
     const versionNum = entry.cert.versionNumber || prevCount + 1;
 
     return (
-      <div
-        className="relative flex flex-col"
-        style={{ contentVisibility: 'auto', containIntrinsicSize: '320px 360px' }}
-      >
+      <div className="relative flex flex-col">
         {prevCount > 0 && (
           <div
             aria-hidden="true"
@@ -304,26 +301,6 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
 
   const galleryGridRef = useRef<HTMLDivElement | null>(null);
   const [cardPreviewWidth, setCardPreviewWidth] = useState<number>(310);
-
-  // Measure gallery grid ONCE via a single shared ResizeObserver instead of N per-card observers
-  useEffect(() => {
-    if (activeSection !== 'certificates') return;
-    const gridEl = galleryGridRef.current;
-    if (!gridEl) return;
-    const computeCardWidth = (gridWidth: number) => {
-      if (gridWidth <= 0) return;
-      const cols = gridWidth >= 1120 ? 3 : gridWidth >= 680 ? 2 : 1;
-      const gapTotal = (cols - 1) * 20;
-      const cardInner = Math.max(180, Math.round((gridWidth - gapTotal) / cols - 32));
-      setCardPreviewWidth((prev) => (Math.abs(prev - cardInner) > 4 ? cardInner : prev));
-    };
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width || gridEl.clientWidth;
-      computeCardWidth(w);
-    });
-    ro.observe(gridEl);
-    return () => ro.disconnect();
-  }, [activeSection]);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
@@ -804,6 +781,44 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     });
   }, [allReleasedEntries, selectedMonth, trackFilter, deferredSearchQuery]);
 
+  const hasGalleryDom = activeSection === 'certificates' && filteredEntries.length > 0;
+
+  // Measure gallery grid ONCE via a single shared ResizeObserver with rAF + scrollbar-safe hysteresis
+  useEffect(() => {
+    if (!hasGalleryDom) return;
+    const gridEl = galleryGridRef.current;
+    if (!gridEl) return;
+    let rafId: number | null = null;
+    let hasMeasuredOnce = false;
+
+    const computeCardWidth = () => {
+      rafId = null;
+      const gridWidth = gridEl.clientWidth;
+      if (gridWidth <= 0) return;
+      const cols = gridWidth >= 1120 ? 3 : gridWidth >= 680 ? 2 : 1;
+      const gapTotal = (cols - 1) * 20;
+      const cardInner = Math.max(180, Math.round((gridWidth - gapTotal) / cols - 32));
+      setCardPreviewWidth((prev) => {
+        if (!hasMeasuredOnce) {
+          hasMeasuredOnce = true;
+          return cardInner;
+        }
+        return Math.abs(prev - cardInner) > 18 ? cardInner : prev;
+      });
+    };
+
+    computeCardWidth();
+    const ro = new ResizeObserver(() => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(computeCardWidth);
+    });
+    ro.observe(gridEl);
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [hasGalleryDom]);
+
   // Reset gallery batch size whenever filter/search changes
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_CERTS);
@@ -1272,21 +1287,15 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             <motion.div
               key={`released-cert-modal-${enlargedEntry.id}`}
               initial={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.92, y: 12 }
+                prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }
               }
               animate={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 1, scale: 1, y: 0 }
+                prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }
               }
               exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.94, y: 8 }
+                prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }
               }
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
             >
@@ -1379,7 +1388,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               )}
 
               {/* Full-Scale Active Certificate on TOP + Superseded Previous Versions Stacked Underneath */}
-              <div className="flex-1 overflow-auto p-4 bg-slate-100 space-y-6">
+              <div className="flex-1 overflow-y-scroll overflow-x-hidden p-4 bg-slate-100 space-y-6">
                 {(enlargedEntry.cert.previousCertificates?.length || 0) > 0 && (
                   <div className="no-print rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1563,21 +1572,15 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             <motion.div
               key={`scheduled-done-print-modal-${pendingPrintContext.couple.id}-${pendingPrintContext.certType}`}
               initial={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.94, y: 12 }
+                prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }
               }
               animate={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 1, scale: 1, y: 0 }
+                prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }
               }
               exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.95, y: 8 }
+                prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }
               }
-              transition={{ duration: 0.2 }}
+              transition={{ duration: 0.18 }}
               onClick={(e) => e.stopPropagation()}
               className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
             >
@@ -1645,7 +1648,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-auto p-4 bg-slate-100">
+              <div className="flex-1 overflow-y-scroll overflow-x-hidden p-4 bg-slate-100">
                 <CertificateCanvasEditor
                   layout={pendingPrintContext.layout}
                   municipality={pendingPrintContext.municipality}

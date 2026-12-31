@@ -43,18 +43,43 @@ export const StickyTabHeader: React.FC<StickyTabHeaderProps> = ({
 
   useEffect(() => {
     let rafId: number | null = null;
+    let lastToggleMs = 0;
 
     const evaluate = () => {
       rafId = null;
       const el = barRef.current;
       if (!el) return;
-      const stickyTopPx = window.innerWidth >= 768 ? 64 : 56;
+      const now = performance.now();
+      const isDesktop = window.innerWidth >= 768;
+      const stickyTopPx = isDesktop ? 64 : 56;
       const rect = el.getBoundingClientRect();
-      const nextStuck = window.scrollY > 24 && rect.top <= stickyTopPx + 3;
+      const scrollY = window.scrollY;
+      const scrollableHeadroom =
+        document.documentElement.scrollHeight - window.innerHeight;
+
       setIsStuck((prev) => {
-        if (prev !== nextStuck) {
-          if (!nextStuck) setMobileExpanded(false);
-          return nextStuck;
+        // Hysteresis + short cooldown prevents a collapse-induced scroll clamp
+        // on short pages from oscillating stuck <-> unstuck (vertical shaking).
+        if (!prev) {
+          if (now - lastToggleMs < 220) return prev;
+          const minHeadroom = isDesktop ? 60 : 180;
+          const enterScrollY = isDesktop ? 28 : 72;
+          if (
+            scrollY > enterScrollY &&
+            scrollableHeadroom > minHeadroom &&
+            rect.top <= stickyTopPx + 3
+          ) {
+            lastToggleMs = now;
+            return true;
+          }
+          return prev;
+        }
+
+        if (scrollY < 16 || rect.top > stickyTopPx + 14) {
+          if (now - lastToggleMs < 220 && scrollY > 4) return prev;
+          lastToggleMs = now;
+          setMobileExpanded(false);
+          return false;
         }
         return prev;
       });
@@ -79,7 +104,7 @@ export const StickyTabHeader: React.FC<StickyTabHeaderProps> = ({
     <div
       ref={barRef}
       data-sticky-stuck={isStuck ? 'true' : 'false'}
-      className={`no-print sticky top-[56px] md:top-[64px] ${zIndexClass} rounded-xl sm:rounded-2xl border transition-all duration-200 ${
+      className={`no-print sticky top-[56px] md:top-[64px] ${zIndexClass} rounded-xl sm:rounded-2xl border transition-colors duration-150 ${
         isStuck
           ? 'bg-white/95 backdrop-blur-md border-slate-300/90 shadow-md'
           : 'bg-white border-slate-200 shadow-2xs'
