@@ -42,13 +42,15 @@ import {
 } from '../utils/pmocUtils';
 import { formatDateMmDdYyyy, formatDateTimeMmDdYyyy } from '../utils/dateFormat';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
-import { StickyTabHeader } from './StickyTabHeader';
 import {
+  AlertTriangle,
   Award,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   FileBadge2,
   FlaskConical,
@@ -57,6 +59,7 @@ import {
   QrCode,
   Search,
   User,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -87,51 +90,50 @@ const NOOP_UPDATE_BLOCK = () => {};
 
 type StageFilter = 'all' | 'part1' | 'part2';
 
-type TableRenderRow =
-  | {
-      kind: 'section';
-      key: string;
-      stage: 'part1' | 'part2';
-      title: string;
-      subtitle: string;
-      questionCount: number;
-    }
-  | {
-      kind: 'matrix_header';
-      key: string;
-      stage: 'part1' | 'part2';
-      code: string;
-      label: string;
-      category: string;
-      statementCount: number;
-    }
-  | {
-      kind: 'matrix_statement';
-      key: string;
-      stage: 'part1' | 'part2';
-      code: string;
-      statement: string;
-      audience: FormQuestionField['audience'];
-      groomRating: string;
-      groomReason?: string;
-      brideRating: string;
-      brideReason?: string;
-      differs: boolean;
-    }
+interface MatrixStatementDisplay {
+  key: string;
+  code: string;
+  statement: string;
+  groomRating: string;
+  groomReason?: string;
+  brideRating: string;
+  brideReason?: string;
+  differs: boolean;
+}
+
+type QACardItem =
   | {
       kind: 'question';
       key: string;
       stage: 'part1' | 'part2';
       code: string;
       label: string;
-      category: string;
       audience: FormQuestionField['audience'];
       groomText: string;
       groomReason?: string;
       brideText: string;
       brideReason?: string;
       differs: boolean;
+    }
+  | {
+      kind: 'matrix_group';
+      key: string;
+      stage: 'part1' | 'part2';
+      code: string;
+      label: string;
+      audience: FormQuestionField['audience'];
+      statements: MatrixStatementDisplay[];
+      diffCount: number;
     };
+
+interface QACategoryGroup {
+  key: string;
+  stage: 'part1' | 'part2';
+  categoryTitle: string;
+  items: QACardItem[];
+  rowCount: number;
+  diffCount: number;
+}
 
 function buildSnapshotMunicipality(
   municipalityId: string,
@@ -183,182 +185,340 @@ function getEffectivePmcCert(cp: CoupleRecord): IssuedCertificate | null {
   return getValidPrintedCert(candidate);
 }
 
-const QATableRows = React.memo<{ tableRows: TableRenderRow[] }>(({ tableRows }) => {
-  if (tableRows.length === 0) {
-    return (
-      <tr>
-        <td colSpan={3} className="py-10 px-4 text-center text-xs text-slate-500">
-          No questions match your current filter.
-        </td>
-      </tr>
-    );
-  }
+interface QACategoryCardProps {
+  group: QACategoryGroup;
+  isCollapsed: boolean;
+  onToggle: (groupKey: string) => void;
+}
+
+const QACategoryCard = React.memo<QACategoryCardProps>(({ group, isCollapsed, onToggle }) => {
+  const isPart2 = group.stage === 'part2';
 
   return (
-    <>
-      {tableRows.map((row) => {
-        if (row.kind === 'section') {
-          const isPart2 = row.stage === 'part2';
-          return (
-            <tr
-              key={row.key}
-              className={
-                isPart2
-                  ? 'bg-indigo-50/90 border-y border-indigo-200'
-                  : 'bg-sky-50/90 border-y border-sky-200'
-              }
-            >
-              <td colSpan={3} className="py-2.5 px-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
-                        isPart2 ? 'bg-indigo-700 text-white' : 'bg-sky-700 text-white'
+    <section
+      className={`bg-white border rounded-2xl overflow-hidden shadow-2xs transition-colors ${
+        isPart2 ? 'border-indigo-200/80' : 'border-slate-200'
+      }`}
+    >
+      {/* Clickable Category Accordion Header */}
+      <button
+        type="button"
+        onClick={() => onToggle(group.key)}
+        aria-expanded={!isCollapsed}
+        className={`w-full px-4 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+          isPart2
+            ? 'bg-indigo-50/75 hover:bg-indigo-50 border-b border-indigo-100'
+            : 'bg-slate-50/85 hover:bg-slate-100/75 border-b border-slate-200/80'
+        } ${isCollapsed ? 'border-b-0' : ''}`}
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <span
+            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+              isPart2 ? 'bg-indigo-700 text-white' : 'bg-sky-700 text-white'
+            }`}
+          >
+            {isPart2 ? 'Part 2' : 'Part 1'}
+          </span>
+          <h3 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+            {group.categoryTitle}
+          </h3>
+          <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-mono-tabular font-semibold text-slate-600 shrink-0">
+            {group.rowCount} {group.rowCount === 1 ? 'item' : 'items'}
+          </span>
+          {group.diffCount > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10.5px] font-mono-tabular font-bold text-amber-900 inline-flex items-center gap-1 shrink-0">
+              <AlertTriangle className="w-3 h-3 text-amber-700" />
+              <span>
+                {group.diffCount} {group.diffCount === 1 ? 'differs' : 'differ'}
+              </span>
+            </span>
+          )}
+        </div>
+
+        <span
+          aria-hidden="true"
+          className="w-7 h-7 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center text-slate-500 shrink-0"
+        >
+          {isCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+        </span>
+      </button>
+
+      {/* Expanded Question & Matrix Rows */}
+      {!isCollapsed && (
+        <div className="divide-y divide-slate-100">
+          {group.items.map((item) => {
+            if (item.kind === 'matrix_group') {
+              return (
+                <div key={item.key} className="divide-y divide-slate-100">
+                  {/* Matrix Sub-Header */}
+                  <div className="px-4 py-2.5 bg-slate-50/70 flex flex-wrap items-center gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200/90 text-slate-700 font-mono-tabular text-[10px] font-bold">
+                      {item.code}
+                    </span>
+                    <span className="text-xs font-bold text-slate-900">{item.label}</span>
+                    <span className="text-[11px] text-slate-500">
+                      ({item.statements.length} statements)
+                    </span>
+                  </div>
+
+                  {/* Individual Statements */}
+                  {item.statements.map((stmt) => (
+                    <div
+                      key={stmt.key}
+                      className={`px-4 py-3 text-xs transition-colors ${
+                        stmt.differs
+                          ? 'bg-amber-50/55 border-l-3 border-l-amber-400'
+                          : 'hover:bg-slate-50/60'
                       }`}
                     >
-                      {isPart2 ? 'Part 2' : 'Part 1'}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900">{row.title}</span>
-                  </div>
-                  <span className="text-[11px] text-slate-600">{row.subtitle}</span>
-                </div>
-              </td>
-            </tr>
-          );
-        }
+                      {/* Desktop: 3-column aligned with sticky Groom / Bride header */}
+                      <div className="hidden md:grid md:grid-cols-[minmax(0,38%)_minmax(0,31%)_minmax(0,31%)] md:gap-4 items-start">
+                        <div className="flex items-start gap-2 pl-2 min-w-0">
+                          <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 mt-0.5 shrink-0">
+                            {stmt.code}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <span className="text-xs text-slate-800 leading-snug break-words">
+                              {stmt.statement}
+                            </span>
+                            {stmt.differs && (
+                              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9.5px] font-bold uppercase tracking-wide align-middle">
+                                Differs
+                              </span>
+                            )}
+                          </div>
+                        </div>
 
-        if (row.kind === 'matrix_header') {
-          return (
-            <tr key={row.key} className="bg-slate-50/90 border-t border-slate-200">
-              <td colSpan={3} className="py-2.5 px-4">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-mono-tabular text-[10px] font-bold">
-                    {row.code}
-                  </span>
-                  <span className="text-xs font-bold text-slate-900">{row.label}</span>
-                  <span className="text-[10px] text-slate-500">
-                    ({row.statementCount} statements
-                    {row.category ? ` · ${row.category}` : ''})
-                  </span>
-                </div>
-              </td>
-            </tr>
-          );
-        }
+                        <div className="border-l border-slate-100 pl-3 min-w-0">
+                          <div
+                            className={`leading-snug break-words ${
+                              stmt.groomRating.startsWith('—')
+                                ? 'text-slate-400'
+                                : 'text-slate-900 font-semibold'
+                            }`}
+                          >
+                            {stmt.groomRating}
+                          </div>
+                          {stmt.groomReason && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                              Reason: {stmt.groomReason}
+                            </p>
+                          )}
+                        </div>
 
-        if (row.kind === 'matrix_statement') {
-          return (
-            <tr
-              key={row.key}
-              style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 46px' }}
-              className={
-                row.differs
-                  ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
-                  : 'hover:bg-slate-50/60 transition-colors'
-              }
-            >
-              <td className="py-2.5 pl-8 pr-4 align-top">
-                <div className="flex items-start gap-2">
-                  <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 mt-0.5 shrink-0">
-                    {row.code}
-                  </span>
-                  <span className="text-xs text-slate-800 leading-snug">{row.statement}</span>
-                </div>
-              </td>
-              <td className="py-2.5 px-4 align-top border-l border-slate-100">
-                <div
-                  className={`font-semibold leading-snug ${
-                    row.groomRating.startsWith('—')
-                      ? 'text-slate-400 font-normal'
-                      : 'text-slate-900'
-                  }`}
-                >
-                  {row.groomRating}
-                </div>
-                {row.groomReason && (
-                  <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                    Reason: {row.groomReason}
-                  </div>
-                )}
-              </td>
-              <td className="py-2.5 px-4 align-top border-l border-slate-100">
-                <div
-                  className={`font-semibold leading-snug ${
-                    row.brideRating.startsWith('—')
-                      ? 'text-slate-400 font-normal'
-                      : 'text-slate-900'
-                  }`}
-                >
-                  {row.brideRating}
-                </div>
-                {row.brideReason && (
-                  <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                    Reason: {row.brideReason}
-                  </div>
-                )}
-              </td>
-            </tr>
-          );
-        }
+                        <div className="border-l border-slate-100 pl-3 min-w-0">
+                          <div
+                            className={`leading-snug break-words ${
+                              stmt.brideRating.startsWith('—')
+                                ? 'text-slate-400'
+                                : 'text-slate-900 font-semibold'
+                            }`}
+                          >
+                            {stmt.brideRating}
+                          </div>
+                          {stmt.brideReason && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                              Reason: {stmt.brideReason}
+                            </p>
+                          )}
+                        </div>
+                      </div>
 
-        // Standard individual question row (or single-statement matrix)
-        return (
-          <tr
-            key={row.key}
-            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 52px' }}
-            className={
-              row.differs
-                ? 'bg-amber-50/40 hover:bg-amber-50/70 transition-colors'
-                : 'hover:bg-slate-50/60 transition-colors'
+                      {/* Mobile: Stacked Question + Side-by-side Groom / Bride cards (Zero horizontal scroll) */}
+                      <div className="md:hidden space-y-2">
+                        <div className="flex items-start gap-2">
+                          <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 mt-0.5 shrink-0">
+                            {stmt.code}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-medium text-slate-800 leading-snug break-words">
+                              {stmt.statement}
+                            </p>
+                            {stmt.differs && (
+                              <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9.5px] font-bold uppercase tracking-wide">
+                                Differs
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="rounded-lg bg-sky-50/65 border border-sky-200/70 p-2 min-w-0">
+                            <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-0.5">
+                              Groom
+                            </div>
+                            <div
+                              className={`text-xs leading-snug break-words ${
+                                stmt.groomRating.startsWith('—')
+                                  ? 'text-slate-400'
+                                  : 'text-slate-900 font-semibold'
+                              }`}
+                            >
+                              {stmt.groomRating}
+                            </div>
+                            {stmt.groomReason && (
+                              <p className="text-[10.5px] text-slate-600 mt-1 leading-snug break-words">
+                                Reason: {stmt.groomReason}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="rounded-lg bg-rose-50/65 border border-rose-200/70 p-2 min-w-0">
+                            <div className="text-[9.5px] font-bold uppercase tracking-wider text-rose-700 mb-0.5">
+                              Bride
+                            </div>
+                            <div
+                              className={`text-xs leading-snug break-words ${
+                                stmt.brideRating.startsWith('—')
+                                  ? 'text-slate-400'
+                                  : 'text-slate-900 font-semibold'
+                              }`}
+                            >
+                              {stmt.brideRating}
+                            </div>
+                            {stmt.brideReason && (
+                              <p className="text-[10.5px] text-slate-600 mt-1 leading-snug break-words">
+                                Reason: {stmt.brideReason}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
             }
-          >
-            <td className="py-3 px-4 align-top">
-              <div className="flex items-start gap-2">
-                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono-tabular text-[10px] font-bold shrink-0 mt-0.5">
-                  {row.code}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-900 leading-snug">
-                    {row.label}
+
+            // Standard Question Row
+            return (
+              <div
+                key={item.key}
+                className={`px-4 py-3 text-xs transition-colors ${
+                  item.differs
+                    ? 'bg-amber-50/55 border-l-3 border-l-amber-400'
+                    : 'hover:bg-slate-50/60'
+                }`}
+              >
+                {/* Desktop: 3-column aligned with sticky Groom / Bride header */}
+                <div className="hidden md:grid md:grid-cols-[minmax(0,38%)_minmax(0,31%)_minmax(0,31%)] md:gap-4 items-start">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono-tabular text-[10px] font-bold shrink-0 mt-0.5">
+                      {item.code}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-semibold text-slate-900 leading-snug break-words">
+                        {item.label}
+                      </span>
+                      {item.differs && (
+                        <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9.5px] font-bold uppercase tracking-wide align-middle">
+                          Differs
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  {row.category && (
-                    <div className="text-[10px] text-slate-400 mt-0.5">{row.category}</div>
-                  )}
+
+                  <div className="border-l border-slate-100 pl-3 min-w-0">
+                    <div
+                      className={`leading-snug break-words ${
+                        item.groomText.startsWith('—')
+                          ? 'text-slate-400'
+                          : 'text-slate-900 font-medium'
+                      }`}
+                    >
+                      {item.groomText}
+                    </div>
+                    {item.groomReason && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                        Reason: {item.groomReason}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="border-l border-slate-100 pl-3 min-w-0">
+                    <div
+                      className={`leading-snug break-words ${
+                        item.brideText.startsWith('—')
+                          ? 'text-slate-400'
+                          : 'text-slate-900 font-medium'
+                      }`}
+                    >
+                      {item.brideText}
+                    </div>
+                    {item.brideReason && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                        Reason: {item.brideReason}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Mobile: Stacked Question + Side-by-side Groom / Bride cards (Zero horizontal scroll) */}
+                <div className="md:hidden space-y-2">
+                  <div className="flex items-start gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono-tabular text-[10px] font-bold shrink-0 mt-0.5">
+                      {item.code}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 leading-snug break-words">
+                        {item.label}
+                      </p>
+                      {item.differs && (
+                        <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9.5px] font-bold uppercase tracking-wide">
+                          Differs
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-sky-50/65 border border-sky-200/70 p-2 min-w-0">
+                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-0.5">
+                        Groom
+                      </div>
+                      <div
+                        className={`text-xs leading-snug break-words ${
+                          item.groomText.startsWith('—')
+                            ? 'text-slate-400'
+                            : 'text-slate-900 font-medium'
+                        }`}
+                      >
+                        {item.groomText}
+                      </div>
+                      {item.groomReason && (
+                        <p className="text-[10.5px] text-slate-600 mt-1 leading-snug break-words">
+                          Reason: {item.groomReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg bg-rose-50/65 border border-rose-200/70 p-2 min-w-0">
+                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-rose-700 mb-0.5">
+                        Bride
+                      </div>
+                      <div
+                        className={`text-xs leading-snug break-words ${
+                          item.brideText.startsWith('—')
+                            ? 'text-slate-400'
+                            : 'text-slate-900 font-medium'
+                        }`}
+                      >
+                        {item.brideText}
+                      </div>
+                      {item.brideReason && (
+                        <p className="text-[10.5px] text-slate-600 mt-1 leading-snug break-words">
+                          Reason: {item.brideReason}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
-            </td>
-            <td className="py-3 px-4 align-top border-l border-slate-100">
-              <div
-                className={`leading-snug break-words ${
-                  row.groomText.startsWith('—') ? 'text-slate-400' : 'text-slate-900 font-medium'
-                }`}
-              >
-                {row.groomText}
-              </div>
-              {row.groomReason && (
-                <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                  Reason: {row.groomReason}
-                </div>
-              )}
-            </td>
-            <td className="py-3 px-4 align-top border-l border-slate-100">
-              <div
-                className={`leading-snug break-words ${
-                  row.brideText.startsWith('—') ? 'text-slate-400' : 'text-slate-900 font-medium'
-                }`}
-              >
-                {row.brideText}
-              </div>
-              {row.brideReason && (
-                <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                  Reason: {row.brideReason}
-                </div>
-              )}
-            </td>
-          </tr>
-        );
-      })}
-    </>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 });
 
@@ -380,12 +540,16 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
   const prefersReducedMotion = useReducedMotion();
 
   const [selectedCoupleId, setSelectedCoupleId] = useState<string>('');
-  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [selectedMuniFilter, setSelectedMuniFilter] = useState<string>('all');
+  const [mobileListOpen, setMobileListOpen] = useState(false);
   const [coupleSearch, setCoupleSearch] = useState('');
   const deferredCoupleSearch = useDeferredValue(coupleSearch);
+
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
+  const [differencesOnly, setDifferencesOnly] = useState(false);
   const [questionSearch, setQuestionSearch] = useState('');
   const deferredQuestionSearch = useDeferredValue(questionSearch);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
   // Actual Printed Certificate preview modal state
   const [certModalOpen, setCertModalOpen] = useState(false);
@@ -394,13 +558,30 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
   const qrMapRef = useRef<Record<string, string>>({});
   qrMapRef.current = qrMap;
 
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSelectedMuniFilter('all');
+  }, [activeMunicipalityId]);
+
+  useEffect(() => {
+    if (mobileListOpen) {
+      window.setTimeout(() => mobileSearchInputRef.current?.focus(), 60);
+    }
+  }, [mobileListOpen]);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
     [visibleMunicipalities]
   );
+
+  const filterableMunicipalities = useMemo(() => {
+    const pool = isSuperAdmin ? municipalities : visibleMunicipalities;
+    return [...pool].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isSuperAdmin, municipalities, visibleMunicipalities]);
+
+  const effectiveMuniFilterId =
+    activeMunicipalityId !== 'all' ? activeMunicipalityId : selectedMuniFilter;
 
   const muniById = useMemo(
     () => new Map(municipalities.map((m) => [m.id, m])),
@@ -441,14 +622,14 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     return map;
   }, [counselors]);
 
-  // Scoped couples respecting each role's existing scope (includes both Live and Sandbox couples)
+  // Scoped couples respecting each role's scope + optional per-tab municipality filter
   const scopedCouples = useMemo(() => {
-    if (activeMunicipalityId === 'all') {
+    if (effectiveMuniFilterId === 'all') {
       if (isSuperAdmin) return rawCouples;
       return rawCouples.filter((c) => visibleMuniIdSet.has(c.municipalityId));
     }
-    return rawCouples.filter((c) => c.municipalityId === activeMunicipalityId);
-  }, [rawCouples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+    return rawCouples.filter((c) => c.municipalityId === effectiveMuniFilterId);
+  }, [rawCouples, effectiveMuniFilterId, isSuperAdmin, visibleMuniIdSet]);
 
   // Fallback snapshot builder — called LAZILY only when the user actually opens a certificate modal
   const buildFallbackSnapshot = useCallback(
@@ -526,7 +707,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     ]
   );
 
-  // Strict start-to-printed-certificate finished couples list (lightweight — no eager cert snapshot construction!)
+  // Strict start-to-printed-certificate finished couples list
   const finishedCouples = useMemo<FinishedCoupleEntry[]>(() => {
     const list: FinishedCoupleEntry[] = [];
 
@@ -570,45 +751,8 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     return list.sort((a, b) => b.latestPrintedAt.localeCompare(a.latestPrintedAt));
   }, [scopedCouples, muniById]);
 
-  // Synchronously resolve selected index/entry on Render #1 (zero empty-state flash or double-mount lag!)
-  const selectedIndex = useMemo(() => {
-    if (finishedCouples.length === 0) return -1;
-    if (selectedCoupleId) {
-      const idx = finishedCouples.findIndex((e) => e.couple.id === selectedCoupleId);
-      if (idx >= 0) return idx;
-    }
-    return 0;
-  }, [finishedCouples, selectedCoupleId]);
-
-  const selectedEntry = selectedIndex >= 0 ? finishedCouples[selectedIndex] : null;
-  const deferredSelectedEntry = useDeferredValue(selectedEntry);
-
-  // Close searchable couple dropdown on outside click or Escape
-  useEffect(() => {
-    if (!dropdownOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDropdownOpen(false);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [dropdownOpen]);
-
-  useEffect(() => {
-    if (dropdownOpen) {
-      window.setTimeout(() => searchInputRef.current?.focus(), 20);
-    }
-  }, [dropdownOpen]);
-
-  const filteredDropdownCouples = useMemo(() => {
+  // Filtered couples in the Master sidebar / mobile drawer
+  const filteredSidebarCouples = useMemo(() => {
     const q = deferredCoupleSearch.trim().toLowerCase();
     if (!q) return finishedCouples;
     return finishedCouples.filter((entry) => {
@@ -624,20 +768,40 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     });
   }, [finishedCouples, deferredCoupleSearch]);
 
+  // Synchronously resolve selected index/entry from the active visible list
+  const selectedIndex = useMemo(() => {
+    if (finishedCouples.length === 0) return -1;
+    if (selectedCoupleId) {
+      const idx = finishedCouples.findIndex((e) => e.couple.id === selectedCoupleId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [finishedCouples, selectedCoupleId]);
+
+  const selectedEntry = selectedIndex >= 0 ? finishedCouples[selectedIndex] : null;
+  const deferredSelectedEntry = useDeferredValue(selectedEntry);
+
   const sandboxFinishedCount = useMemo(
     () => finishedCouples.filter((e) => e.isSandbox).length,
     [finishedCouples]
   );
 
-  // Build ordered Part 1 -> Part 2 vertical rows for the selected couple
-  const { tableRows, part1QuestionCount, part2QuestionCount, totalRowCount } = useMemo(() => {
+  // Build Category-grouped Part 1 -> Part 2 accordion sections for the selected couple
+  const {
+    categoryGroups,
+    part1QuestionCount,
+    part2QuestionCount,
+    totalDiffCount,
+    visibleRowCount,
+  } = useMemo(() => {
     const targetEntry = deferredSelectedEntry || selectedEntry;
     if (!targetEntry) {
       return {
-        tableRows: [] as TableRenderRow[],
+        categoryGroups: [] as QACategoryGroup[],
         part1QuestionCount: 0,
         part2QuestionCount: 0,
-        totalRowCount: 0,
+        totalDiffCount: 0,
+        visibleRowCount: 0,
       };
     }
 
@@ -649,9 +813,10 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     const part2Fields = fields.filter((f) => getFieldStage(f) === 'part2_office_exam');
 
     const qFilter = deferredQuestionSearch.trim().toLowerCase();
-    const rows: TableRenderRow[] = [];
+    const groups: QACategoryGroup[] = [];
+    let allDiffsInStage = 0;
 
-    const appendStageRows = (
+    const appendStageCategories = (
       stage: 'part1' | 'part2',
       stageFields: FormQuestionField[],
       groomBag: Record<string, any>,
@@ -660,14 +825,36 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
       if (stageFilter === 'part1' && stage !== 'part1') return;
       if (stageFilter === 'part2' && stage !== 'part2') return;
 
-      const stageRows: TableRenderRow[] = [];
       const prefix = stage === 'part1' ? 'P1' : 'P2';
+      const defaultCategory =
+        stage === 'part1' ? 'Pre-Marriage Intake Questions' : 'Supervised In-Office Exam';
+
+      const groupByCat = new Map<string, QACategoryGroup>();
+      const ensureGroup = (catName: string): QACategoryGroup => {
+        const cleanCat = catName.trim() || defaultCategory;
+        const mapKey = `${stage}::${cleanCat.toLowerCase()}`;
+        let grp = groupByCat.get(mapKey);
+        if (!grp) {
+          grp = {
+            key: mapKey,
+            stage,
+            categoryTitle: cleanCat,
+            items: [],
+            rowCount: 0,
+            diffCount: 0,
+          };
+          groupByCat.set(mapKey, grp);
+          groups.push(grp);
+        }
+        return grp;
+      };
 
       stageFields.forEach((field, idx) => {
         const qNum = idx + 1;
         const code = `${prefix}-Q${qNum}`;
         const gRaw = groomBag[field.id];
         const bRaw = brideBag[field.id];
+        const catTitle = (field.category || '').trim() || defaultCategory;
 
         if (field.type === 'likert_matrix') {
           const singleInfo = getSingleMatrixQuestionInfo(field);
@@ -694,21 +881,24 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
               Boolean(bEntry?.rating?.trim()) &&
               gEntry!.rating.trim().toLowerCase() !== bEntry!.rating.trim().toLowerCase();
 
+            if (differs) allDiffsInStage += 1;
+            if (differencesOnly && !differs) return;
+
             const matchesSearch =
               !qFilter ||
               singleInfo.combinedLabel.toLowerCase().includes(qFilter) ||
-              (field.category || '').toLowerCase().includes(qFilter) ||
+              catTitle.toLowerCase().includes(qFilter) ||
               gText.toLowerCase().includes(qFilter) ||
               bText.toLowerCase().includes(qFilter);
 
             if (matchesSearch) {
-              stageRows.push({
+              const grp = ensureGroup(catTitle);
+              grp.items.push({
                 kind: 'question',
                 key: `${stage}-${field.id}`,
                 stage,
                 code,
                 label: singleInfo.combinedLabel,
-                category: field.category || '',
                 audience: field.audience,
                 groomText: gText,
                 groomReason: field.audience === 'bride_only' ? undefined : gEntry?.reason?.trim(),
@@ -716,11 +906,13 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                 brideReason: field.audience === 'groom_only' ? undefined : bEntry?.reason?.trim(),
                 differs,
               });
+              grp.rowCount += 1;
+              if (differs) grp.diffCount += 1;
             }
             return;
           }
 
-          // Multi-statement Likert / Statement Rating Grid: expand each statement into its own aligned row
+          // Multi-statement rating grid
           const allStatements: string[] = [...statements];
           for (const extraKey of [...Object.keys(gParsed), ...Object.keys(bParsed)]) {
             const trimmed = extraKey.trim();
@@ -732,11 +924,13 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
             }
           }
 
-          const statementRows: TableRenderRow[] = [];
           const headerMatches =
             !qFilter ||
             field.label.toLowerCase().includes(qFilter) ||
-            (field.category || '').toLowerCase().includes(qFilter);
+            catTitle.toLowerCase().includes(qFilter);
+
+          const matchedStatements: MatrixStatementDisplay[] = [];
+          let matrixDiffs = 0;
 
           allStatements.forEach((stmt, sIdx) => {
             const gEntry = lookupMatrixStatementEntry(gParsed, stmt);
@@ -755,6 +949,9 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
               Boolean(bEntry?.rating?.trim()) &&
               gEntry!.rating.trim().toLowerCase() !== bEntry!.rating.trim().toLowerCase();
 
+            if (differs) allDiffsInStage += 1;
+            if (differencesOnly && !differs) return;
+
             const rowMatches =
               headerMatches ||
               stmt.toLowerCase().includes(qFilter) ||
@@ -762,33 +959,34 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
               bRating.toLowerCase().includes(qFilter);
 
             if (rowMatches) {
-              statementRows.push({
-                kind: 'matrix_statement',
+              matchedStatements.push({
                 key: `${stage}-${field.id}-stmt-${sIdx}`,
-                stage,
                 code: `${code}.${sIdx + 1}`,
                 statement: stmt,
-                audience: field.audience,
                 groomRating: gRating,
                 groomReason: field.audience === 'bride_only' ? undefined : gEntry?.reason?.trim(),
                 brideRating: bRating,
                 brideReason: field.audience === 'groom_only' ? undefined : bEntry?.reason?.trim(),
                 differs,
               });
+              if (differs) matrixDiffs += 1;
             }
           });
 
-          if (statementRows.length > 0) {
-            stageRows.push({
-              kind: 'matrix_header',
-              key: `${stage}-${field.id}-hdr`,
+          if (matchedStatements.length > 0) {
+            const grp = ensureGroup(catTitle);
+            grp.items.push({
+              kind: 'matrix_group',
+              key: `${stage}-${field.id}-matrix`,
               stage,
               code,
               label: field.label,
-              category: field.category || '',
-              statementCount: allStatements.length,
+              audience: field.audience,
+              statements: matchedStatements,
+              diffCount: matrixDiffs,
             });
-            stageRows.push(...statementRows);
+            grp.rowCount += matchedStatements.length;
+            grp.diffCount += matrixDiffs;
           }
           return;
         }
@@ -807,72 +1005,83 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
           hasValue(bRaw) &&
           !doAnswersMatch(gRaw, bRaw);
 
+        if (differs) allDiffsInStage += 1;
+        if (differencesOnly && !differs) return;
+
         const matchesSearch =
           !qFilter ||
           field.label.toLowerCase().includes(qFilter) ||
-          (field.category || '').toLowerCase().includes(qFilter) ||
+          catTitle.toLowerCase().includes(qFilter) ||
           gText.toLowerCase().includes(qFilter) ||
           bText.toLowerCase().includes(qFilter);
 
         if (matchesSearch) {
-          stageRows.push({
+          const grp = ensureGroup(catTitle);
+          grp.items.push({
             kind: 'question',
             key: `${stage}-${field.id}`,
             stage,
             code,
             label: field.label,
-            category: field.category || '',
             audience: field.audience,
             groomText: gText,
             brideText: bText,
             differs,
           });
+          grp.rowCount += 1;
+          if (differs) grp.diffCount += 1;
         }
       });
-
-      if (stageRows.length > 0) {
-        rows.push({
-          kind: 'section',
-          key: `section-${stage}`,
-          stage,
-          title:
-            stage === 'part1'
-              ? 'Part 1 — Pre-Marriage Intake Questionnaire'
-              : 'Part 2 — Supervised In-Office Exam',
-          subtitle:
-            stage === 'part1'
-              ? 'Questions answered during initial couple intake in exact form order'
-              : 'Blind supervised exam responses in exact form order',
-          questionCount: stageFields.length,
-        });
-        rows.push(...stageRows);
-      }
     };
 
-    appendStageRows(
+    appendStageCategories(
       'part1',
       part1Fields,
       cp.intake.groomAnswers || {},
       cp.intake.brideAnswers || {}
     );
-    appendStageRows(
+    appendStageCategories(
       'part2',
       part2Fields,
       cp.intake.part2GroomAnswers || {},
       cp.intake.part2BrideAnswers || {}
     );
 
-    const dataRows = rows.filter(
-      (r) => r.kind === 'question' || r.kind === 'matrix_statement'
-    ).length;
+    const visibleRows = groups.reduce((acc, g) => acc + g.rowCount, 0);
 
     return {
-      tableRows: rows,
+      categoryGroups: groups,
       part1QuestionCount: part1Fields.length,
       part2QuestionCount: part2Fields.length,
-      totalRowCount: dataRows,
+      totalDiffCount: allDiffsInStage,
+      visibleRowCount: visibleRows,
     };
-  }, [deferredSelectedEntry, selectedEntry, formsByMuniId, activeForm, stageFilter, deferredQuestionSearch]);
+  }, [
+    deferredSelectedEntry,
+    selectedEntry,
+    formsByMuniId,
+    activeForm,
+    stageFilter,
+    differencesOnly,
+    deferredQuestionSearch,
+  ]);
+
+  const handleToggleGroup = useCallback((groupKey: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  }, []);
+
+  const allGroupsCollapsed =
+    categoryGroups.length > 0 && categoryGroups.every((g) => Boolean(collapsedGroups[g.key]));
+
+  const handleToggleAllGroups = () => {
+    if (allGroupsCollapsed) {
+      setCollapsedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const g of categoryGroups) next[g.key] = true;
+      setCollapsedGroups(next);
+    }
+  };
 
   // Lazily construct the printed certificate snapshot ONLY when the certificate modal is actually open
   const activeModalBundle: PrintedCertificateBundle | null = useMemo(() => {
@@ -921,6 +1130,19 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     };
   }, [certModalOpen, activeModalBundle]);
 
+  // Close certificate modal or mobile drawer on Escape
+  useEffect(() => {
+    if (!certModalOpen && !mobileListOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (certModalOpen) setCertModalOpen(false);
+        else if (mobileListOpen) setMobileListOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [certModalOpen, mobileListOpen]);
+
   const openCertificateModal = (certType: CertificateType) => {
     setActiveCertType(certType);
     setCertModalOpen(true);
@@ -932,448 +1154,609 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
     setSelectedCoupleId(finishedCouples[nextIdx].couple.id);
   };
 
-  return (
-    <div className="space-y-5">
-      {/* Frozen Page Header + Searchable Couple Selector */}
-      <StickyTabHeader
-        mobileTitle={
-          selectedEntry
-            ? `${selectedEntry.couple.groomLabel} & ${selectedEntry.couple.brideLabel}`
-            : 'Couple Q&A Records'
-        }
-        mobileBadge={
-          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono-tabular font-bold text-emerald-800">
-            {finishedCouples.length}
-          </span>
-        }
-        expandLabel="Couple"
-        zIndexClass="z-[35]"
-      >
-      <div className="p-4 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-                <ListChecks className="w-4 h-4" />
-              </div>
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                Couple Q&amp;A Records
-              </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono-tabular">
-                {finishedCouples.length} Finished {finishedCouples.length === 1 ? 'Couple' : 'Couples'}
-              </span>
-              {sandboxFinishedCount > 0 && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1 font-mono-tabular">
-                  <FlaskConical className="w-3 h-3" />
-                  {sandboxFinishedCount} Sandbox
-                </span>
-              )}
+  const handleSelectCouple = (coupleId: string) => {
+    setSelectedCoupleId(coupleId);
+    setMobileListOpen(false);
+  };
+
+  const renderCoupleListContent = (isMobileDrawer: boolean) => (
+    <>
+      <div className="p-3 border-b border-slate-200 bg-slate-50/90 space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <ListChecks className="w-3.5 h-3.5" />
             </div>
-            <p className="text-xs text-slate-500 max-w-2xl">
-              Complete Part 1 to Part 2 question-and-answer log for live and sandbox couples who
-              completed every stage through official certificate printing.
-            </p>
+            <div className="min-w-0">
+              <h2 className="text-xs font-bold text-slate-900 truncate">Couple Q&amp;A</h2>
+              <p className="text-[10.5px] text-slate-500 font-mono-tabular">
+                {finishedCouples.length} finished
+                {sandboxFinishedCount > 0 ? ` · ${sandboxFinishedCount} sandbox` : ''}
+              </p>
+            </div>
           </div>
 
-          {/* Searchable Couple Dropdown + Prev / Next */}
-          {finishedCouples.length > 0 && selectedEntry && (
-            <div className="flex items-center gap-2 w-full lg:w-auto">
-              <div className="relative flex-1 lg:w-[390px]" ref={dropdownRef}>
+          {isMobileDrawer ? (
+            <button
+              type="button"
+              onClick={() => setMobileListOpen(false)}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+              aria-label="Close couple list"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            finishedCouples.length > 1 && (
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setDropdownOpen((v) => !v)}
-                  aria-expanded={dropdownOpen}
-                  aria-haspopup="listbox"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100/80 border border-slate-300 rounded-xl text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                  onClick={() => handleStepCouple(-1)}
+                  title="Previous couple"
+                  aria-label="Previous couple"
+                  className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
                 >
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      Selected Couple ({selectedIndex + 1} of {finishedCouples.length})
-                    </div>
-                    <div className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5">
-                      <span className="truncate">
-                        {selectedEntry.couple.groomLabel} &amp; {selectedEntry.couple.brideLabel}
-                      </span>
-                      {selectedEntry.isSandbox && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
-                          Sandbox
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono-tabular truncate">
-                      {selectedEntry.couple.registrationNo} · {selectedEntry.municipalityName}
-                    </div>
-                  </div>
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
-                      dropdownOpen ? 'rotate-180' : ''
-                    }`}
-                  />
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-
-                {dropdownOpen && (
-                  <div className="absolute right-0 mt-1.5 w-full bg-white border border-slate-200 rounded-xl shadow-xl z-40 overflow-hidden">
-                    <div className="p-2.5 border-b border-slate-100 bg-slate-50">
-                      <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          ref={searchInputRef}
-                          type="text"
-                          value={coupleSearch}
-                          onChange={(e) => setCoupleSearch(e.target.value)}
-                          placeholder="Search groom, bride, reg #, control #, LGU..."
-                          className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-                        />
-                        {coupleSearch && (
-                          <button
-                            type="button"
-                            onClick={() => setCoupleSearch('')}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                            aria-label="Clear couple search"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100" role="listbox">
-                      {filteredDropdownCouples.length === 0 ? (
-                        <div className="p-4 text-center text-xs text-slate-500">
-                          No finished couples match "{coupleSearch}".
-                        </div>
-                      ) : (
-                        filteredDropdownCouples.map((entry) => {
-                          const isSelected = entry.couple.id === selectedEntry.couple.id;
-                          return (
-                            <button
-                              key={entry.couple.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              onClick={() => {
-                                setSelectedCoupleId(entry.couple.id);
-                                setDropdownOpen(false);
-                                setCoupleSearch('');
-                              }}
-                              className={`w-full px-3.5 py-2.5 text-left transition cursor-pointer flex items-start justify-between gap-2 ${
-                                isSelected
-                                  ? 'bg-slate-900 text-white'
-                                  : 'bg-white hover:bg-slate-50 text-slate-900'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold truncate">
-                                  {entry.couple.groomLabel} &amp; {entry.couple.brideLabel}
-                                </div>
-                                <div
-                                  className={`text-[11px] font-mono-tabular truncate mt-0.5 ${
-                                    isSelected ? 'text-slate-300' : 'text-slate-500'
-                                  }`}
-                                >
-                                  {entry.couple.registrationNo} · {entry.municipalityName} · Printed{' '}
-                                  {formatDateMmDdYyyy(entry.latestPrintedAt)}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {entry.isSandbox && (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                      isSelected
-                                        ? 'bg-amber-400/25 text-amber-200'
-                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                                    }`}
-                                  >
-                                    Sandbox
-                                  </span>
-                                )}
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                    isSelected
-                                      ? 'bg-white/15 text-white'
-                                      : entry.pmcCert
-                                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  }`}
-                                >
-                                  {entry.pmcCert ? 'PMO + PMC' : 'PMO'}
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleStepCouple(1)}
+                  title="Next couple"
+                  aria-label="Next couple"
+                  className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-
-              {finishedCouples.length > 1 && (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleStepCouple(-1)}
-                    title="Previous couple"
-                    aria-label="Previous couple"
-                    className="p-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStepCouple(1)}
-                    title="Next couple"
-                    aria-label="Next couple"
-                    className="p-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-            </div>
+            )
           )}
         </div>
-      </div>
-      </StickyTabHeader>
 
-      {/* Selected Couple Summary Strip + Clickable Actual Printed Certificate Buttons */}
-      {selectedEntry && (
-        <div className="bg-white border border-slate-200 rounded-2xl px-4 sm:px-5 py-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-                <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                {selectedEntry.municipalityName}
-              </span>
-              <span className="font-mono-tabular">
-                Reg #: <strong className="text-slate-900">{selectedEntry.couple.registrationNo}</strong>
-              </span>
-              {selectedEntry.couple.targetWeddingDate && (
-                <span className="font-mono-tabular">
-                  Wedding:{' '}
-                  <strong className="text-slate-900">
-                    {formatDateMmDdYyyy(selectedEntry.couple.targetWeddingDate)}
-                  </strong>
-                </span>
-              )}
-              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {selectedEntry.pmcCert ? 'PMO & PMC Printed' : 'PMO Certificate Printed'}
-              </span>
-              {selectedEntry.isSandbox && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-semibold">
-                  <FlaskConical className="w-3 h-3 text-amber-700" />
-                  Sandbox Test Couple
-                </span>
-              )}
-            </div>
-
-            {/* Clickable Actual Printed Certificate Triggers */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => openCertificateModal('orientation')}
-                className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs transition cursor-pointer"
-              >
-                <FileBadge2 className="w-4 h-4 shrink-0" />
-                <span>
-                  {selectedEntry.pmcCert ? 'PMO Certificate' : 'View Printed Certificate'}
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
-                  {selectedEntry.pmoCert.controlNumber}
-                </span>
-              </button>
-
-              {selectedEntry.pmcCert && (
-                <button
-                  type="button"
-                  onClick={() => openCertificateModal('counseling')}
-                  className="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs transition cursor-pointer"
-                >
-                  <Award className="w-4 h-4 shrink-0" />
-                  <span>PMC Certificate</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
-                    {selectedEntry.pmcCert.controlNumber}
-                  </span>
-                </button>
-              )}
-            </div>
+        {/* Municipality Filter (Supervisors / Managers / Super Admin when viewing All LGUs) */}
+        {activeMunicipalityId === 'all' && filterableMunicipalities.length > 1 && (
+          <div className="relative flex items-center">
+            <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+            <select
+              aria-label="Filter finished couples by municipality"
+              value={selectedMuniFilter}
+              onChange={(e) => setSelectedMuniFilter(e.target.value)}
+              className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 cursor-pointer"
+            >
+              <option value="all">
+                All Municipalities ({filterableMunicipalities.length})
+              </option>
+              {filterableMunicipalities.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
           </div>
         )}
 
-      {/* Empty State when no couple in scope has finished start -> certificate print */}
-      {!selectedEntry ? (
-        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-2">
-          <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
-            <ListChecks className="w-5 h-5" />
-          </div>
-          <h2 className="text-sm font-bold text-slate-900">
-            No Completed Start-to-Certificate Couples Yet
-          </h2>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Couples appear here once both partners complete Part 1, complete Part 2, and have all
-            required certificates printed (PMO for 26+, or both PMO &amp; PMC for 25 and below).
-          </p>
+        {/* Searchable Couple Input */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            ref={isMobileDrawer ? mobileSearchInputRef : undefined}
+            type="text"
+            value={coupleSearch}
+            onChange={(e) => setCoupleSearch(e.target.value)}
+            placeholder="Search groom, bride, reg #, cert #..."
+            className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+          />
+          {coupleSearch && (
+            <button
+              type="button"
+              onClick={() => setCoupleSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              aria-label="Clear couple search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-      ) : (
-        /* Main Vertical-Questions x Horizontal-Groom/Bride Matrix Card */
-        <div
-          data-no-flip-children="true"
-          className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden"
-        >
-          {/* Quick Filter Toolbar */}
-          <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {(
-                [
-                  { id: 'all', label: `All (${part1QuestionCount + part2QuestionCount})` },
-                  { id: 'part1', label: `Part 1 (${part1QuestionCount})` },
-                  { id: 'part2', label: `Part 2 (${part2QuestionCount})` },
-                ] as const
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setStageFilter(pill.id)}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    stageFilter === pill.id
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+      </div>
+
+      {/* Scrollable Couple Cards */}
+      <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+        {filteredSidebarCouples.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            {finishedCouples.length === 0
+              ? 'No completed couples in this scope yet.'
+              : `No couples match "${coupleSearch}".`}
+          </div>
+        ) : (
+          filteredSidebarCouples.map((entry) => {
+            const isSelected = selectedEntry?.couple.id === entry.couple.id;
+            return (
+              <button
+                key={entry.couple.id}
+                type="button"
+                onClick={() => handleSelectCouple(entry.couple.id)}
+                aria-current={isSelected ? 'true' : undefined}
+                className={`w-full px-3.5 py-2.5 text-left transition cursor-pointer flex flex-col gap-1 ${
+                  isSelected
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white hover:bg-slate-50 text-slate-900'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-bold leading-snug line-clamp-2">
+                    {entry.couple.groomLabel} &amp; {entry.couple.brideLabel}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold shrink-0 ${
+                      isSelected
+                        ? 'bg-white/15 text-white'
+                        : entry.pmcCert
+                        ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    }`}
+                  >
+                    {entry.pmcCert ? 'PMO+PMC' : 'PMO'}
+                  </span>
+                </div>
+
+                <div
+                  className={`flex items-center justify-between gap-1.5 text-[10.5px] font-mono-tabular ${
+                    isSelected ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
-                  {pill.label}
-                </button>
-              ))}
-              <span className="text-[11px] text-slate-500 ml-1 font-mono-tabular">
-                Showing {totalRowCount} {totalRowCount === 1 ? 'row' : 'rows'}
-              </span>
-            </div>
+                  <span className="truncate">
+                    {entry.couple.registrationNo} · {entry.municipalityName}
+                  </span>
+                  <span className="shrink-0">{formatDateMmDdYyyy(entry.latestPrintedAt)}</span>
+                </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={questionSearch}
-                onChange={(e) => setQuestionSearch(e.target.value)}
-                placeholder="Filter questions or answers..."
-                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
-              {questionSearch && (
-                <button
-                  type="button"
-                  onClick={() => setQuestionSearch('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  aria-label="Clear question filter"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                {entry.isSandbox && (
+                  <span
+                    className={`self-start px-1.5 py-0.2 rounded text-[9.5px] font-semibold inline-flex items-center gap-1 ${
+                      isSelected
+                        ? 'bg-amber-400/20 text-amber-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    <FlaskConical className="w-2.5 h-2.5" />
+                    <span>Sandbox</span>
+                  </span>
+                )}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* Mobile Compact Sticky Couple Switcher Bar (< lg) */}
+      <div className="lg:hidden no-print sticky top-[56px] z-30 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl px-3 py-2 shadow-xs flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setMobileListOpen(true)}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <span className="w-7 h-7 rounded-lg bg-slate-900 text-white inline-flex items-center justify-center shrink-0">
+            <Users className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              {selectedEntry
+                ? `Couple ${selectedIndex + 1} of ${finishedCouples.length} · Tap to switch`
+                : 'Couple Q&A Records'}
+            </p>
+            <p className="text-xs font-bold text-slate-900 truncate">
+              {selectedEntry
+                ? `${selectedEntry.couple.groomLabel} & ${selectedEntry.couple.brideLabel}`
+                : 'No completed couples yet'}
+            </p>
           </div>
+          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
 
-          {/* Q&A Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-900 text-white border-b border-slate-800">
-                  <th className="py-3.5 px-4 w-[38%] min-w-[260px] align-top">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Vertical Sequence
-                    </div>
-                    <div className="text-sm font-bold text-white mt-0.5">
-                      Individual Questions (Part 1 → Part 2)
-                    </div>
-                    <div className="text-[11px] text-slate-300 font-normal mt-1">
-                      In exact Form Builder order · Rating grids expanded per statement
-                    </div>
-                  </th>
+        {finishedCouples.length > 1 && (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleStepCouple(-1)}
+              aria-label="Previous couple"
+              className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStepCouple(1)}
+              aria-label="Next couple"
+              className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
 
-                  {/* Groom Column Header with Name + Part 1 & Part 2 Date/Time */}
-                  <th className="py-3.5 px-4 w-[31%] min-w-[230px] align-top border-l border-slate-800 bg-sky-950/60">
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-                      <User className="w-3 h-3" />
-                      <span>Groom</span>
+      {/* Master-Detail Split Layout */}
+      <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+        {/* LEFT MASTER SIDEBAR (Desktop lg+) */}
+        <aside className="hidden lg:flex lg:flex-col w-[310px] xl:w-[340px] shrink-0 sticky top-[76px] max-h-[calc(100vh-92px)] bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+          {renderCoupleListContent(false)}
+        </aside>
+
+        {/* RIGHT DETAIL PANE */}
+        <div className="flex-1 min-w-0 space-y-3.5">
+          {!selectedEntry ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <ListChecks className="w-5 h-5" />
+              </div>
+              <h2 className="text-sm font-bold text-slate-900">
+                No Completed Start-to-Certificate Couples Yet
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Couples appear here once both partners complete Part 1, complete Part 2, and have
+                all required certificates printed (PMO for 26+, or both PMO &amp; PMC for 25 and
+                below).
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Compact 1-Line Couple Summary Bar + Printed Certificate Buttons */}
+              <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-2xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                      {selectedEntry.couple.groomLabel} &amp; {selectedEntry.couple.brideLabel}
+                    </h1>
+                    {selectedEntry.isSandbox && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                        <FlaskConical className="w-3 h-3 text-amber-700" />
+                        <span>Sandbox</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-slate-600">
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                      {selectedEntry.municipalityName}
+                    </span>
+                    <span className="font-mono-tabular">
+                      Reg #:{' '}
+                      <strong className="text-slate-900">{selectedEntry.couple.registrationNo}</strong>
+                    </span>
+                    {selectedEntry.couple.targetWeddingDate && (
+                      <span className="font-mono-tabular">
+                        Wedding:{' '}
+                        <strong className="text-slate-900">
+                          {formatDateMmDdYyyy(selectedEntry.couple.targetWeddingDate)}
+                        </strong>
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {selectedEntry.pmcCert ? 'PMO & PMC Printed' : 'PMO Printed'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Clickable Printed Certificate Buttons */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openCertificateModal('orientation')}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer whitespace-nowrap"
+                  >
+                    <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{selectedEntry.pmcCert ? 'PMO Cert' : 'View Certificate'}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
+                      {selectedEntry.pmoCert.controlNumber}
+                    </span>
+                  </button>
+
+                  {selectedEntry.pmcCert && (
+                    <button
+                      type="button"
+                      onClick={() => openCertificateModal('counseling')}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer whitespace-nowrap"
+                    >
+                      <Award className="w-3.5 h-3.5 shrink-0" />
+                      <span>PMC Cert</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono-tabular text-[10px]">
+                        {selectedEntry.pmcCert.controlNumber}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Quick Q&A Filter Toolbar (Stage + Differences Only + Expand/Collapse + Search) */}
+              <div className="bg-white border border-slate-200 rounded-2xl px-3.5 py-2.5 shadow-2xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `All (${part1QuestionCount + part2QuestionCount})` },
+                      { id: 'part1', label: `Part 1 (${part1QuestionCount})` },
+                      { id: 'part2', label: `Part 2 (${part2QuestionCount})` },
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setStageFilter(pill.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        stageFilter === pill.id
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+
+                  {/* Differences Only Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setDifferencesOnly((v) => !v)}
+                    aria-pressed={differencesOnly}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                      differencesOnly
+                        ? 'bg-amber-600 border-amber-600 text-white shadow-2xs'
+                        : totalDiffCount > 0
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Differences Only</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular font-extrabold ${
+                        differencesOnly
+                          ? 'bg-white/20 text-white'
+                          : 'bg-amber-200/80 text-amber-950'
+                      }`}
+                    >
+                      {totalDiffCount}
+                    </span>
+                  </button>
+
+                  {categoryGroups.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleToggleAllGroups}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {allGroupsCollapsed ? 'Expand All' : 'Collapse All'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 w-full xl:w-auto">
+                  <span className="text-[11px] text-slate-500 font-mono-tabular whitespace-nowrap hidden sm:inline">
+                    {visibleRowCount} {visibleRowCount === 1 ? 'row' : 'rows'}
+                  </span>
+                  <div className="relative flex-1 xl:w-60">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={questionSearch}
+                      onChange={(e) => setQuestionSearch(e.target.value)}
+                      placeholder="Filter questions or answers..."
+                      className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                    {questionSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setQuestionSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label="Clear question filter"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile Compact Groom / Bride Submission Timestamps Strip (< md) */}
+              <div className="md:hidden grid grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded-xl bg-sky-950 text-white p-2.5 space-y-1">
+                  <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                    <User className="w-3 h-3" />
+                    <span>Groom</span>
+                  </div>
+                  <p className="font-bold text-xs truncate">{selectedEntry.couple.groomLabel}</p>
+                  <p className="text-[10px] text-sky-200/90 font-mono-tabular">
+                    P1: {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.groomSubmittedAt, '—')}
+                  </p>
+                  <p className="text-[10px] text-sky-200/90 font-mono-tabular">
+                    P2:{' '}
+                    {formatDateTimeMmDdYyyy(
+                      selectedEntry.couple.intake.part2GroomSubmittedAt,
+                      '—'
+                    )}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-rose-950 text-white p-2.5 space-y-1">
+                  <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                    <User className="w-3 h-3" />
+                    <span>Bride</span>
+                  </div>
+                  <p className="font-bold text-xs truncate">{selectedEntry.couple.brideLabel}</p>
+                  <p className="text-[10px] text-rose-200/90 font-mono-tabular">
+                    P1: {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.brideSubmittedAt, '—')}
+                  </p>
+                  <p className="text-[10px] text-rose-200/90 font-mono-tabular">
+                    P2:{' '}
+                    {formatDateTimeMmDdYyyy(
+                      selectedEntry.couple.intake.part2BrideSubmittedAt,
+                      '—'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Sticky Desktop Groom vs. Bride Comparison Header (md+) */}
+              <div className="hidden md:grid md:grid-cols-[minmax(0,38%)_minmax(0,31%)_minmax(0,31%)] md:gap-4 sticky top-[68px] z-20 rounded-2xl bg-slate-900 text-white px-4 py-3 shadow-md border border-slate-800 text-xs">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Grouped by Category
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5">
+                    Questions (Part 1 → Part 2)
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    Click any category card below to collapse or expand
+                  </div>
+                </div>
+
+                <div className="border-l border-slate-700/80 pl-3 min-w-0">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                    <User className="w-3 h-3" />
+                    <span>Groom</span>
+                    {selectedEntry.couple.intake.part2GroomVia === 'paper_staff' && (
+                      <span className="px-1.5 py-0.2 rounded bg-sky-800/80 text-[9.5px] font-sans text-sky-100">
+                        Paper P2
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5 truncate">
+                    {selectedEntry.couple.groomLabel}
+                  </div>
+                  <div className="mt-1 space-y-0.5 text-[10.5px] text-sky-100/90 font-mono-tabular">
+                    <div className="flex items-center gap-1 truncate">
+                      <Clock className="w-3 h-3 text-sky-300 shrink-0" />
+                      <span className="text-sky-300 font-sans font-semibold">P1:</span>
+                      <span className="truncate">
+                        {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.groomSubmittedAt, '—')}
+                      </span>
                     </div>
-                    <div className="text-sm font-bold text-white mt-0.5 leading-snug">
-                      {selectedEntry.couple.groomLabel}
-                    </div>
-                    <div className="mt-2 space-y-1 text-[11px] font-normal text-sky-100/90 font-mono-tabular">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <Clock className="w-3 h-3 text-sky-300 shrink-0" />
-                        <span className="text-sky-300 font-sans font-semibold">Part 1:</span>
-                        <span>
-                          {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.groomSubmittedAt, '—')}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <Clock className="w-3 h-3 text-sky-300 shrink-0" />
-                        <span className="text-sky-300 font-sans font-semibold">Part 2:</span>
-                        <span>
-                          {formatDateTimeMmDdYyyy(
-                            selectedEntry.couple.intake.part2GroomSubmittedAt,
-                            '—'
-                          )}
-                        </span>
-                        {selectedEntry.couple.intake.part2GroomVia === 'paper_staff' && (
-                          <span className="px-1.5 py-0.2 rounded bg-sky-800/80 text-[10px] font-sans">
-                            Paper
-                          </span>
+                    <div className="flex items-center gap-1 truncate">
+                      <Clock className="w-3 h-3 text-sky-300 shrink-0" />
+                      <span className="text-sky-300 font-sans font-semibold">P2:</span>
+                      <span className="truncate">
+                        {formatDateTimeMmDdYyyy(
+                          selectedEntry.couple.intake.part2GroomSubmittedAt,
+                          '—'
                         )}
-                      </div>
+                      </span>
                     </div>
-                  </th>
+                  </div>
+                </div>
 
-                  {/* Bride Column Header with Name + Part 1 & Part 2 Date/Time */}
-                  <th className="py-3.5 px-4 w-[31%] min-w-[230px] align-top border-l border-slate-800 bg-rose-950/50">
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-rose-300">
-                      <User className="w-3 h-3" />
-                      <span>Bride</span>
+                <div className="border-l border-slate-700/80 pl-3 min-w-0">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+                    <User className="w-3 h-3" />
+                    <span>Bride</span>
+                    {selectedEntry.couple.intake.part2BrideVia === 'paper_staff' && (
+                      <span className="px-1.5 py-0.2 rounded bg-rose-800/80 text-[9.5px] font-sans text-rose-100">
+                        Paper P2
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5 truncate">
+                    {selectedEntry.couple.brideLabel}
+                  </div>
+                  <div className="mt-1 space-y-0.5 text-[10.5px] text-rose-100/90 font-mono-tabular">
+                    <div className="flex items-center gap-1 truncate">
+                      <Clock className="w-3 h-3 text-rose-300 shrink-0" />
+                      <span className="text-rose-300 font-sans font-semibold">P1:</span>
+                      <span className="truncate">
+                        {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.brideSubmittedAt, '—')}
+                      </span>
                     </div>
-                    <div className="text-sm font-bold text-white mt-0.5 leading-snug">
-                      {selectedEntry.couple.brideLabel}
-                    </div>
-                    <div className="mt-2 space-y-1 text-[11px] font-normal text-rose-100/90 font-mono-tabular">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <Clock className="w-3 h-3 text-rose-300 shrink-0" />
-                        <span className="text-rose-300 font-sans font-semibold">Part 1:</span>
-                        <span>
-                          {formatDateTimeMmDdYyyy(selectedEntry.couple.intake.brideSubmittedAt, '—')}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <Clock className="w-3 h-3 text-rose-300 shrink-0" />
-                        <span className="text-rose-300 font-sans font-semibold">Part 2:</span>
-                        <span>
-                          {formatDateTimeMmDdYyyy(
-                            selectedEntry.couple.intake.part2BrideSubmittedAt,
-                            '—'
-                          )}
-                        </span>
-                        {selectedEntry.couple.intake.part2BrideVia === 'paper_staff' && (
-                          <span className="px-1.5 py-0.2 rounded bg-rose-800/80 text-[10px] font-sans">
-                            Paper
-                          </span>
+                    <div className="flex items-center gap-1 truncate">
+                      <Clock className="w-3 h-3 text-rose-300 shrink-0" />
+                      <span className="text-rose-300 font-sans font-semibold">P2:</span>
+                      <span className="truncate">
+                        {formatDateTimeMmDdYyyy(
+                          selectedEntry.couple.intake.part2BrideSubmittedAt,
+                          '—'
                         )}
-                      </div>
+                      </span>
                     </div>
-                  </th>
-                </tr>
-              </thead>
+                  </div>
+                </div>
+              </div>
 
-              <tbody
-                className={`divide-y divide-slate-100 transition-opacity duration-150 ${
+              {/* Grouped Category Accordion Cards */}
+              <div
+                data-no-flip-children="true"
+                className={`space-y-3 transition-opacity duration-150 ${
                   deferredSelectedEntry && deferredSelectedEntry.couple.id !== selectedEntry.couple.id
                     ? 'opacity-60'
                     : 'opacity-100'
                 }`}
               >
-                <QATableRows tableRows={tableRows} />
-              </tbody>
-            </table>
-          </div>
+                {categoryGroups.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl py-12 px-6 text-center space-y-2">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-900">
+                      {differencesOnly
+                        ? 'No differing answers found in this view'
+                        : 'No questions match your current filter'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {differencesOnly
+                        ? 'Groom and Bride matched on every question in this section. Turn off "Differences Only" to view all answers.'
+                        : 'Try clearing the search box or switching between Part 1, Part 2, and All.'}
+                    </p>
+                    {differencesOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setDifferencesOnly(false)}
+                        className="mt-1 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Show All Answers
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  categoryGroups.map((group) => (
+                    <QACategoryCard
+                      key={group.key}
+                      group={group}
+                      isCollapsed={Boolean(collapsedGroups[group.key])}
+                      onToggle={handleToggleGroup}
+                    />
+                  ))
+                )}
+              </div>
+            </>
+          )}
         </div>
-      )}
+      </div>
 
-      {/* Actual Printed Certificate Modal (Exact Frozen Format from Certificates Tab) */}
+      {/* Mobile Couple Picker Drawer (< lg) */}
+      <AnimatePresence>
+        {mobileListOpen && (
+          <motion.div
+            key="couple-qa-mobile-drawer-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => setMobileListOpen(false)}
+            className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          >
+            <motion.div
+              key="couple-qa-mobile-drawer-panel"
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 24 }}
+              animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 18 }}
+              transition={{ duration: 0.18 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md h-[82vh] bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+            >
+              {renderCoupleListContent(true)}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Actual Printed Certificate Modal (Exact Frozen Format, Zero-Shake Scroll Gutter) */}
       <AnimatePresence>
         {certModalOpen && selectedEntry && activeModalBundle && (
           <motion.div
@@ -1387,12 +1770,10 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
           >
             <motion.div
               key={`couple-qa-cert-modal-${selectedEntry.couple.id}-${activeModalBundle.certType}`}
-              initial={
-                prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 10 }
-              }
-              animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
-              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+              animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
             >
@@ -1419,7 +1800,6 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {/* PMO / PMC Switcher when couple has both certificates */}
                   {selectedEntry.pmcCert && (
                     <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
                       <button
@@ -1486,7 +1866,7 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
               )}
 
               {/* Full-Scale Exact Printed Certificate Face */}
-              <div className="flex-1 overflow-auto p-4 bg-slate-100">
+              <div className="flex-1 overflow-y-scroll overflow-x-hidden p-4 bg-slate-100">
                 <CertificateCanvasEditor
                   layout={activeModalBundle.snapshot.layout}
                   municipality={activeModalBundle.snapshotMunicipality}
