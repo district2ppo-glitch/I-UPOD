@@ -40,7 +40,6 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
   isSandboxMode,
 }) => {
   const [blankRowsCount, setBlankRowsCount] = useState<number>(5);
-  const [showAfternoonCol, setShowAfternoonCol] = useState<boolean>(true);
 
   useEffect(() => {
     if (!session) return;
@@ -89,14 +88,12 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
     ).length;
   }, [enrolledCouples, sessionDateRef]);
 
-  useEffect(() => {
-    if (!session) return;
-    const hasAfternoon =
-      mandatoryOrMovedPmcCount > 0 ||
-      team.counseling.length > 0 ||
-      session.track.includes('Counseling');
-    setShowAfternoonCol(hasAfternoon);
-  }, [session?.id, mandatoryOrMovedPmcCount, team.counseling.length, session?.track]);
+  const hasAfternoonTrack = Boolean(
+    session &&
+      (mandatoryOrMovedPmcCount > 0 ||
+        team.counseling.length > 0 ||
+        session.track.includes('Counseling'))
+  );
 
   if (!session || typeof document === 'undefined') return null;
 
@@ -168,7 +165,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
               <span>Printable PMOC Attendance Sheet · {session.sessionCode}</span>
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Ready for pen-and-ink couple signatures during Morning Orientation (PMO) and Afternoon Counseling (PMC).
+              Official session roster for Morning Orientation (PMO) and Afternoon Counseling (PMC).
             </p>
           </div>
 
@@ -185,16 +182,6 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                 <option value={5}>5</option>
                 <option value={10}>10</option>
               </select>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showAfternoonCol}
-                onChange={(e) => setShowAfternoonCol(e.target.checked)}
-                className="accent-slate-900"
-              />
-              <span>Afternoon PMC Column</span>
             </label>
 
             <button
@@ -239,7 +226,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                     {sessionMuni?.name || 'LGU'}
                   </p>
                   <h1 className="text-base sm:text-lg font-bold text-slate-950 leading-tight mt-0.5">
-                    OFFICIAL PMOC SESSION ATTENDANCE &amp; SIGN-IN SHEET
+                    OFFICIAL PMOC SESSION ATTENDANCE SHEET
                   </h1>
                   <p className="text-[11px] text-slate-600 mt-0.5">
                     Pre-Marriage Orientation (Morning) &amp; Pre-Marriage Counseling (Afternoon — Mandatory ≤25 yrs)
@@ -313,7 +300,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                         .join(', ')
                     : 'To be assigned'}
                 </p>
-                {showAfternoonCol && (
+                {hasAfternoonTrack && (
                   <p className="text-[11px] text-slate-900 mt-0.5">
                     <strong>PMC:</strong>{' '}
                     {team.counseling.length > 0
@@ -331,7 +318,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
               </div>
             </section>
 
-            {/* Numbered Couple Sign-In Table */}
+            {/* Numbered Couple Attendance Table */}
             <section className="overflow-x-auto border border-slate-400 rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -340,24 +327,10 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                     <th className="py-2.5 px-3 border-r border-slate-300">
                       Couple Name (Groom &amp; Bride) / Reg. No.
                     </th>
-                    <th className="py-2.5 px-2 w-16 text-center border-r border-slate-300">
+                    <th className="py-2.5 px-2 w-20 text-center border-r border-slate-300">
                       Ages (G/B)
                     </th>
-                    <th className="py-2.5 px-2.5 w-28 border-r border-slate-300">Track</th>
-                    <th className="py-2.5 px-3 w-44 border-r border-slate-300">
-                      Morning PMO Signature
-                      <span className="block text-[9.5px] font-normal text-slate-500">
-                        Groom / Bride
-                      </span>
-                    </th>
-                    {showAfternoonCol && (
-                      <th className="py-2.5 px-3 w-44">
-                        Afternoon PMC Signature
-                        <span className="block text-[9.5px] font-normal text-slate-500">
-                          Mandatory ≤25 / Assigned
-                        </span>
-                      </th>
-                    )}
+                    <th className="py-2.5 px-3 w-36">Track</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-300">
@@ -366,7 +339,6 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                     const isMand = isMandatoryCounselingCouple(cp, sessionDateRef);
                     const att = cp.intake.sessionAttendance;
                     const isMovedPmc = !isMand && Boolean(att?.counselingAssigned || att?.counselingAttended);
-                    const needsPmc = isMand || isMovedPmc;
 
                     return (
                       <tr key={cp.id}>
@@ -384,7 +356,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                         <td className="py-3 px-2 text-center font-mono-tabular text-slate-800 border-r border-slate-300">
                           {ages.groomAge ?? '—'} / {ages.brideAge ?? '—'}
                         </td>
-                        <td className="py-3 px-2.5 text-[11px] border-r border-slate-300">
+                        <td className="py-3 px-3 text-[11px]">
                           {isMand ? (
                             <span className="font-bold text-amber-900">PMO + PMC (≤25)</span>
                           ) : isMovedPmc ? (
@@ -393,24 +365,6 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                             <span className="text-slate-700">Morning PMO</span>
                           )}
                         </td>
-                        <td className="py-3 px-3 border-r border-slate-300 align-bottom">
-                          <div className="space-y-2.5">
-                            <div className="border-b border-dotted border-slate-400 h-4" />
-                            <div className="border-b border-dotted border-slate-400 h-3" />
-                          </div>
-                        </td>
-                        {showAfternoonCol && (
-                          <td className="py-3 px-3 align-bottom">
-                            {needsPmc ? (
-                              <div className="space-y-2.5">
-                                <div className="border-b border-dotted border-slate-400 h-4" />
-                                <div className="border-b border-dotted border-slate-400 h-3" />
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-400 italic">N/A</span>
-                            )}
-                          </td>
-                        )}
                       </tr>
                     );
                   })}
@@ -427,19 +381,9 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
                       <td className="py-3.5 px-2 text-center text-slate-300 border-r border-slate-300">
                         __ / __
                       </td>
-                      <td className="py-3.5 px-2.5 text-[10px] text-slate-400 border-r border-slate-300">
+                      <td className="py-3.5 px-3 text-[10px] text-slate-400">
                         Walk-In / Late
                       </td>
-                      <td className="py-3.5 px-3 border-r border-slate-300">
-                        <div className="border-b border-dotted border-slate-300 h-4" />
-                        <div className="border-b border-dotted border-slate-300 h-3.5 mt-1.5" />
-                      </td>
-                      {showAfternoonCol && (
-                        <td className="py-3.5 px-3">
-                          <div className="border-b border-dotted border-slate-300 h-4" />
-                          <div className="border-b border-dotted border-slate-300 h-3.5 mt-1.5" />
-                        </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -449,7 +393,7 @@ export const PMOCAttendanceSheetModal: React.FC<PMOCAttendanceSheetModalProps> =
             {/* Counselor Certification Signatory Footer */}
             <footer className="pt-4 border-t border-slate-300 space-y-4 text-xs">
               <p className="text-[11px] text-slate-600">
-                <strong>Certification:</strong> We hereby certify that the couples who affixed their signatures above personally attended and completed the Pre-Marriage Orientation{showAfternoonCol ? ' and/or Counseling' : ''} session conducted on{' '}
+                <strong>Certification:</strong> We hereby certify that the couples listed above personally attended and completed the Pre-Marriage Orientation{hasAfternoonTrack ? ' and/or Counseling' : ''} session conducted on{' '}
                 <strong className="font-mono-tabular">{session.date}</strong> at{' '}
                 <strong>{session.venue}</strong>.
               </p>

@@ -94,16 +94,6 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
   const deferredSearch = useDeferredValue(searchQuery);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
-  // Auto-expand the most recent Scheduled Done session on first appearance
-  useEffect(() => {
-    if (items.length === 0) return;
-    setExpandedIds((prev) => {
-      const hasAnyExpanded = items.some((it) => prev[it.session.id]);
-      if (hasAnyExpanded) return prev;
-      return { ...prev, [items[0].session.id]: true };
-    });
-  }, [items]);
-
   const availableMonths = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
     for (const item of items) {
@@ -327,10 +317,26 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
                   return (
                     <div
                       key={session.id}
-                      className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs"
+                      className={`bg-white border rounded-2xl overflow-hidden shadow-2xs transition-colors ${
+                        isExpanded
+                          ? 'border-indigo-300 ring-1 ring-indigo-200/70'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
                     >
-                      {/* Session Archive Summary Header */}
-                      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      {/* Clickable Schedule Card Header — click anywhere to expand attendees */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleExpand(session.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleExpand(session.id);
+                          }
+                        }}
+                        className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 cursor-pointer select-none hover:bg-slate-50/70 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                      >
                         <div className="flex items-start gap-3 min-w-0">
                           <MunicipalityLogoBadge municipality={municipality} size="md" />
                           <div className="min-w-0 space-y-1">
@@ -381,8 +387,8 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
                           </div>
                         </div>
 
-                        {/* Metrics & Actions */}
-                        <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center lg:items-end xl:items-center gap-2.5 shrink-0">
+                        {/* Compact Metrics + Expand Chevron */}
+                        <div className="flex items-center justify-between lg:justify-end gap-2.5 shrink-0">
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-semibold text-slate-800 font-mono-tabular inline-flex items-center gap-1">
                               <Users className="w-3.5 h-3.5 text-slate-500" />
@@ -411,30 +417,20 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenAttendanceSheet(session)}
-                              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                              title="Open Printable Official PMOC Attendance Sheet"
-                            >
-                              <Printer className="w-3.5 h-3.5 text-slate-600" />
-                              <span>Attendance Sheet</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => toggleExpand(session.id)}
-                              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                            >
-                              <span>{isExpanded ? 'Hide Attendees' : 'Attendees & Records'}</span>
-                              {isExpanded ? (
-                                <ChevronUp className="w-3.5 h-3.5" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`w-8 h-8 rounded-full border inline-flex items-center justify-center shrink-0 transition-colors ${
+                              isExpanded
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : 'bg-slate-50 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4" />
+                            )}
+                          </span>
                         </div>
                       </div>
 
@@ -514,13 +510,22 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
                             </div>
                           ) : (
                             <div className="space-y-2.5">
-                              <div className="flex items-center justify-between">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
                                   <UserCheck className="w-4 h-4 text-indigo-600" />
                                   <span>
                                     Attendee Roster &amp; Records ({evalInfo.enrolledCouples.length})
                                   </span>
                                 </h3>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenAttendanceSheet(session)}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-2xs"
+                                  title="Open Printable Official PMOC Attendance Sheet"
+                                >
+                                  <Printer className="w-3.5 h-3.5 text-slate-600" />
+                                  <span>Attendance Sheet</span>
+                                </button>
                               </div>
 
                               {evalInfo.enrolledCouples.map((cp, idx) => {
