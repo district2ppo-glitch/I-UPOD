@@ -1,11 +1,16 @@
 import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
+  applySessionScopeToUser,
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   SESSION_IDLE_TIMEOUT_MS,
   verifySessionFromRequest,
 } from '../_lib/session.js';
-import { mapUserFromRow, sanitizeUserForClient } from '../_lib/mappers.js';
+import {
+  mapUserFromRow,
+  normalizeDelegationConfig,
+  sanitizeUserForClient,
+} from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
 
 export async function GET(request: Request): Promise<Response> {
@@ -29,11 +34,14 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   try {
-    const { data: userRow, error } = await admin
-      .from('users')
-      .select('*')
-      .eq('id', verification.payload.uid)
-      .maybeSingle();
+    const [{ data: userRow, error }, delRes] = await Promise.all([
+      admin.from('users').select('*').eq('id', verification.payload.uid).maybeSingle(),
+      admin
+        .from('questionnaire_configs')
+        .select('categories, updated_at')
+        .eq('id', 'app_delegation_config')
+        .maybeSingle(),
+    ]);
 
     if (error) throw new Error(error.message);
     if (!userRow) {
@@ -48,10 +56,16 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    const user = mapUserFromRow(userRow);
-    if (user.status !== 'Active') {
+    const dbUser = mapUserFromRow(userRow);
+    const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+    const scopedUser = applySessionScopeToUser(
+      dbUser,
+      verification.payload,
+      delegation.temporaryAssignments
+    );
+    if (!scopedUser) {
       return Response.json(
-        { authenticated: false, reason: 'suspended' },
+        { authenticated: false, reason: dbUser.status !== 'Active' ? 'suspended' : 'scope_revoked' },
         {
           headers: {
             'Set-Cookie': buildClearSessionCookieHeader(request),
@@ -65,7 +79,7 @@ export async function GET(request: Request): Promise<Response> {
     return Response.json(
       {
         authenticated: true,
-        user: sanitizeUserForClient(user),
+        user: sanitizeUserForClient(scopedUser),
         expiresAt: verification.payload.exp,
         idleTimeoutMs: SESSION_IDLE_TIMEOUT_MS,
       },

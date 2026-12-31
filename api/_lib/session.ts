@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { User, UserRole } from '../../src/types';
+import type { TemporaryStaffAssignment, User, UserRole } from '../../src/types';
+import { isUserAuthorizedForSessionScope } from '../../src/utils/staffScopeUtils.js';
 import { getSupabaseServiceKey } from './supabaseAdmin.js';
 
 export const SESSION_COOKIE_NAME = 'iupod_session';
@@ -10,6 +11,9 @@ export interface SessionPayload {
   uid: string;
   role: UserRole;
   muniId: string;
+  isActing?: boolean;
+  actingLabel?: string;
+  baseRole?: UserRole;
   iat: number; // ms epoch
   lastActive: number; // ms epoch
   exp: number; // ms epoch
@@ -44,15 +48,43 @@ export function signSessionToken(payload: SessionPayload): string {
   return `${encoded}.${base64UrlEncode(sig)}`;
 }
 
-export function createNewSessionPayload(user: Pick<User, 'id' | 'role' | 'municipalityId'>): SessionPayload {
+export function createNewSessionPayload(
+  user: Pick<User, 'id' | 'role' | 'municipalityId' | 'isActingSession' | 'actingRoleLabel' | 'baseRole'>
+): SessionPayload {
   const now = Date.now();
   return {
     uid: user.id,
     role: user.role,
     muniId: user.municipalityId,
+    ...(user.isActingSession ? { isActing: true } : {}),
+    ...(user.actingRoleLabel ? { actingLabel: user.actingRoleLabel } : {}),
+    ...(user.baseRole && user.baseRole !== user.role ? { baseRole: user.baseRole } : {}),
     iat: now,
     lastActive: now,
     exp: now + SESSION_MAX_AGE_SECONDS * 1000,
+  };
+}
+
+/**
+ * Applies the single clicked scope + effective role stored in the signed session cookie
+ * onto the live DB user row after re-verifying the user is still active and still
+ * authorized for that scope (permanent or active temporary assignment).
+ */
+export function applySessionScopeToUser(
+  dbUser: User,
+  payload: SessionPayload,
+  tempAssignments: TemporaryStaffAssignment[] = []
+): User | null {
+  if (!isUserAuthorizedForSessionScope(dbUser, payload.muniId, tempAssignments)) {
+    return null;
+  }
+  return {
+    ...dbUser,
+    role: payload.role,
+    municipalityId: payload.muniId,
+    isActingSession: Boolean(payload.isActing),
+    actingRoleLabel: payload.actingLabel,
+    baseRole: payload.baseRole || dbUser.role,
   };
 }
 

@@ -462,6 +462,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     superAdminRegistrationRequired,
     municipalities,
     users,
+    temporaryAssignments,
     todayBirthdays,
     isMunicipalityInSandbox,
     superAdminIconUrl,
@@ -624,17 +625,17 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     return users.filter(
       (u) =>
         u.status === 'Active' &&
-        userCanSignInAtMunicipality(u, matchedMunicipality)
+        userCanSignInAtMunicipality(u, matchedMunicipality, temporaryAssignments)
     );
-  }, [matchedMunicipality, users]);
+  }, [matchedMunicipality, users, temporaryAssignments]);
 
   const districtSupervisors = useMemo(() => {
     return users.filter(
       (u) =>
         u.status === 'Active' &&
-        userCanSignInAtDistrict(u, selectedDistrict)
+        userCanSignInAtDistrict(u, selectedDistrict, temporaryAssignments)
     );
-  }, [users, selectedDistrict]);
+  }, [users, selectedDistrict, temporaryAssignments]);
 
   const provinceManagers = useMemo(() => {
     return users.filter(

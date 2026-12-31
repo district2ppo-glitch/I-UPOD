@@ -10,10 +10,13 @@ import {
 import {
   mapMunicipalityFromRow,
   mapUserFromRow,
+  normalizeDelegationConfig,
   sanitizeUserForClient,
 } from '../_lib/mappers.js';
 import { emitMetric } from '../_lib/metrics.js';
 import {
+  listAvailableLoginScopesForUser,
+  resolveScopedSessionForUser,
   userCanSignInAtDistrict,
   userCanSignInAtMunicipality,
   userCanSignInAtProvince,
@@ -188,10 +191,88 @@ export async function POST(request: Request): Promise<Response> {
         return Response.json({ success: false, error: 'Incorrect password.' }, { status: 401 });
       }
 
-      const sessionPayload = createNewSessionPayload(target);
-      emitMetric('iupod.auth.login', 1, { mode, role: target.role, outcome: 'success' });
+      // Single-scope enforcement: resolve all valid individual scopes for this account
+      const [muniListRes, delRes] = await Promise.all([
+        admin.from('municipalities').select('*').order('name'),
+        admin
+          .from('questionnaire_configs')
+          .select('categories, updated_at')
+          .eq('id', 'app_delegation_config')
+          .maybeSingle(),
+      ]);
+      const allMunis = (muniListRes.data || []).map(mapMunicipalityFromRow);
+      const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+      const availableScopes = listAvailableLoginScopesForUser(
+        target,
+        allMunis,
+        delegation.temporaryAssignments
+      );
+
+      if (availableScopes.length === 0) {
+        return Response.json(
+          {
+            success: false,
+            error:
+              'Your account is currently unassigned. Ask your Super Admin or Supervisor to assign you to a Municipality or District.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const requestedScopeType = body?.selectedScopeType as
+        | 'super_admin'
+        | 'province'
+        | 'district'
+        | 'municipality'
+        | undefined;
+      const requestedScopeId =
+        typeof body?.selectedScopeId === 'string' ? body.selectedScopeId.trim() : '';
+
+      let chosenScope = availableScopes.length === 1 ? availableScopes[0] : undefined;
+      if (requestedScopeType && requestedScopeId) {
+        chosenScope = availableScopes.find(
+          (s) => s.scopeType === requestedScopeType && s.scopeId === requestedScopeId
+        );
+        if (!chosenScope) {
+          return Response.json(
+            { success: false, error: 'You are not assigned to the selected Municipality or District.' },
+            { status: 403 }
+          );
+        }
+      }
+
+      if (!chosenScope) {
+        // Multi-assigned account must pick ONE specific Municipality or District to enter
+        return Response.json(
+          {
+            success: false,
+            requiresScopeSelection: true,
+            availableScopes,
+            staffName: target.name,
+          },
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+
+      const resolved = resolveScopedSessionForUser(
+        target,
+        chosenScope.scopeType,
+        chosenScope.scopeId,
+        delegation.temporaryAssignments
+      );
+      const scopedUser: User = {
+        ...target,
+        role: resolved.role,
+        municipalityId: resolved.municipalityId,
+        isActingSession: resolved.isActingSession,
+        actingRoleLabel: resolved.actingRoleLabel,
+        baseRole: resolved.baseRole,
+      };
+
+      const sessionPayload = createNewSessionPayload(scopedUser);
+      emitMetric('iupod.auth.login', 1, { mode, role: scopedUser.role, outcome: 'success' });
       return Response.json(
-        { success: true, user: sanitizeUserForClient(target) },
+        { success: true, user: sanitizeUserForClient(scopedUser) },
         {
           headers: {
             'Set-Cookie': buildSessionCookieHeader(request, sessionPayload),
@@ -229,23 +310,32 @@ export async function POST(request: Request): Promise<Response> {
         return Response.json({ success: false, error: 'Please enter a password.' }, { status: 400 });
       }
 
-      const [usersRes, munisRes] = await Promise.all([
+      const [usersRes, munisRes, delRes] = await Promise.all([
         admin.from('users').select('*'),
         scopeType === 'municipality'
           ? admin.from('municipalities').select('*').eq('id', scopeId).maybeSingle()
           : Promise.resolve({ data: null, error: null }),
+        admin
+          .from('questionnaire_configs')
+          .select('categories, updated_at')
+          .eq('id', 'app_delegation_config')
+          .maybeSingle(),
       ]);
       if (usersRes.error) throw new Error(usersRes.error.message);
 
       const allUsers = (usersRes.data || []).map(mapUserFromRow);
       const targetMuni = munisRes.data ? mapMunicipalityFromRow(munisRes.data) : scopeId;
+      const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+      const tempAssignments = delegation.temporaryAssignments;
 
       const candidates = allUsers
         .filter((u) => {
           if (scopeType === 'super_admin') return u.role === 'super_admin';
           if (scopeType === 'province') return userCanSignInAtProvince(u);
-          if (scopeType === 'district') return userCanSignInAtDistrict(u, scopeId);
-          if (scopeType === 'municipality') return userCanSignInAtMunicipality(u, targetMuni);
+          if (scopeType === 'district') return userCanSignInAtDistrict(u, scopeId, tempAssignments);
+          if (scopeType === 'municipality') {
+            return userCanSignInAtMunicipality(u, targetMuni, tempAssignments);
+          }
           return false;
         })
         .sort((a, b) => {
@@ -278,14 +368,28 @@ export async function POST(request: Request): Promise<Response> {
       for (const candidate of candidates) {
         if (candidate.status !== 'Active') continue;
         if (verifyPasswordServer(password, candidate.passwordHash)) {
-          const sessionPayload = createNewSessionPayload(candidate);
+          const resolved = resolveScopedSessionForUser(
+            candidate,
+            scopeType,
+            scopeId,
+            tempAssignments
+          );
+          const scopedUser: User = {
+            ...candidate,
+            role: resolved.role,
+            municipalityId: resolved.municipalityId,
+            isActingSession: resolved.isActingSession,
+            actingRoleLabel: resolved.actingRoleLabel,
+            baseRole: resolved.baseRole,
+          };
+          const sessionPayload = createNewSessionPayload(scopedUser);
           emitMetric('iupod.auth.login', 1, {
             mode,
-            role: candidate.role,
+            role: scopedUser.role,
             outcome: 'success',
           });
           return Response.json(
-            { success: true, user: sanitizeUserForClient(candidate) },
+            { success: true, user: sanitizeUserForClient(scopedUser) },
             {
               headers: {
                 'Set-Cookie': buildSessionCookieHeader(request, sessionPayload),

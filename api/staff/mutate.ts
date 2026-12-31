@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
+  applySessionScopeToUser,
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   verifySameOriginRequest,
@@ -51,17 +52,8 @@ async function resolveActorWriteScope(
     };
   }
 
-  const [muniRes, delRes] = await Promise.all([
-    admin.from('municipalities').select('*'),
-    admin
-      .from('questionnaire_configs')
-      .select('categories, updated_at')
-      .eq('id', 'app_delegation_config')
-      .maybeSingle(),
-  ]);
-
-  const municipalities = (muniRes.data || []).map(mapMunicipalityFromRow);
-  const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+  const { data: muniData } = await admin.from('municipalities').select('*');
+  const municipalities = (muniData || []).map(mapMunicipalityFromRow);
 
   const isFullProvince =
     actor.role === 'province_manager' &&
@@ -78,25 +70,10 @@ async function resolveActorWriteScope(
     return { isFullProvince: true, allowedMuniIds, allowedDistricts };
   }
 
+  // Strictly scoped to the single active municipality or district in this login session
   for (const m of getUserVisibleMunicipalities(actor, municipalities)) {
     allowedMuniIds.add(m.id);
     if (m.district) allowedDistricts.add(m.district);
-  }
-
-  for (const ta of delegation.temporaryAssignments) {
-    if (ta.userId !== actor.id) continue;
-    if (ta.kind === 'encoder_temp_muni') {
-      allowedMuniIds.add(ta.targetScope);
-      const found = municipalities.find((m) => m.id === ta.targetScope);
-      if (found?.district) allowedDistricts.add(found.district);
-    } else if (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') {
-      for (const m of municipalities) {
-        if (m.district === ta.targetScope || m.id === ta.targetScope) {
-          allowedMuniIds.add(m.id);
-          if (m.district) allowedDistricts.add(m.district);
-        }
-      }
-    }
   }
 
   return { isFullProvince: false, allowedMuniIds, allowedDistricts };
@@ -166,11 +143,14 @@ export async function POST(request: Request): Promise<Response> {
   const payload = body?.payload;
 
   try {
-    const { data: actorRow, error: actorErr } = await admin
-      .from('users')
-      .select('*')
-      .eq('id', verification.payload.uid)
-      .maybeSingle();
+    const [{ data: actorRow, error: actorErr }, delRes] = await Promise.all([
+      admin.from('users').select('*').eq('id', verification.payload.uid).maybeSingle(),
+      admin
+        .from('questionnaire_configs')
+        .select('categories, updated_at')
+        .eq('id', 'app_delegation_config')
+        .maybeSingle(),
+    ]);
 
     if (actorErr || !actorRow) {
       return Response.json(
@@ -179,10 +159,22 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    const actor = mapUserFromRow(actorRow);
-    if (actor.status !== 'Active') {
+    const dbActor = mapUserFromRow(actorRow);
+    const delegation = normalizeDelegationConfig(delRes.data?.categories, delRes.data?.updated_at);
+    const actor = applySessionScopeToUser(
+      dbActor,
+      verification.payload,
+      delegation.temporaryAssignments
+    );
+    if (!actor) {
       return Response.json(
-        { error: 'Account is inactive.', code: 'UNAUTHORIZED' },
+        {
+          error:
+            dbActor.status !== 'Active'
+              ? 'Account is inactive.'
+              : 'Your assignment to this Municipality or District is no longer active. Please sign in again.',
+          code: 'UNAUTHORIZED',
+        },
         {
           status: 401,
           headers: { 'Set-Cookie': buildClearSessionCookieHeader(request) },

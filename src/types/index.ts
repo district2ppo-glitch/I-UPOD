@@ -25,6 +25,18 @@ export interface User {
   passwordHash: string;
   status: 'Active' | 'Suspended';
   createdAt: string;
+  /** Runtime-only active single-scope session metadata (never persisted to users table) */
+  isActingSession?: boolean;
+  actingRoleLabel?: string;
+  baseRole?: UserRole;
+}
+
+export interface LoginScopeOption {
+  scopeType: 'super_admin' | 'province' | 'district' | 'municipality';
+  scopeId: string;
+  label: string;
+  roleLabel: string;
+  isActing: boolean;
 }
 
 export interface PublicBirthdayHighlight {

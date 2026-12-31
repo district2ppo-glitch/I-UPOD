@@ -3,6 +3,7 @@ import {
   mapCounselorFromRow,
   mapMunicipalityFromRow,
   mapUserFromRow,
+  normalizeDelegationConfig,
   normalizeSandboxConfig,
   toPublicStaffScopeMarker,
 } from '../_lib/mappers.js';
@@ -35,7 +36,7 @@ export async function GET(): Promise<Response> {
       admin
         .from('questionnaire_configs')
         .select('id, categories, updated_at')
-        .in('id', ['app_branding', 'app_sandbox_config', 'app_almanac_facts']),
+        .in('id', ['app_branding', 'app_sandbox_config', 'app_almanac_facts', 'app_delegation_config']),
     ]);
 
     // Fallback if optional `birthday` column is not yet migrated in Supabase
@@ -66,25 +67,39 @@ export async function GET(): Promise<Response> {
     );
     const mappedCounselors = (counsRes.data || []).map(mapCounselorFromRow);
 
-    const staffScopeMarkers = mappedUsers.map(toPublicStaffScopeMarker);
-    const hasSuperAdmin = staffScopeMarkers.some((u) => u.role === 'super_admin');
-
-    // Public birthday highlights for TODAY only (name, role, municipality/district — no birth year or PII)
-    const todayBirthdays = getBirthdaysForDate(
-      getManilaTodayDate(),
-      mappedUsers,
-      mappedCounselors,
-      municipalities
-    ).map(({ id, name, roleLabel, scopeLabel, mmdd, personType }) => ({
-      id,
-      name,
-      roleLabel,
-      scopeLabel,
-      mmdd,
-      personType,
-    }));
-
     const configs = configRes.data || [];
+    const delegationRow = configs.find((r: any) => r.id === 'app_delegation_config');
+    const delegationConfig = normalizeDelegationConfig(
+      delegationRow?.categories,
+      delegationRow?.updated_at
+    );
+
+    const activeUserIdSet = new Set(
+      mappedUsers.filter((u) => u.status === 'Active').map((u) => u.id)
+    );
+    const syntheticTempMarkers = delegationConfig.temporaryAssignments
+      .filter((ta) => activeUserIdSet.has(ta.userId))
+      .map((ta) => ({
+        id: `scope_ta_${ta.id}`,
+        name: '',
+        email: '',
+        username: '',
+        role:
+          ta.kind === 'temp_district_supervisor'
+            ? ('district_supervisor' as const)
+            : ('municipal_encoder' as const),
+        municipalityId: ta.targetScope,
+        designation: '',
+        passwordHash: '',
+        status: 'Active' as const,
+        createdAt: '',
+      }));
+
+    const staffScopeMarkers = [
+      ...mappedUsers.map(toPublicStaffScopeMarker),
+      ...syntheticTempMarkers,
+    ];
+    const hasSuperAdmin = staffScopeMarkers.some((u) => u.role === 'super_admin');
     const brandingRow = configs.find((r: any) => r.id === 'app_branding');
     const superAdminIconUrl =
       typeof brandingRow?.categories?.superAdminIconUrl === 'string' &&
@@ -106,6 +121,21 @@ export async function GET(): Promise<Response> {
 
     const sandboxRow = configs.find((r: any) => r.id === 'app_sandbox_config');
     const sandboxConfig = normalizeSandboxConfig(sandboxRow?.categories, sandboxRow?.updated_at);
+
+    // Public birthday highlights for TODAY only (name, role, municipality/district — no birth year or PII)
+    const todayBirthdays = getBirthdaysForDate(
+      getManilaTodayDate(),
+      mappedUsers,
+      mappedCounselors,
+      municipalities
+    ).map(({ id, name, roleLabel, scopeLabel, mmdd, personType }) => ({
+      id,
+      name,
+      roleLabel,
+      scopeLabel,
+      mmdd,
+      personType,
+    }));
 
     const almanacRow = configs.find((r: any) => r.id === 'app_almanac_facts');
 

@@ -3,8 +3,8 @@
  * recognize full PWA installability while keeping all /api/, Supabase, and manifest traffic fresh.
  */
 
-const CACHE_VERSION = 'iupod-pwa-v3';
-const APP_SHELL_ASSETS = ['/', '/icons/icon-192x192.png'];
+const CACHE_VERSION = 'iupod-pwa-v4';
+const APP_SHELL_ASSETS = ['/'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -39,10 +39,17 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept cross-origin requests (Supabase, Google Fonts, etc.), live API routes, SW, or manifest
+  // Never intercept cross-origin requests (Supabase, Google Fonts, etc.), live API routes,
+  // SW, manifest, or PWA icons (ensures Android WebAPK minting always hashes fresh network icon bytes).
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') return;
+  if (
+    url.pathname === '/sw.js' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname.startsWith('/icons/')
+  ) {
+    return;
+  }
 
   // Navigation requests (HTML): Network-first so deployments update immediately,
   // with cached app-shell fallback so mobile browsers' PWA readiness check always passes.
@@ -70,10 +77,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Hashed Vite assets, icons, and barangay map JSONs: Cache-first with background refresh
+  // Hashed Vite assets and barangay map JSONs: Cache-first with background refresh
   if (
     url.pathname.startsWith('/assets/') ||
-    url.pathname.startsWith('/icons/') ||
     url.pathname.startsWith('/maps/')
   ) {
     event.respondWith(

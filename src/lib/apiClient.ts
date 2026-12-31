@@ -2,6 +2,7 @@ import type {
   CoupleRecord,
   FormQuestionField,
   FormTemplate,
+  LoginScopeOption,
   Municipality,
   PMOCSession,
   PublicBirthdayHighlight,
@@ -121,11 +122,32 @@ export async function logoutApi(): Promise<{ success: boolean }> {
 
 export async function loginIdentifierApi(
   identifier: string,
-  password: string
-): Promise<{ success: boolean; user?: User; error?: string }> {
+  password: string,
+  selectedScope?: {
+    scopeType: LoginScopeOption['scopeType'];
+    scopeId: string;
+  }
+): Promise<{
+  success: boolean;
+  user?: User;
+  requiresScopeSelection?: boolean;
+  availableScopes?: LoginScopeOption[];
+  staffName?: string;
+  error?: string;
+}> {
   return apiRequest('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ mode: 'identifier', identifier, password }),
+    body: JSON.stringify({
+      mode: 'identifier',
+      identifier,
+      password,
+      ...(selectedScope
+        ? {
+            selectedScopeType: selectedScope.scopeType,
+            selectedScopeId: selectedScope.scopeId,
+          }
+        : {}),
+    }),
   });
 }
 

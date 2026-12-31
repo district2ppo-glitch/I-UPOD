@@ -472,10 +472,13 @@ export const TopNav: React.FC<TopNavProps> = ({
   const baseRoleLabel = currentUser
     ? ROLE_SHORT_LABELS[currentUser.role] || currentUser.role
     : 'User';
-  const roleLabel = isTempDistrictSupervisor
-    ? `${baseRoleLabel} · Temp. Sup (${tempSupervisedDistricts
-        .map((d) => d.replace(' Congressional District', ''))
-        .join(', ')})`
+  const roleLabel = currentUser?.isActingSession
+    ? currentUser.actingRoleLabel ||
+      (isTempDistrictSupervisor
+        ? `Acting District Supervisor (${tempSupervisedDistricts
+            .map((d) => d.replace(' Congressional District', ''))
+            .join(', ')})`
+        : `Acting ${baseRoleLabel}`)
     : baseRoleLabel;
 
   return (
@@ -594,24 +597,19 @@ export const TopNav: React.FC<TopNavProps> = ({
             </div>
           )}
 
-          {(isSuperAdmin ||
-            isProvinceManager ||
-            isEffectiveDistrictSupervisor ||
-            visibleMunicipalities.length > 1) &&
+          {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) &&
           visibleMunicipalities.length > 0 ? (
             <select
               value={activeMunicipalityId}
               onChange={(e) => setActiveMunicipalityId(e.target.value)}
               className="hidden md:block text-xs font-medium border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 max-w-[190px] truncate"
-              aria-label="Switch Active Municipality"
+              aria-label="Filter Visible Municipality"
             >
-              {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
-                <option value="all">
-                  {isEffectiveDistrictSupervisor && assignedDistrict
-                    ? `All in ${assignedDistrict}`
-                    : 'All Assigned LGUs'}
-                </option>
-              )}
+              <option value="all">
+                {isEffectiveDistrictSupervisor && assignedDistrict
+                  ? `All in ${assignedDistrict}`
+                  : 'All Assigned LGUs'}
+              </option>
               {visibleMunicipalities.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -620,8 +618,16 @@ export const TopNav: React.FC<TopNavProps> = ({
               ))}
             </select>
           ) : activeMunicipality ? (
-            <span className="text-xs font-semibold text-slate-700 hidden lg:inline truncate max-w-[160px]">
-              Municipality of {activeMunicipality.name}
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 truncate max-w-[230px]">
+              <span className="truncate">Municipality of {activeMunicipality.name}</span>
+              {currentUser?.isActingSession && (
+                <span
+                  title="Acting session — sign out and click another Municipality or District on the Login Map to switch accounts."
+                  className="px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold uppercase tracking-wide shrink-0"
+                >
+                  Acting
+                </span>
+              )}
             </span>
           ) : null}
 
@@ -742,15 +748,22 @@ export const TopNav: React.FC<TopNavProps> = ({
                     </span>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-slate-900 truncate">
-                      {currentUser?.name}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {currentUser?.name}
+                      </p>
+                      {currentUser?.isActingSession && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                          Acting
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-slate-600 truncate">{roleLabel}</p>
                     <p className="text-[10px] text-slate-400 truncate mt-0.5">
                       {activeMunicipality
                         ? `Municipality of ${activeMunicipality.name}`
                         : assignedDistrict || 'PPO Iloilo'}{' '}
-                      · Staff photo soon
+                      · {currentUser?.isActingSession ? 'Sign out to switch scope' : 'Staff photo soon'}
                     </p>
                   </div>
                 </div>
@@ -1172,11 +1185,8 @@ export const TopNav: React.FC<TopNavProps> = ({
         </div>
       </div>
 
-      {/* Mobile Compact Scope Bar (only shown on < md when switching municipalities or showing LGU name) */}
-      {(isSuperAdmin ||
-        isProvinceManager ||
-        isEffectiveDistrictSupervisor ||
-        visibleMunicipalities.length > 1) &&
+      {/* Mobile Compact Scope Bar (only shown on < md for Province/District/Super Admin filtering) */}
+      {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) &&
       visibleMunicipalities.length > 0 ? (
         <div className="md:hidden border-t border-slate-200/80 px-3 py-1.5 flex items-center gap-2">
           <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide shrink-0">
@@ -1186,15 +1196,13 @@ export const TopNav: React.FC<TopNavProps> = ({
             value={activeMunicipalityId}
             onChange={(e) => setActiveMunicipalityId(e.target.value)}
             className="flex-1 min-w-0 text-xs font-semibold border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white text-slate-800 truncate"
-            aria-label="Switch Active Municipality (Mobile)"
+            aria-label="Filter Visible Municipality (Mobile)"
           >
-            {(isSuperAdmin || isProvinceManager || isEffectiveDistrictSupervisor) && (
-              <option value="all">
-                {isEffectiveDistrictSupervisor && assignedDistrict
-                  ? `All in ${assignedDistrict}`
-                  : 'All Assigned LGUs'}
-              </option>
-            )}
+            <option value="all">
+              {isEffectiveDistrictSupervisor && assignedDistrict
+                ? `All in ${assignedDistrict}`
+                : 'All Assigned LGUs'}
+            </option>
             {visibleMunicipalities.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}

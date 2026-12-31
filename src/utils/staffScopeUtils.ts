@@ -1,4 +1,10 @@
-import { Municipality, User } from '../types';
+import type {
+  LoginScopeOption,
+  Municipality,
+  TemporaryStaffAssignment,
+  User,
+  UserRole,
+} from '../types';
 
 export const UNASSIGNED_SCOPE = 'unassigned';
 export const ALL_PROVINCE_SCOPE = 'all';
@@ -126,36 +132,50 @@ export function userCoversMunicipality(
 
 /**
  * True if this user can sign in from a specific municipality's map login prompt.
- * Allows any non-super-admin staff member (Encoder, Assistant, Supervisor, or Manager)
- * who is directly assigned to that municipality OR assigned to its Congressional District.
+ * Strictly requires a DIRECT assignment to that municipality ID (home Encoder/Assistant
+ * OR explicit temporary assignment to that municipality — never automatic district-wide entry).
  */
 export function userCanSignInAtMunicipality(
   user: User,
-  municipality: Pick<Municipality, 'id' | 'district'> | string
+  municipality: Pick<Municipality, 'id' | 'district'> | string,
+  tempAssignments: TemporaryStaffAssignment[] = []
 ): boolean {
   if (user.role === 'super_admin') return false;
-  if (typeof municipality === 'string') {
-    return userDirectlyAssignedToMunicipality(user, municipality);
-  }
-  if (userDirectlyAssignedToMunicipality(user, municipality.id)) {
+  const muniId = typeof municipality === 'string' ? municipality : municipality.id;
+  if (!muniId || muniId === ALL_PROVINCE_SCOPE || muniId === UNASSIGNED_SCOPE) return false;
+
+  if (userDirectlyAssignedToMunicipality(user, muniId)) {
     return true;
   }
-  return Boolean(
-    municipality.district && getUserAssignedDistricts(user).includes(municipality.district)
+  return tempAssignments.some(
+    (ta) =>
+      ta.userId === user.id &&
+      (ta.kind === 'encoder_temp_muni' || ta.kind === 'supervisor_temp_scope') &&
+      ta.targetScope === muniId
   );
 }
 
 /**
  * True if this user can sign in from a specific Congressional District's map login prompt.
- * Applies equally to Encoders, Assistants, Supervisors, and Managers assigned to that district.
+ * Covers permanent District Supervisors, Supervisors temporarily assigned to that District,
+ * and Encoders/Managers appointed as Temporary District Supervisor of a vacant District.
  */
 export function userCanSignInAtDistrict(
   user: User,
-  districtName: string
+  districtName: string,
+  tempAssignments: TemporaryStaffAssignment[] = []
 ): boolean {
   if (user.role === 'super_admin') return false;
   if (!districtName || districtName === 'All Districts') return false;
-  return getUserAssignedDistricts(user).includes(districtName);
+  if (getUserAssignedDistricts(user).includes(districtName)) {
+    return true;
+  }
+  return tempAssignments.some(
+    (ta) =>
+      ta.userId === user.id &&
+      (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') &&
+      ta.targetScope === districtName
+  );
 }
 
 /**
@@ -164,6 +184,209 @@ export function userCanSignInAtDistrict(
 export function userCanSignInAtProvince(user: User): boolean {
   if (user.role !== 'province_manager') return false;
   return userHasProvinceWideScope(user);
+}
+
+export interface ResolvedScopedSession {
+  role: UserRole;
+  municipalityId: string;
+  isActingSession: boolean;
+  actingRoleLabel?: string;
+  baseRole: UserRole;
+}
+
+/**
+ * Resolves the single isolated scope + effective role for a user signing into a specific
+ * map/scope target. Only identity (name, profile, password) carries across assignments;
+ * data and permissions stay strictly isolated to the single clicked scope.
+ */
+export function resolveScopedSessionForUser(
+  dbUser: User,
+  scopeType: 'super_admin' | 'province' | 'district' | 'municipality',
+  scopeId: string,
+  tempAssignments: TemporaryStaffAssignment[] = []
+): ResolvedScopedSession {
+  if (scopeType === 'super_admin') {
+    return {
+      role: 'super_admin',
+      municipalityId: ALL_PROVINCE_SCOPE,
+      isActingSession: false,
+      baseRole: dbUser.role,
+    };
+  }
+
+  if (scopeType === 'province') {
+    return {
+      role: 'province_manager',
+      municipalityId: ALL_PROVINCE_SCOPE,
+      isActingSession: false,
+      baseRole: dbUser.role,
+    };
+  }
+
+  if (scopeType === 'district') {
+    const isTemp =
+      dbUser.role !== 'district_supervisor' ||
+      tempAssignments.some(
+        (ta) =>
+          ta.userId === dbUser.id &&
+          (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') &&
+          ta.targetScope === scopeId
+      );
+    return {
+      role: 'district_supervisor',
+      municipalityId: scopeId,
+      isActingSession: isTemp,
+      actingRoleLabel: isTemp ? 'Acting District Supervisor' : undefined,
+      baseRole: dbUser.role,
+    };
+  }
+
+  // scopeType === 'municipality'
+  if (dbUser.role === 'municipal_assistant') {
+    return {
+      role: 'municipal_assistant',
+      municipalityId: scopeId,
+      isActingSession: false,
+      baseRole: dbUser.role,
+    };
+  }
+
+  const isTempMuni =
+    dbUser.role !== 'municipal_encoder' ||
+    tempAssignments.some(
+      (ta) =>
+        ta.userId === dbUser.id &&
+        (ta.kind === 'encoder_temp_muni' || ta.kind === 'supervisor_temp_scope') &&
+        ta.targetScope === scopeId
+    );
+  return {
+    role: 'municipal_encoder',
+    municipalityId: scopeId,
+    isActingSession: isTempMuni,
+    actingRoleLabel: isTempMuni ? 'Acting Municipal Encoder' : undefined,
+    baseRole: dbUser.role,
+  };
+}
+
+/**
+ * Re-validates on every authenticated request that `dbUser` STILL has authorization
+ * for the single scope stored inside the signed session cookie.
+ */
+export function isUserAuthorizedForSessionScope(
+  dbUser: User,
+  sessionMuniId: string,
+  tempAssignments: TemporaryStaffAssignment[] = []
+): boolean {
+  if (dbUser.status !== 'Active') return false;
+  if (dbUser.role === 'super_admin') return true;
+  const cleanScope = String(sessionMuniId || '').trim();
+  if (!cleanScope || cleanScope === UNASSIGNED_SCOPE) return false;
+  if (cleanScope === ALL_PROVINCE_SCOPE) {
+    return userCanSignInAtProvince(dbUser);
+  }
+  if (isDistrictScopeToken(cleanScope)) {
+    return userCanSignInAtDistrict(dbUser, cleanScope, tempAssignments);
+  }
+  return userCanSignInAtMunicipality(dbUser, cleanScope, tempAssignments);
+}
+
+/**
+ * Lists every single isolated scope this user is authorized to enter (used when signing in
+ * via Email/Username so multi-assigned staff pick ONE specific Municipality or District).
+ */
+export function listAvailableLoginScopesForUser(
+  user: User,
+  municipalities: Pick<Municipality, 'id' | 'name' | 'district'>[],
+  tempAssignments: TemporaryStaffAssignment[] = []
+): LoginScopeOption[] {
+  if (user.role === 'super_admin') {
+    return [
+      {
+        scopeType: 'super_admin',
+        scopeId: ALL_PROVINCE_SCOPE,
+        label: 'Provincial System Administration',
+        roleLabel: 'Super Admin',
+        isActing: false,
+      },
+    ];
+  }
+
+  const options: LoginScopeOption[] = [];
+  const seen = new Set<string>();
+  const muniById = new Map(municipalities.map((m) => [m.id, m]));
+
+  // 1) Province-wide scope (Province Manager)
+  if (userCanSignInAtProvince(user)) {
+    seen.add('province:all');
+    options.push({
+      scopeType: 'province',
+      scopeId: ALL_PROVINCE_SCOPE,
+      label: 'Province of Iloilo (All Districts)',
+      roleLabel: 'Province Manager',
+      isActing: false,
+    });
+  }
+
+  // 2) Permanent + Temporary District scopes
+  const districtSet = new Set<string>(getUserAssignedDistricts(user));
+  for (const ta of tempAssignments) {
+    if (
+      ta.userId === user.id &&
+      (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') &&
+      isDistrictScopeToken(ta.targetScope)
+    ) {
+      districtSet.add(ta.targetScope);
+    }
+  }
+  for (const dist of Array.from(districtSet).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true })
+  )) {
+    const key = `district:${dist}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const resolved = resolveScopedSessionForUser(user, 'district', dist, tempAssignments);
+    options.push({
+      scopeType: 'district',
+      scopeId: dist,
+      label: dist,
+      roleLabel: resolved.isActingSession ? 'Acting District Supervisor' : 'District Supervisor',
+      isActing: resolved.isActingSession,
+    });
+  }
+
+  // 3) Direct Permanent + Temporary Municipality scopes
+  const muniIdSet = new Set<string>(getUserAssignedMunicipalityIds(user));
+  for (const ta of tempAssignments) {
+    if (
+      ta.userId === user.id &&
+      (ta.kind === 'encoder_temp_muni' || ta.kind === 'supervisor_temp_scope') &&
+      !isDistrictScopeToken(ta.targetScope)
+    ) {
+      muniIdSet.add(ta.targetScope);
+    }
+  }
+  for (const mId of muniIdSet) {
+    const muni = muniById.get(mId);
+    if (!muni) continue;
+    const key = `municipality:${mId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const resolved = resolveScopedSessionForUser(user, 'municipality', mId, tempAssignments);
+    options.push({
+      scopeType: 'municipality',
+      scopeId: mId,
+      label: `Municipality of ${muni.name}`,
+      roleLabel:
+        resolved.role === 'municipal_assistant'
+          ? 'Assistant Encoder'
+          : resolved.isActingSession
+          ? 'Acting Municipal Encoder'
+          : 'Municipal Encoder',
+      isActing: resolved.isActingSession,
+    });
+  }
+
+  return options;
 }
 
 /**

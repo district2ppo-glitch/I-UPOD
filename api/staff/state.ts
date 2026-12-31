@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, apiNotConfiguredResponse } from '../_lib/supabaseAdmin.js';
 import {
+  applySessionScopeToUser,
   buildClearSessionCookieHeader,
   refreshSessionCookieHeader,
   verifySessionFromRequest,
@@ -202,10 +203,33 @@ export async function GET(request: Request): Promise<Response> {
     if (formRes.error) throw new Error(formRes.error.message);
 
     const allUsers = (userRes.data || []).map(mapUserFromRow);
-    const activeUser = allUsers.find((u) => u.id === verification.payload!.uid);
-    if (!activeUser || activeUser.status !== 'Active') {
+    const dbActiveUser = allUsers.find((u) => u.id === verification.payload!.uid);
+    const municipalities = (muniRes.data || []).map(mapMunicipalityFromRow);
+    const configs = formRes.data || [];
+
+    const preDelegationRow = configs.find(
+      (r: any) => r.id === 'app_delegation_config' || r.categories?.isStaffDelegationConfig
+    );
+    const preDelegation = normalizeDelegationConfig(
+      preDelegationRow?.categories,
+      preDelegationRow?.updated_at
+    );
+
+    const activeUser = dbActiveUser
+      ? applySessionScopeToUser(
+          dbActiveUser,
+          verification.payload!,
+          preDelegation.temporaryAssignments
+        )
+      : null;
+
+    if (!activeUser) {
       return Response.json(
-        { success: false, error: 'Account is inactive or removed.', code: 'UNAUTHORIZED' },
+        {
+          success: false,
+          error: 'Account is inactive or no longer assigned to this scope.',
+          code: 'UNAUTHORIZED',
+        },
         {
           status: 401,
           headers: {
@@ -215,9 +239,6 @@ export async function GET(request: Request): Promise<Response> {
         }
       );
     }
-
-    const municipalities = (muniRes.data || []).map(mapMunicipalityFromRow);
-    const configs = formRes.data || [];
 
     const brandingRow = configs.find(
       (r: any) => r.id === 'app_branding' || r.categories?.isAppBranding
@@ -322,7 +343,7 @@ export async function GET(request: Request): Promise<Response> {
       crossLguRow?.updated_at
     );
 
-    // Server-side scope filtering for couples & sessions (defense-in-depth per LGU/District)
+    // Server-side single-scope filtering for couples & sessions (strictly bounded to the clicked login scope)
     const isProvincialFullScope =
       activeUser.role === 'super_admin' ||
       (activeUser.role === 'province_manager' &&
@@ -332,19 +353,6 @@ export async function GET(request: Request): Promise<Response> {
     if (!isProvincialFullScope) {
       for (const m of getUserVisibleMunicipalities(activeUser, municipalities)) {
         allowedMuniIds.add(m.id);
-      }
-      // Include temporarily delegated municipalities & districts for this user
-      for (const ta of delegationConfig.temporaryAssignments) {
-        if (ta.userId !== activeUser.id) continue;
-        if (ta.kind === 'encoder_temp_muni') {
-          allowedMuniIds.add(ta.targetScope);
-        } else if (ta.kind === 'temp_district_supervisor' || ta.kind === 'supervisor_temp_scope') {
-          for (const m of municipalities) {
-            if (m.district === ta.targetScope || m.id === ta.targetScope) {
-              allowedMuniIds.add(m.id);
-            }
-          }
-        }
       }
     }
 

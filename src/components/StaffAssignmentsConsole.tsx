@@ -213,7 +213,7 @@ export const StaffAssignmentsConsole: React.FC = () => {
     setEncoderTargetMuniById((prev) => ({ ...prev, [encoderId]: '' }));
     setNotice({
       type: 'ok',
-      text: `Assigned ${enc?.name || 'Encoder'} temporarily to Municipality of ${muni?.name || 'selected LGU'}.`,
+      text: `Assigned ${enc?.name || 'Encoder'} to Municipality of ${muni?.name || 'selected LGU'}. Only their name, profile, and password carry over — they must sign out and click ${muni?.name || 'that municipality'} on the Login Map to operate as Acting Municipal Encoder.`,
     });
   };
 
@@ -230,9 +230,10 @@ export const StaffAssignmentsConsole: React.FC = () => {
     }
     const sup = userById.get(supervisorId);
     setSupervisorTargetScopeById((prev) => ({ ...prev, [supervisorId]: '' }));
+    const isDist = isDistrictScopeToken(targetScope);
     setNotice({
       type: 'ok',
-      text: `Assigned ${sup?.name || 'Supervisor'} to ${formatScopeLabel(targetScope)} (Temporary).`,
+      text: `Assigned ${sup?.name || 'Supervisor'} to ${formatScopeLabel(targetScope)} (Temporary). Only their name, profile, and password carry over — they must sign out and click ${formatScopeLabel(targetScope)} on the Login Map to operate as ${isDist ? 'Acting District Supervisor' : 'Acting Municipal Encoder'}.`,
     });
   };
 
@@ -256,7 +257,7 @@ export const StaffAssignmentsConsole: React.FC = () => {
     setVacantDistrictEncoderByDist((prev) => ({ ...prev, [district]: '' }));
     setNotice({
       type: 'ok',
-      text: `${appointed?.name || 'Staff member'} is now acting as Temporary District Supervisor for ${district}.`,
+      text: `${appointed?.name || 'Staff member'} is now assigned as Acting District Supervisor for ${district}. To enter District Supervisor view, they must sign out and click ${district} on the Login Map using their password.`,
     });
   };
 
@@ -436,7 +437,9 @@ export const StaffAssignmentsConsole: React.FC = () => {
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   When a district has no active permanent District Supervisor, appoint an active
-                  Municipal Encoder or yourself as Temporary District Supervisor.
+                  Municipal Encoder or yourself as Acting District Supervisor. Only their name,
+                  details, and password are linked — they still click the District on the Login Map
+                  to view and operate as District Supervisor.
                 </p>
               </div>
               <span className="text-xs font-mono-tabular text-slate-600">
@@ -630,8 +633,10 @@ export const StaffAssignmentsConsole: React.FC = () => {
                   <span>District Supervisor Assignments Across Municipalities &amp; Districts</span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Assign any District Supervisor to cover an additional municipality or another
-                  Congressional District temporarily, with one-click revert.
+                  Assign any District Supervisor to cover an additional municipality (as Acting
+                  Municipal Encoder) or another Congressional District (as Acting District
+                  Supervisor). Only their name, profile details, and password carry over — they must
+                  click the target Municipality or District on the Login Map to operate in it.
                 </p>
               </div>
               <span className="text-xs font-mono-tabular text-slate-600">
@@ -791,9 +796,10 @@ export const StaffAssignmentsConsole: React.FC = () => {
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Temporarily assign a Municipal Encoder to cover a 2nd or additional municipality
-                  inside your district. Assistant Encoders remain strictly locked to their single
-                  home municipality.
+                  Temporarily assign a Municipal Encoder to cover another municipality inside your
+                  district. Only their name, profile details, and password carry over — they must
+                  sign out and click that target municipality on the Login Map to view and operate
+                  in it. Assistant Encoders remain strictly locked to their single home municipality.
                 </p>
               </div>
               <span className="text-xs font-mono-tabular text-slate-600">

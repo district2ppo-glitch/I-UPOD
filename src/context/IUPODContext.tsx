@@ -27,6 +27,7 @@ import {
   IssuedCertificate,
   LiveGoDecision,
   LiveGoRequest,
+  LoginScopeOption,
   Municipality,
   MunicipalityApplicantGuide,
   PartnerResolution,
@@ -132,7 +133,9 @@ import {
   getUserAssignedMunicipalityIds,
   getUserVisibleMunicipalities,
   isDistrictScopeToken,
+  listAvailableLoginScopesForUser,
   parseStaffScopes,
+  resolveScopedSessionForUser,
   serializeStaffScopes,
   userCanSignInAtDistrict,
   userCanSignInAtMunicipality,
@@ -201,7 +204,17 @@ interface IUPODContextValue {
     designation: string;
     password: string;
   }) => Promise<{ success: boolean; error?: string }>;
-  login: (identifier: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  login: (
+    identifier: string,
+    password: string,
+    selectedScope?: { scopeType: LoginScopeOption['scopeType']; scopeId: string }
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    requiresScopeSelection?: boolean;
+    availableScopes?: LoginScopeOption[];
+    staffName?: string;
+  }>;
   loginByScopeAndPassword: (params: {
     scopeType: 'super_admin' | 'province' | 'district' | 'municipality' | 'any_staff';
     scopeId: string;
@@ -1724,37 +1737,26 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   }, [municipalities, users]);
 
-  // Districts where the currently signed-in Encoder or Province Manager is acting as Temporary District Supervisor
-  const tempSupervisedDistricts = useMemo(() => {
-    if (!currentUser || (!isMunicipalEncoder && !isProvinceManager)) return [];
-    const vacantSet = new Set(vacantDistricts);
-    return Array.from(
-      new Set(
-        temporaryAssignments
-          .filter(
-            (ta) =>
-              ta.userId === currentUser.id &&
-              ta.kind === 'temp_district_supervisor' &&
-              vacantSet.has(ta.targetScope)
-          )
-          .map((ta) => ta.targetScope)
-      )
-    );
-  }, [currentUser, isMunicipalEncoder, isProvinceManager, temporaryAssignments, vacantDistricts]);
+  // Strictly isolated single-clicked-scope model:
+  // A user is acting as Temporary District Supervisor ONLY when signed into that District scope.
+  const isTempDistrictSupervisor = Boolean(
+    currentUser && currentUser.role === 'district_supervisor' && currentUser.isActingSession
+  );
 
-  const isTempDistrictSupervisor = tempSupervisedDistricts.length > 0;
+  const tempSupervisedDistricts = useMemo(() => {
+    if (!currentUser || !isTempDistrictSupervisor) return [];
+    return getUserAssignedDistricts(currentUser);
+  }, [currentUser, isTempDistrictSupervisor]);
+
   const isEffectiveDistrictSupervisor = isDistrictSupervisor || isTempDistrictSupervisor;
 
   const supervisedDistricts = useMemo(() => {
     if (!currentUser) return [];
-    if (isDistrictSupervisor) {
+    if (isDistrictSupervisor || isTempDistrictSupervisor) {
       return getUserAssignedDistricts(currentUser);
     }
-    if (isTempDistrictSupervisor) {
-      return tempSupervisedDistricts;
-    }
     return [];
-  }, [currentUser, isDistrictSupervisor, isTempDistrictSupervisor, tempSupervisedDistricts]);
+  }, [currentUser, isDistrictSupervisor, isTempDistrictSupervisor]);
 
   const supervisedMunicipalityIdSet = useMemo(() => {
     if (isSuperAdmin) {
@@ -1762,23 +1764,17 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     if (!currentUser) return new Set<string>();
     const set = new Set<string>();
-    if (isDistrictSupervisor) {
+    if (isDistrictSupervisor || isTempDistrictSupervisor) {
       for (const m of getUserVisibleMunicipalities(currentUser, municipalities)) {
         set.add(m.id);
       }
     }
-    if (tempSupervisedDistricts.length > 0) {
-      const distSet = new Set(tempSupervisedDistricts);
-      for (const m of municipalities) {
-        if (distSet.has(m.district)) set.add(m.id);
-      }
-    }
     return set;
-  }, [isSuperAdmin, currentUser, isDistrictSupervisor, municipalities, tempSupervisedDistricts]);
+  }, [isSuperAdmin, currentUser, isDistrictSupervisor, isTempDistrictSupervisor, municipalities]);
 
   const assignedDistrict = useMemo(() => {
     if (!currentUser) return null;
-    if (isDistrictSupervisor) {
+    if (isDistrictSupervisor || isTempDistrictSupervisor) {
       const dists = getUserAssignedDistricts(currentUser);
       const directMunis = getUserAssignedMunicipalityIds(currentUser);
       if (dists.length === 1 && directMunis.length === 0) {
@@ -1786,26 +1782,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return null;
     }
-    if (isTempDistrictSupervisor && tempSupervisedDistricts.length === 1) {
-      return tempSupervisedDistricts[0];
-    }
     return null;
-  }, [isDistrictSupervisor, isTempDistrictSupervisor, tempSupervisedDistricts, currentUser]);
+  }, [isDistrictSupervisor, isTempDistrictSupervisor, currentUser]);
 
+  // Strictly isolated to the single clicked Municipality / District (no cross-assignment merging)
   const visibleMunicipalities = useMemo(() => {
-    const base = getUserVisibleMunicipalities(currentUser, municipalities);
-    if (tempSupervisedDistricts.length === 0) return base;
-    const seen = new Set(base.map((m) => m.id));
-    const merged = [...base];
-    const distSet = new Set(tempSupervisedDistricts);
-    for (const m of municipalities) {
-      if (distSet.has(m.district) && !seen.has(m.id)) {
-        seen.add(m.id);
-        merged.push(m);
-      }
-    }
-    return merged.sort((a, b) => a.name.localeCompare(b.name));
-  }, [currentUser, municipalities, tempSupervisedDistricts]);
+    return getUserVisibleMunicipalities(currentUser, municipalities);
+  }, [currentUser, municipalities]);
 
   const canOperateAsEncoderInMunicipality = useCallback(
     (municipalityId: string): boolean => {
@@ -2093,9 +2076,19 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (res.error) {
         return { success: false, error: res.error };
       }
-      const savedUser = res.user || nextUser;
+      const baseSavedUser = res.user || nextUser;
+      const savedUser: User = {
+        ...baseSavedUser,
+        role: currentUser.role,
+        municipalityId: currentUser.municipalityId,
+        isActingSession: currentUser.isActingSession,
+        actingRoleLabel: currentUser.actingRoleLabel,
+        baseRole: currentUser.baseRole,
+      };
       setCurrentUser(savedUser);
-      setUsers((prev) => prev.map((u) => (u.id === savedUser.id ? { ...u, ...savedUser } : u)));
+      setUsers((prev) =>
+        prev.map((u) => (u.id === baseSavedUser.id ? { ...u, ...baseSavedUser } : u))
+      );
       return { success: true, user: savedUser };
     },
     [currentUser]
@@ -2371,9 +2364,27 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true };
   };
 
-  const login = async (identifier: string, password: string) => {
+  const login = async (
+    identifier: string,
+    password: string,
+    selectedScope?: { scopeType: LoginScopeOption['scopeType']; scopeId: string }
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    requiresScopeSelection?: boolean;
+    availableScopes?: LoginScopeOption[];
+    staffName?: string;
+  }> => {
     try {
-      const apiRes = await loginIdentifierApi(identifier, password);
+      const apiRes = await loginIdentifierApi(identifier, password, selectedScope);
+      if (apiRes.requiresScopeSelection && apiRes.availableScopes?.length) {
+        return {
+          success: false,
+          requiresScopeSelection: true,
+          availableScopes: apiRes.availableScopes,
+          staffName: apiRes.staffName,
+        };
+      }
       if (!apiRes.success || !apiRes.user) {
         return { success: false, error: apiRes.error || 'Incorrect credentials.' };
       }
@@ -2413,7 +2424,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       const targetVisible = getUserVisibleMunicipalities(target, municipalities);
       if (target.role === 'municipal_encoder' || target.role === 'municipal_assistant') {
-        setActiveMunicipalityId(targetVisible[0]?.id || UNASSIGNED_SCOPE);
+        setActiveMunicipalityId(targetVisible[0]?.id || target.municipalityId || UNASSIGNED_SCOPE);
       } else {
         setActiveMunicipalityId('all');
       }
@@ -2425,21 +2436,72 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const cleanId = identifier.trim().toLowerCase();
-    const target = users.find(
+    const dbTarget = users.find(
       (u) =>
         u.email.toLowerCase() === cleanId ||
         u.username.toLowerCase() === cleanId
     );
-    if (!target) {
+    if (!dbTarget) {
       return { success: false, error: 'No account found with that email or username.' };
     }
-    if (target.status === 'Suspended') {
+    if (dbTarget.status === 'Suspended') {
       return { success: false, error: 'This account is currently set to Inactive.' };
     }
-    const valid = await verifyPassword(password, target.passwordHash);
+    const valid = await verifyPassword(password, dbTarget.passwordHash);
     if (!valid) {
       return { success: false, error: 'Incorrect password.' };
     }
+
+    const availableScopes = listAvailableLoginScopesForUser(
+      dbTarget,
+      municipalities,
+      temporaryAssignments
+    );
+    if (availableScopes.length === 0) {
+      return {
+        success: false,
+        error: 'This account has no Municipality or District assignment yet.',
+      };
+    }
+
+    let chosenScope = availableScopes[0];
+    if (selectedScope) {
+      const matched = availableScopes.find(
+        (opt) =>
+          opt.scopeType === selectedScope.scopeType &&
+          opt.scopeId === selectedScope.scopeId
+      );
+      if (!matched) {
+        return {
+          success: false,
+          error: 'Selected Municipality or District is not assigned to this account.',
+        };
+      }
+      chosenScope = matched;
+    } else if (availableScopes.length > 1) {
+      return {
+        success: false,
+        requiresScopeSelection: true,
+        availableScopes,
+        staffName: dbTarget.name,
+      };
+    }
+
+    const resolved = resolveScopedSessionForUser(
+      dbTarget,
+      chosenScope.scopeType,
+      chosenScope.scopeId,
+      temporaryAssignments
+    );
+    const target: User = {
+      ...dbTarget,
+      role: resolved.role,
+      municipalityId: resolved.municipalityId,
+      isActingSession: resolved.isActingSession,
+      actingRoleLabel: resolved.actingRoleLabel,
+      baseRole: resolved.baseRole,
+    };
+
     setCurrentUser(target);
     setWelcomeCueId((n) => n + 1);
     if (target.role === 'super_admin') {
@@ -2473,7 +2535,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     const targetVisible = getUserVisibleMunicipalities(target, municipalities);
     if (target.role === 'municipal_encoder' || target.role === 'municipal_assistant') {
-      setActiveMunicipalityId(targetVisible[0]?.id || UNASSIGNED_SCOPE);
+      setActiveMunicipalityId(targetVisible[0]?.id || target.municipalityId || UNASSIGNED_SCOPE);
     } else {
       setActiveMunicipalityId('all');
     }
@@ -2582,13 +2644,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return userCanSignInAtProvince(u);
         }
         if (params.scopeType === 'district') {
-          return userCanSignInAtDistrict(u, params.scopeId);
+          return userCanSignInAtDistrict(u, params.scopeId, temporaryAssignments);
         }
         if (params.scopeType === 'any_staff') {
           return u.role !== 'super_admin';
         }
         return targetMuniForLogin
-          ? userCanSignInAtMunicipality(u, targetMuniForLogin)
+          ? userCanSignInAtMunicipality(u, targetMuniForLogin, temporaryAssignments)
           : false;
       })
       .sort((a, b) => {
@@ -2617,11 +2679,39 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
 
-    // Check active accounts first so password variation determines exact role & reading scope
-    for (const candidate of candidates) {
-      if (candidate.status !== 'Active') continue;
-      const valid = await verifyPassword(cleanPass, candidate.passwordHash);
+    // Check active accounts first so password variation determines exact role & isolated single scope
+    for (const rawCandidate of candidates) {
+      if (rawCandidate.status !== 'Active') continue;
+      const valid = await verifyPassword(cleanPass, rawCandidate.passwordHash);
       if (valid) {
+        let resolvedScopeType: 'super_admin' | 'province' | 'district' | 'municipality' =
+          params.scopeType === 'any_staff' ? 'municipality' : params.scopeType;
+        let resolvedScopeId = params.scopeId;
+        if (params.scopeType === 'any_staff') {
+          const scopes = listAvailableLoginScopesForUser(
+            rawCandidate,
+            municipalities,
+            temporaryAssignments
+          );
+          if (scopes.length > 0) {
+            resolvedScopeType = scopes[0].scopeType;
+            resolvedScopeId = scopes[0].scopeId;
+          }
+        }
+        const resolved = resolveScopedSessionForUser(
+          rawCandidate,
+          resolvedScopeType,
+          resolvedScopeId,
+          temporaryAssignments
+        );
+        const candidate: User = {
+          ...rawCandidate,
+          role: resolved.role,
+          municipalityId: resolved.municipalityId,
+          isActingSession: resolved.isActingSession,
+          actingRoleLabel: resolved.actingRoleLabel,
+          baseRole: resolved.baseRole,
+        };
         if (params.onSuccessBeforeEnter) {
           await params.onSuccessBeforeEnter();
         }
@@ -2663,12 +2753,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           candidate.role === 'municipal_assistant'
         ) {
           const candVisible = getUserVisibleMunicipalities(candidate, municipalities);
-          const inClickedDistrict =
-            params.scopeType === 'district'
-              ? candVisible.find((m) => m.district === params.scopeId)
-              : undefined;
           setActiveMunicipalityId(
-            inClickedDistrict?.id || candVisible[0]?.id || UNASSIGNED_SCOPE
+            candVisible[0]?.id || candidate.municipalityId || UNASSIGNED_SCOPE
           );
         } else {
           setActiveMunicipalityId('all');
@@ -3070,9 +3156,6 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (error) return { success: false, error };
 
     setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
-    if (currentUser?.id === userId) {
-      setCurrentUser(updated);
-    }
 
     // If a permanent District Supervisor was just assigned to a district, clean up any temporary supervisor record for that district
     if (target.role === 'district_supervisor' && target.status === 'Active') {
@@ -3196,7 +3279,6 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (cfgErr) return { success: false, error: cfgErr };
 
     setUsers((prev) => prev.map((u) => (u.id === target.id ? updatedUser : u)));
-    if (currentUser.id === target.id) setCurrentUser(updatedUser);
     return { success: true };
   };
 
@@ -3294,7 +3376,6 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (cfgErr) return { success: false, error: cfgErr };
 
     setUsers((prev) => prev.map((u) => (u.id === target.id ? updatedUser : u)));
-    if (currentUser.id === target.id) setCurrentUser(updatedUser);
     return { success: true };
   };
 
@@ -3422,7 +3503,6 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const { error: userErr } = await upsertUserRemote(updatedUser);
           if (userErr) return { success: false, error: userErr };
           setUsers((prev) => prev.map((u) => (u.id === target.id ? updatedUser : u)));
-          if (currentUser.id === target.id) setCurrentUser(updatedUser);
         }
       }
     }
@@ -3833,19 +3913,11 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     activeBannerNoticesForUser,
   ]);
 
-  // Calendar Notes & Manager/Supervisor Targeted Activities (Supabase-synced & role-scoped)
+  // Calendar Notes & Manager/Supervisor Targeted Activities (Supabase-synced & strictly isolated to active scope)
   const directlyAssignedMuniIdSet = useMemo(() => {
     if (!currentUser) return new Set<string>();
-    const ids = new Set<string>(getUserAssignedMunicipalityIds(currentUser));
-    if (isMunicipalEncoder) {
-      for (const ta of temporaryAssignments) {
-        if (ta.userId === currentUser.id && ta.kind === 'encoder_temp_muni') {
-          ids.add(ta.targetScope);
-        }
-      }
-    }
-    return ids;
-  }, [currentUser, isMunicipalEncoder, temporaryAssignments]);
+    return new Set<string>(getUserAssignedMunicipalityIds(currentUser));
+  }, [currentUser]);
 
   const canCreateCalendarNotes = Boolean(
     currentUser &&
