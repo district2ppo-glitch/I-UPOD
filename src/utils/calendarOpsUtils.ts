@@ -1,4 +1,5 @@
 import {
+  CalendarNoteKind,
   CalendarNoteRecord,
   Counselor,
   Municipality,
@@ -6,6 +7,174 @@ import {
   User,
 } from '../types';
 import { formatDateMmDdYyyy } from './dateFormat';
+
+export interface CalendarEventKindMeta {
+  kind: CalendarNoteKind;
+  label: string;
+  shortTag: string;
+  description: string;
+  isEventSchedule: boolean;
+  districtOnly: boolean;
+  requiresSupervisorOrHigher: boolean;
+  titlePlaceholder: string;
+  notesPlaceholder: string;
+  pillClass: string;
+  tagClass: string;
+  cardClass: string;
+  headerBgClass: string;
+  iconBgClass: string;
+  textAccentClass: string;
+  buttonBgClass: string;
+}
+
+export const CALENDAR_EVENT_KIND_META: Record<CalendarNoteKind, CalendarEventKindMeta> = {
+  district_meeting: {
+    kind: 'district_meeting',
+    label: 'District Meeting',
+    shortTag: 'MTG',
+    description: 'District-level coordination & review',
+    isEventSchedule: true,
+    districtOnly: true,
+    requiresSupervisorOrHigher: true,
+    titlePlaceholder: 'e.g., 2nd Quarter District PMOC Coordination Meeting',
+    notesPlaceholder: 'Agenda items, required reports, or staff to bring attendance logs...',
+    pillClass: 'bg-violet-50 border-violet-300 text-violet-950 hover:border-violet-500',
+    tagClass: 'bg-violet-600 text-white',
+    cardClass: 'bg-violet-50/75 border-violet-300 hover:border-violet-500',
+    headerBgClass: 'bg-violet-50/80 border-violet-200',
+    iconBgClass: 'bg-violet-600 text-white',
+    textAccentClass: 'text-violet-800',
+    buttonBgClass: 'bg-violet-700 hover:bg-violet-800',
+  },
+  general_conference: {
+    kind: 'general_conference',
+    label: 'General Conference',
+    shortTag: 'CONF',
+    description: 'Municipal, District, or Province assembly',
+    isEventSchedule: true,
+    districtOnly: false,
+    requiresSupervisorOrHigher: true,
+    titlePlaceholder: 'e.g., Provincial PMOC General Conference & Annual Review',
+    notesPlaceholder: 'Conference theme, dress code, registration notes, or speakers...',
+    pillClass: 'bg-blue-50 border-blue-300 text-blue-950 hover:border-blue-500',
+    tagClass: 'bg-blue-600 text-white',
+    cardClass: 'bg-blue-50/75 border-blue-300 hover:border-blue-500',
+    headerBgClass: 'bg-blue-50/80 border-blue-200',
+    iconBgClass: 'bg-blue-600 text-white',
+    textAccentClass: 'text-blue-800',
+    buttonBgClass: 'bg-blue-700 hover:bg-blue-800',
+  },
+  rp_lecture: {
+    kind: 'rp_lecture',
+    label: 'RP Lecture',
+    shortTag: 'RP',
+    description: 'Responsible Parenthood (District-wide)',
+    isEventSchedule: true,
+    districtOnly: true,
+    requiresSupervisorOrHigher: false,
+    titlePlaceholder: 'e.g., Responsible Parenthood & Family Planning Lecture',
+    notesPlaceholder: 'Target audience, resource speaker, materials or IEC kits needed...',
+    pillClass: 'bg-emerald-50 border-emerald-300 text-emerald-950 hover:border-emerald-500',
+    tagClass: 'bg-emerald-600 text-white',
+    cardClass: 'bg-emerald-50/75 border-emerald-300 hover:border-emerald-500',
+    headerBgClass: 'bg-emerald-50/80 border-emerald-200',
+    iconBgClass: 'bg-emerald-600 text-white',
+    textAccentClass: 'text-emerald-800',
+    buttonBgClass: 'bg-emerald-700 hover:bg-emerald-800',
+  },
+  ahyd_lecture: {
+    kind: 'ahyd_lecture',
+    label: 'AHYD Lecture',
+    shortTag: 'AHYD',
+    description: 'Adolescent Health & Youth Dev (District)',
+    isEventSchedule: true,
+    districtOnly: true,
+    requiresSupervisorOrHigher: false,
+    titlePlaceholder: 'e.g., AHYD School / Barangay Youth Orientation Lecture',
+    notesPlaceholder: 'Partner school or SK, expected youth attendees, facilitator notes...',
+    pillClass: 'bg-fuchsia-50 border-fuchsia-300 text-fuchsia-950 hover:border-fuchsia-500',
+    tagClass: 'bg-fuchsia-600 text-white',
+    cardClass: 'bg-fuchsia-50/75 border-fuchsia-300 hover:border-fuchsia-500',
+    headerBgClass: 'bg-fuchsia-50/80 border-fuchsia-200',
+    iconBgClass: 'bg-fuchsia-600 text-white',
+    textAccentClass: 'text-fuchsia-800',
+    buttonBgClass: 'bg-fuchsia-700 hover:bg-fuchsia-800',
+  },
+  other_event: {
+    kind: 'other_event',
+    label: 'Other Events',
+    shortTag: 'EVT',
+    description: 'Municipal or District special activity',
+    isEventSchedule: true,
+    districtOnly: false,
+    requiresSupervisorOrHigher: false,
+    titlePlaceholder: 'e.g., Barangay Population Caravan, Special Outreach, Workshop',
+    notesPlaceholder: 'Key reminders, logistics, or partner offices involved...',
+    pillClass: 'bg-amber-50 border-amber-300 text-amber-950 hover:border-amber-500',
+    tagClass: 'bg-amber-600 text-white',
+    cardClass: 'bg-amber-50/75 border-amber-300 hover:border-amber-500',
+    headerBgClass: 'bg-amber-50/80 border-amber-200',
+    iconBgClass: 'bg-amber-600 text-white',
+    textAccentClass: 'text-amber-800',
+    buttonBgClass: 'bg-amber-700 hover:bg-amber-800',
+  },
+  official_activity: {
+    kind: 'official_activity',
+    label: 'Official Activity',
+    shortTag: 'ACT',
+    description: 'General official calendar activity',
+    isEventSchedule: true,
+    districtOnly: false,
+    requiresSupervisorOrHigher: true,
+    titlePlaceholder: 'e.g., Official Calendar Activity',
+    notesPlaceholder: 'Special instructions or remarks...',
+    pillClass: 'bg-indigo-50 border-indigo-300 text-indigo-950 hover:border-indigo-500',
+    tagClass: 'bg-indigo-600 text-white',
+    cardClass: 'bg-indigo-50/75 border-indigo-300 hover:border-indigo-500',
+    headerBgClass: 'bg-indigo-50/80 border-indigo-200',
+    iconBgClass: 'bg-indigo-600 text-white',
+    textAccentClass: 'text-indigo-800',
+    buttonBgClass: 'bg-indigo-700 hover:bg-indigo-800',
+  },
+  lgu_no_work: {
+    kind: 'lgu_no_work',
+    label: 'LGU Holiday / No Work',
+    shortTag: 'NO WORK',
+    description: 'Warns staff when plotting PMOC',
+    isEventSchedule: false,
+    districtOnly: false,
+    requiresSupervisorOrHigher: false,
+    titlePlaceholder: 'e.g., Municipal Fiesta — No Work, Special LGU Holiday, Office Closed',
+    notesPlaceholder: 'e.g., Executive Order No. 12 — Local Holiday. Please schedule PMOC on another date.',
+    pillClass: 'bg-rose-50 border-rose-300 text-rose-950 hover:border-rose-500',
+    tagClass: 'bg-rose-600 text-white',
+    cardClass: 'bg-rose-50/75 border-rose-300 hover:border-rose-500',
+    headerBgClass: 'bg-rose-50/80 border-rose-200',
+    iconBgClass: 'bg-rose-600 text-white',
+    textAccentClass: 'text-rose-800',
+    buttonBgClass: 'bg-rose-700 hover:bg-rose-800',
+  },
+};
+
+export function getCalendarNoteMeta(kind: CalendarNoteKind): CalendarEventKindMeta {
+  return CALENDAR_EVENT_KIND_META[kind] || CALENDAR_EVENT_KIND_META.other_event;
+}
+
+export function isCalendarEventScheduleKind(kind: CalendarNoteKind): boolean {
+  return kind !== 'lgu_no_work';
+}
+
+export function isDistrictOnlyCalendarKind(kind: CalendarNoteKind): boolean {
+  return kind === 'district_meeting' || kind === 'rp_lecture' || kind === 'ahyd_lecture';
+}
+
+export function isSupervisorOnlyCalendarKind(kind: CalendarNoteKind): boolean {
+  return (
+    kind === 'district_meeting' ||
+    kind === 'general_conference' ||
+    kind === 'official_activity'
+  );
+}
 
 export interface PhilippineHoliday {
   date: string; // YYYY-MM-DD
@@ -361,12 +530,15 @@ export function canUserManageCalendarNote(
 
   if (user.role === 'district_supervisor') {
     if (note.createdByUserId === user.id) return true;
-    // Supervisors can manage LGU encoder notes inside their authorized district(s), but not Manager/Super Admin notices
+    // Supervisors can manage LGU encoder notes & lectures inside their authorized district(s), but not Manager/Super Admin entries
     if (
       note.createdByRole === 'super_admin' ||
       note.createdByRole === 'province_manager'
     ) {
       return false;
+    }
+    if (note.scopeType === 'districts' && note.targetDistricts.length > 0) {
+      return note.targetDistricts.every((d) => authorizedDistricts.includes(d));
     }
     const muniById = new Map(municipalities.map((m) => [m.id, m]));
     const targetedMunis = note.targetMunicipalityIds
@@ -380,8 +552,22 @@ export function canUserManageCalendarNote(
 
   if (user.role === 'municipal_encoder') {
     if (note.createdByUserId !== user.id) return false;
+    if (isSupervisorOnlyCalendarKind(note.kind)) return false;
+    if (note.kind === 'rp_lecture' || note.kind === 'ahyd_lecture') {
+      const encoderDistricts = new Set(
+        municipalities
+          .filter((m) => directlyAssignedMuniIds.has(m.id))
+          .map((m) => m.district)
+          .filter(Boolean)
+      );
+      return (
+        note.scopeType === 'districts' &&
+        note.targetDistricts.length > 0 &&
+        note.targetDistricts.every((d) => encoderDistricts.has(d))
+      );
+    }
     return (
-      note.kind === 'lgu_no_work' &&
+      (note.kind === 'lgu_no_work' || note.kind === 'other_event') &&
       note.scopeType === 'municipalities' &&
       note.targetMunicipalityIds.length > 0 &&
       note.targetMunicipalityIds.every((id) => directlyAssignedMuniIds.has(id))

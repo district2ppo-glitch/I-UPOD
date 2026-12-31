@@ -7,6 +7,7 @@ import {
   doesCalendarNoteOverlapMonth,
   formatCalendarNoteDateLabel,
   formatCalendarNoteScopeLabel,
+  getCalendarNoteMeta,
   isIsoDateWithinCalendarNote,
 } from '../utils/calendarOpsUtils';
 import { Printer, X } from 'lucide-react';
@@ -207,16 +208,20 @@ export const PrintableMonthlyCalendarModal: React.FC<PrintableMonthlyCalendarMod
               <div className="text-[11px] font-bold text-rose-900">
                 Monthly Advisories &amp; LGU Closures:
               </div>
-              {monthWholeOrRangeNotes.map((note) => (
-                <div key={note.id} className="text-[11px] text-slate-800">
-                  <strong className={note.kind === 'lgu_no_work' ? 'text-rose-800' : 'text-indigo-800'}>
-                    {note.kind === 'lgu_no_work' ? '[NO WORK / HOLIDAY]' : '[OFFICIAL ACTIVITY]'}
-                  </strong>{' '}
-                  <strong>{note.title}</strong> ({formatCalendarNoteDateLabel(note)} ·{' '}
-                  {formatCalendarNoteScopeLabel(note, municipalities)})
-                  {note.description ? ` — ${note.description}` : ''}
-                </div>
-              ))}
+              {monthWholeOrRangeNotes.map((note) => {
+                const meta = getCalendarNoteMeta(note.kind);
+                return (
+                  <div key={note.id} className="text-[11px] text-slate-800">
+                    <strong className={meta.textAccentClass}>
+                      [{meta.label.toUpperCase()}]
+                    </strong>{' '}
+                    <strong>{note.title}</strong> ({formatCalendarNoteDateLabel(note)} ·{' '}
+                    {formatCalendarNoteScopeLabel(note, municipalities)})
+                    {note.venue ? ` @ ${note.venue}` : ''}
+                    {note.description ? ` — ${note.description}` : ''}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -263,19 +268,18 @@ export const PrintableMonthlyCalendarModal: React.FC<PrintableMonthlyCalendarMod
                       )}
                     </div>
 
-                    {dayNotes.map((note) => (
-                      <div
-                        key={note.id}
-                        className={`px-1 py-0.5 rounded border text-[9px] leading-tight font-semibold ${
-                          note.kind === 'lgu_no_work'
-                            ? 'bg-rose-50 border-rose-300 text-rose-900'
-                            : 'bg-indigo-50 border-indigo-300 text-indigo-900'
-                        }`}
-                      >
-                        {note.kind === 'lgu_no_work' ? 'NO WORK: ' : 'EVENT: '}
-                        {note.title}
-                      </div>
-                    ))}
+                    {dayNotes.map((note) => {
+                      const meta = getCalendarNoteMeta(note.kind);
+                      return (
+                        <div
+                          key={note.id}
+                          className={`px-1 py-0.5 rounded border text-[9px] leading-tight font-semibold ${meta.pillClass}`}
+                        >
+                          {meta.shortTag}: {note.title}
+                          {note.startTime ? ` (${note.startTime})` : ''}
+                        </div>
+                      );
+                    })}
 
                     {daySessions.map((sess) => {
                       const muni = muniById.get(sess.municipalityId);

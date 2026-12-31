@@ -2409,6 +2409,11 @@ export async function upsertBannerNoticesConfigRemote(
 const VALID_CALENDAR_NOTE_KINDS = new Set<CalendarNoteKind>([
   'lgu_no_work',
   'official_activity',
+  'district_meeting',
+  'general_conference',
+  'rp_lecture',
+  'ahyd_lecture',
+  'other_event',
 ]);
 const VALID_CALENDAR_NOTE_SCOPES = new Set<CalendarNoteScopeType>([
   'all',
@@ -2482,6 +2487,36 @@ export function normalizeCalendarNotesConfig(
           const createdByRole: UserRole = VALID_USER_ROLES.has(n.createdByRole)
             ? n.createdByRole
             : 'municipal_encoder';
+          const attendees = Array.isArray(n.attendees)
+            ? n.attendees
+                .filter(
+                  (a: any) =>
+                    a &&
+                    typeof a === 'object' &&
+                    typeof a.userId === 'string' &&
+                    a.userId.trim().length > 0
+                )
+                .map((a: any) => ({
+                  userId: a.userId.trim(),
+                  userName:
+                    typeof a.userName === 'string' && a.userName.trim()
+                      ? a.userName.trim()
+                      : 'Staff',
+                  role: VALID_USER_ROLES.has(a.role) ? a.role : 'municipal_encoder',
+                  municipalityName:
+                    typeof a.municipalityName === 'string' && a.municipalityName.trim()
+                      ? a.municipalityName.trim()
+                      : undefined,
+                  district:
+                    typeof a.district === 'string' && a.district.trim()
+                      ? a.district.trim()
+                      : undefined,
+                  respondedAt:
+                    typeof a.respondedAt === 'string' && a.respondedAt
+                      ? a.respondedAt
+                      : new Date().toISOString(),
+                }))
+            : [];
 
           return {
             id: n.id,
@@ -2504,6 +2539,7 @@ export function normalizeCalendarNotesConfig(
                 : undefined,
             venue:
               typeof n.venue === 'string' && n.venue.trim() ? n.venue.trim() : undefined,
+            attendees: attendees.length > 0 ? attendees : undefined,
             scopeType,
             targetDistricts,
             targetMunicipalityIds,
@@ -2560,6 +2596,79 @@ export async function upsertCalendarNotesConfigRemote(
       id: 'app_calendar_notes',
       categories: payload,
       updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  return error ? { error: error.message } : {};
+}
+
+export async function toggleCalendarNoteAttendanceRemote(params: {
+  noteId: string;
+  attending: boolean;
+  attendee: {
+    userId: string;
+    userName: string;
+    role: UserRole;
+    municipalityName?: string;
+    district?: string;
+  };
+}): Promise<{ error?: string }> {
+  try {
+    return await staffMutateApi('toggleCalendarNoteAttendance', params);
+  } catch (err: any) {
+    if (!(err instanceof ApiNotConfiguredError)) {
+      return { error: err?.message || 'Could not update attendance.' };
+    }
+  }
+
+  // Fallback for direct-Supabase dev mode without API routes
+  const { data: existingRow } = await supabase
+    .from('questionnaire_configs')
+    .select('categories, updated_at')
+    .eq('id', 'app_calendar_notes')
+    .maybeSingle();
+
+  const normalized = normalizeCalendarNotesConfig(
+    existingRow?.categories,
+    existingRow?.updated_at
+  );
+  const target = normalized.notes.find((n) => n.id === params.noteId);
+  if (!target) return { error: 'Calendar event not found.' };
+
+  const nowIso = new Date().toISOString();
+  const nextNotes = normalized.notes.map((n) => {
+    if (n.id !== params.noteId) return n;
+    const prevList = Array.isArray(n.attendees) ? n.attendees : [];
+    const filtered = prevList.filter((a) => a.userId !== params.attendee.userId);
+    const nextAttendees = params.attending
+      ? [
+          ...filtered,
+          {
+            userId: params.attendee.userId,
+            userName: params.attendee.userName,
+            role: params.attendee.role,
+            municipalityName: params.attendee.municipalityName,
+            district: params.attendee.district,
+            respondedAt: nowIso,
+          },
+        ]
+      : filtered;
+    return {
+      ...n,
+      attendees: nextAttendees.length > 0 ? nextAttendees : undefined,
+    };
+  });
+
+  const { error } = await supabase.from('questionnaire_configs').upsert(
+    {
+      id: 'app_calendar_notes',
+      categories: {
+        isCalendarNotesConfig: true,
+        notes: nextNotes,
+        updatedAt: nowIso,
+        updatedBy: params.attendee.userName,
+      },
+      updated_at: nowIso,
     },
     { onConflict: 'id' }
   );

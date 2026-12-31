@@ -1134,8 +1134,8 @@ export const MunicipalScheduler: React.FC = () => {
             setNotice({
               type: 'ok',
               text: input.id
-                ? 'Calendar note updated and synced.'
-                : 'Calendar note posted and visible to targeted municipalities.',
+                ? 'Calendar schedule / note updated and synced.'
+                : 'Calendar schedule / note posted and synced.',
             });
           }
           return res;

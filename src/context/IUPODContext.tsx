@@ -72,6 +72,7 @@ import {
   upsertAppBrandingRemote,
   upsertBannerNoticesConfigRemote,
   upsertCalendarNotesConfigRemote,
+  toggleCalendarNoteAttendanceRemote,
   upsertReportTemplateRemote,
   upsertCustomReportLibraryRemote,
   saveCrossLguResidencyDecisionRemote,
@@ -160,6 +161,9 @@ import {
 import {
   canUserManageCalendarNote,
   filterCalendarNotesForUser,
+  isCalendarEventScheduleKind,
+  isDistrictOnlyCalendarKind,
+  isSupervisorOnlyCalendarKind,
 } from '../utils/calendarOpsUtils';
 import {
   type BirthdayCelebrant,
@@ -323,6 +327,10 @@ interface IUPODContextValue {
     targetMunicipalityIds: string[];
   }) => Promise<{ success: boolean; note?: CalendarNoteRecord; error?: string }>;
   deleteCalendarNote: (noteId: string) => Promise<{ success: boolean; error?: string }>;
+  toggleCalendarNoteAttendance: (
+    noteId: string,
+    attending: boolean
+  ) => Promise<{ success: boolean; error?: string }>;
   missingUpcomingScheduleMunis: Municipality[];
   pendingScheduleApprovalCount: number;
   pendingScheduleTransferCount: number;
@@ -3918,30 +3926,62 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const isSupervisorOnly = !isManagerOrAdmin && isEffectiveDistrictSupervisor;
     const isEncoderOnly = !isManagerOrAdmin && !isSupervisorOnly && isMunicipalEncoder;
 
-    // Enforce kind permission: Encoders can only post LGU No-Work / Holiday notes
-    const kind: CalendarNoteKind = isEncoderOnly ? 'lgu_no_work' : input.kind;
+    // Enforce kind permission:
+    // - Encoders can create LGU No-Work, RP Lecture, AHYD Lecture, and Municipal Other Events
+    // - District Meetings & General Conferences require District Supervisor, Province Manager, or Super Admin
+    if (isEncoderOnly && isSupervisorOnlyCalendarKind(input.kind)) {
+      return {
+        success: false,
+        error:
+          'Only District Supervisors, Province Managers, or Super Admins can schedule District Meetings or General Conferences.',
+      };
+    }
 
-    let scopeType: CalendarNoteScopeType = input.scopeType;
+    const kind: CalendarNoteKind = input.kind;
+    const isEventSchedule = isCalendarEventScheduleKind(kind);
+    const districtOnlyKind = isDistrictOnlyCalendarKind(kind);
+
+    let scopeType: CalendarNoteScopeType = districtOnlyKind ? 'districts' : input.scopeType;
     let cleanDistricts: string[] = [];
     let cleanMuniIds: string[] = [];
     let authorDistrictScope: string[] | undefined = undefined;
 
     if (isEncoderOnly) {
-      scopeType = 'municipalities';
-      cleanMuniIds = Array.from(
-        new Set(
-          (input.targetMunicipalityIds || []).filter((id) => directlyAssignedMuniIdSet.has(id))
-        )
+      const assignedMunis = municipalities.filter((m) => directlyAssignedMuniIdSet.has(m.id));
+      const assignedDistricts = Array.from(
+        new Set(assignedMunis.map((m) => m.district).filter(Boolean))
       );
-      if (cleanMuniIds.length === 0) {
-        const firstAssigned = Array.from(directlyAssignedMuniIdSet)[0];
-        if (firstAssigned) cleanMuniIds = [firstAssigned];
-      }
-      if (cleanMuniIds.length === 0) {
-        return {
-          success: false,
-          error: 'No assigned municipality found for your Municipal Encoder account.',
-        };
+
+      if (districtOnlyKind) {
+        // RP Lecture & AHYD Lecture: automatically scoped to the Encoder's own District
+        scopeType = 'districts';
+        cleanDistricts = assignedDistricts;
+        cleanMuniIds = [];
+        authorDistrictScope = assignedDistricts.length > 0 ? assignedDistricts : undefined;
+        if (cleanDistricts.length === 0) {
+          return {
+            success: false,
+            error: 'No Congressional District found for your assigned municipality.',
+          };
+        }
+      } else {
+        // LGU No-Work & Other Events (for Encoders): strictly municipal level
+        scopeType = 'municipalities';
+        cleanMuniIds = Array.from(
+          new Set(
+            (input.targetMunicipalityIds || []).filter((id) => directlyAssignedMuniIdSet.has(id))
+          )
+        );
+        if (cleanMuniIds.length === 0) {
+          const firstAssigned = Array.from(directlyAssignedMuniIdSet)[0];
+          if (firstAssigned) cleanMuniIds = [firstAssigned];
+        }
+        if (cleanMuniIds.length === 0) {
+          return {
+            success: false,
+            error: 'No assigned municipality found for your Municipal Encoder account.',
+          };
+        }
       }
     } else if (isSupervisorOnly) {
       if (supervisedDistricts.length === 0) {
@@ -3961,11 +4001,8 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         )
       );
 
-      if (scopeType === 'all') {
+      if (districtOnlyKind || scopeType === 'all' || scopeType === 'districts') {
         scopeType = 'districts';
-        cleanDistricts = [...supervisedDistricts];
-        cleanMuniIds = [];
-      } else if (scopeType === 'districts') {
         if (cleanDistricts.length === 0) cleanDistricts = [...supervisedDistricts];
         cleanMuniIds = [];
       } else {
@@ -3987,7 +4024,13 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         new Set((input.targetMunicipalityIds || []).filter((id) => validMuniSet.has(id)))
       );
 
-      if (scopeType === 'all') {
+      if (districtOnlyKind) {
+        scopeType = 'districts';
+        if (cleanDistricts.length === 0) {
+          return { success: false, error: 'Select at least one Congressional District.' };
+        }
+        cleanMuniIds = [];
+      } else if (scopeType === 'all') {
         cleanDistricts = [];
         cleanMuniIds = [];
       } else if (scopeType === 'districts') {
@@ -4014,9 +4057,10 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       startDate,
       endDate,
       isWholeMonth,
-      startTime: kind === 'official_activity' ? input.startTime?.trim() || undefined : undefined,
-      endTime: kind === 'official_activity' ? input.endTime?.trim() || undefined : undefined,
-      venue: kind === 'official_activity' ? input.venue?.trim() || undefined : undefined,
+      startTime: isEventSchedule ? input.startTime?.trim() || undefined : undefined,
+      endTime: isEventSchedule ? input.endTime?.trim() || undefined : undefined,
+      venue: isEventSchedule ? input.venue?.trim() || undefined : undefined,
+      attendees: isEventSchedule ? existing?.attendees : undefined,
       scopeType,
       targetDistricts: cleanDistricts,
       targetMunicipalityIds: cleanMuniIds,
@@ -4046,6 +4090,73 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nextNotes = calendarNotes.filter((n) => n.id !== noteId);
     const { error } = await persistCalendarNotesState(nextNotes);
     if (error) return { success: false, error };
+    return { success: true };
+  };
+
+  const toggleCalendarNoteAttendance: IUPODContextValue['toggleCalendarNoteAttendance'] = async (
+    noteId,
+    attending
+  ) => {
+    if (!currentUser) {
+      return { success: false, error: 'Sign in required to confirm attendance.' };
+    }
+    const target = calendarNotes.find((n) => n.id === noteId);
+    if (!target) return { success: false, error: 'Calendar event not found.' };
+    if (!isCalendarEventScheduleKind(target.kind)) {
+      return { success: false, error: 'Attendance RSVP is not applicable to no-work advisories.' };
+    }
+
+    const activeMuni =
+      activeMunicipalityId !== 'all'
+        ? municipalities.find((m) => m.id === activeMunicipalityId)
+        : visibleMunicipalities.length === 1
+        ? visibleMunicipalities[0]
+        : undefined;
+    const attendeeMuniName = activeMuni?.name;
+    const attendeeDistrict =
+      activeMuni?.district ||
+      (supervisedDistricts.length === 1 ? supervisedDistricts[0] : undefined);
+
+    const nowIso = new Date().toISOString();
+    const prevNotes = calendarNotes;
+    const optimisticNotes = calendarNotes.map((n) => {
+      if (n.id !== noteId) return n;
+      const filtered = (n.attendees || []).filter((a) => a.userId !== currentUser.id);
+      const nextAttendees = attending
+        ? [
+            ...filtered,
+            {
+              userId: currentUser.id,
+              userName: currentUser.name,
+              role: currentUser.role,
+              municipalityName: attendeeMuniName,
+              district: attendeeDistrict,
+              respondedAt: nowIso,
+            },
+          ]
+        : filtered;
+      return {
+        ...n,
+        attendees: nextAttendees.length > 0 ? nextAttendees : undefined,
+      };
+    });
+
+    setCalendarNotes(optimisticNotes);
+    const res = await toggleCalendarNoteAttendanceRemote({
+      noteId,
+      attending,
+      attendee: {
+        userId: currentUser.id,
+        userName: currentUser.name,
+        role: currentUser.role,
+        municipalityName: attendeeMuniName,
+        district: attendeeDistrict,
+      },
+    });
+    if (res.error) {
+      setCalendarNotes(prevNotes);
+      return { success: false, error: res.error };
+    }
     return { success: true };
   };
 
@@ -7000,6 +7111,7 @@ export const IUPODProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         canManageCalendarNote,
         saveCalendarNote,
         deleteCalendarNote,
+        toggleCalendarNoteAttendance,
         missingUpcomingScheduleMunis,
         pendingScheduleApprovalCount,
         pendingScheduleTransferCount,

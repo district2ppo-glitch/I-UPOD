@@ -1189,6 +1189,89 @@ export async function POST(request: Request): Promise<Response> {
       return respond(error ? { error: error.message } : {}, error ? 500 : 200);
     }
 
+    if (action === 'toggleCalendarNoteAttendance') {
+      const deny = requireRoles(actor, [
+        'super_admin',
+        'province_manager',
+        'district_supervisor',
+        'municipal_encoder',
+        'municipal_assistant',
+      ]);
+      if (deny) return respond({ error: deny }, 403);
+
+      const noteId = typeof payload?.noteId === 'string' ? payload.noteId.trim() : '';
+      const attending = Boolean(payload?.attending);
+      if (!noteId) {
+        return respond({ error: 'Missing calendar event ID.' }, 400);
+      }
+
+      const { data: existingRow } = await admin
+        .from('questionnaire_configs')
+        .select('categories, updated_at')
+        .eq('id', 'app_calendar_notes')
+        .maybeSingle();
+
+      const existingNotes = Array.isArray(existingRow?.categories?.notes)
+        ? existingRow.categories.notes
+        : [];
+      const targetNote = existingNotes.find((n: any) => n && n.id === noteId);
+      if (!targetNote) {
+        return respond({ error: 'Calendar event not found.' }, 404);
+      }
+      if (targetNote.kind === 'lgu_no_work') {
+        return respond({ error: 'Attendance RSVP is only available for scheduled events and lectures.' }, 400);
+      }
+
+      const nowIso = new Date().toISOString();
+      const muniName =
+        typeof payload?.attendee?.municipalityName === 'string' &&
+        payload.attendee.municipalityName.trim()
+          ? payload.attendee.municipalityName.trim()
+          : undefined;
+      const distName =
+        typeof payload?.attendee?.district === 'string' && payload.attendee.district.trim()
+          ? payload.attendee.district.trim()
+          : undefined;
+
+      const nextNotes = existingNotes.map((n: any) => {
+        if (!n || n.id !== noteId) return n;
+        const prevList = Array.isArray(n.attendees) ? n.attendees : [];
+        const filtered = prevList.filter((a: any) => a && a.userId !== actor.id);
+        const nextAttendees = attending
+          ? [
+              ...filtered,
+              {
+                userId: actor.id,
+                userName: actor.name,
+                role: actor.role,
+                municipalityName: muniName,
+                district: distName,
+                respondedAt: nowIso,
+              },
+            ]
+          : filtered;
+        return {
+          ...n,
+          attendees: nextAttendees.length > 0 ? nextAttendees : undefined,
+        };
+      });
+
+      const { error } = await admin.from('questionnaire_configs').upsert(
+        {
+          id: 'app_calendar_notes',
+          categories: {
+            isCalendarNotesConfig: true,
+            notes: nextNotes,
+            updatedAt: nowIso,
+            updatedBy: actor.name,
+          },
+          updated_at: nowIso,
+        },
+        { onConflict: 'id' }
+      );
+      return respond(error ? { error: error.message } : {}, error ? 500 : 200);
+    }
+
     if (action === 'upsertReportTemplate') {
       const deny = requireRoles(actor, ['super_admin']);
       if (deny) return respond({ error: deny }, 403);

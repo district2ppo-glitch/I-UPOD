@@ -762,9 +762,25 @@ export interface BannerNoticesConfig {
   updatedBy?: string;
 }
 
-export type CalendarNoteKind = 'lgu_no_work' | 'official_activity';
+export type CalendarNoteKind =
+  | 'lgu_no_work'
+  | 'official_activity'
+  | 'district_meeting'
+  | 'general_conference'
+  | 'rp_lecture'
+  | 'ahyd_lecture'
+  | 'other_event';
 
 export type CalendarNoteScopeType = 'all' | 'districts' | 'municipalities';
+
+export interface CalendarEventAttendee {
+  userId: string;
+  userName: string;
+  role: UserRole;
+  municipalityName?: string;
+  district?: string;
+  respondedAt: string;
+}
 
 export interface CalendarNoteRecord {
   id: string;
@@ -777,10 +793,12 @@ export interface CalendarNoteRecord {
   endDate: string;
   /** When true, marks the entire calendar month of startDate (YYYY-MM) */
   isWholeMonth?: boolean;
-  /** Optional time & venue for official Manager/Supervisor activities */
+  /** Optional time & venue for events, lectures, meetings & official activities */
   startTime?: string;
   endTime?: string;
   venue?: string;
+  /** Staff who checked "I will attend / assist" */
+  attendees?: CalendarEventAttendee[];
   scopeType: CalendarNoteScopeType;
   targetDistricts: string[];
   targetMunicipalityIds: string[];

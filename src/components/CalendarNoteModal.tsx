@@ -4,33 +4,48 @@ import {
   CalendarNoteRecord,
   CalendarNoteScopeType,
   Municipality,
+  UserRole,
 } from '../types';
 import {
   formatCalendarNoteDateLabel,
   formatCalendarNoteScopeLabel,
+  getCalendarNoteMeta,
+  isCalendarEventScheduleKind,
+  isDistrictOnlyCalendarKind,
 } from '../utils/calendarOpsUtils';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import {
   AlertTriangle,
+  BookOpen,
   Calendar,
   CalendarOff,
   Check,
+  CheckSquare,
   Clock,
+  Globe2,
+  GraduationCap,
   Loader2,
   MapPin,
   Megaphone,
+  Pencil,
+  Sparkles,
+  Square,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 
 interface CalendarNoteModalProps {
   isOpen: boolean;
   initialDate: string;
+  initialKind?: CalendarNoteKind;
   editingNote: CalendarNoteRecord | null;
   canEdit: boolean;
   canCreateOfficialActivities: boolean;
   isManagerOrAdmin: boolean;
   isSupervisorOnly: boolean;
+  currentUserId?: string;
   municipalities: Municipality[];
   allowedDistricts: string[];
   allowedMunicipalities: Municipality[];
@@ -51,28 +66,74 @@ interface CalendarNoteModalProps {
     targetMunicipalityIds: string[];
   }) => Promise<{ success: boolean; error?: string }>;
   onDelete?: (noteId: string) => Promise<{ success: boolean; error?: string }>;
+  onToggleAttendance?: (
+    noteId: string,
+    attending: boolean
+  ) => Promise<{ success: boolean; error?: string }>;
   onClose: () => void;
 }
 
 type DurationMode = 'single' | 'range' | 'whole_month';
 
+const ROLE_DISPLAY_LABEL: Record<UserRole, string> = {
+  super_admin: 'Super Admin',
+  province_manager: 'Province Manager',
+  district_supervisor: 'District Supervisor',
+  municipal_encoder: 'Encoder',
+  municipal_assistant: 'Assistant Encoder',
+};
+
+function renderKindIcon(kind: CalendarNoteKind, className = 'w-4 h-4') {
+  switch (kind) {
+    case 'lgu_no_work':
+      return <CalendarOff className={className} />;
+    case 'district_meeting':
+      return <Users className={className} />;
+    case 'general_conference':
+      return <Globe2 className={className} />;
+    case 'rp_lecture':
+      return <BookOpen className={className} />;
+    case 'ahyd_lecture':
+      return <GraduationCap className={className} />;
+    case 'other_event':
+      return <Sparkles className={className} />;
+    default:
+      return <Megaphone className={className} />;
+  }
+}
+
+function formatTime12h(hhmm?: string): string {
+  if (!hhmm) return '';
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
 export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
   isOpen,
   initialDate,
+  initialKind,
   editingNote,
   canEdit,
   canCreateOfficialActivities,
   isManagerOrAdmin,
   isSupervisorOnly,
+  currentUserId,
   municipalities,
   allowedDistricts,
   allowedMunicipalities,
   defaultMunicipalityId,
   onSave,
   onDelete,
+  onToggleAttendance,
   onClose,
 }) => {
-  const [kind, setKind] = useState<CalendarNoteKind>('lgu_no_work');
+  const [mode, setMode] = useState<'inspect' | 'edit'>('edit');
+  const [kind, setKind] = useState<CalendarNoteKind>('rp_lecture');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [durationMode, setDurationMode] = useState<DurationMode>('single');
@@ -85,15 +146,52 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
   const [selectedDistricts, setSelectedDistricts] = useState<string[]>([]);
   const [selectedMuniIds, setSelectedMuniIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [rsvpBusy, setRsvpBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isEncoderOnly = !isManagerOrAdmin && !isSupervisorOnly;
+
+  // Encoder's own districts derived from their assigned municipality(ies)
+  const encoderDistricts = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of allowedMunicipalities) {
+      if (m.district) set.add(m.district);
+    }
+    return Array.from(set);
+  }, [allowedMunicipalities]);
+
+  const effectiveDistrictOptions = useMemo(() => {
+    if (allowedDistricts.length > 0) return allowedDistricts;
+    return encoderDistricts;
+  }, [allowedDistricts, encoderDistricts]);
+
+  // Creatable kinds by role:
+  // - Supervisors / Managers / Super Admins: all 5 event types + LGU No-Work
+  // - Encoders: RP Lecture, AHYD Lecture, Other Events (Municipal), LGU No-Work
+  const creatableKinds: CalendarNoteKind[] = useMemo(() => {
+    if (canCreateOfficialActivities) {
+      return [
+        'district_meeting',
+        'general_conference',
+        'rp_lecture',
+        'ahyd_lecture',
+        'other_event',
+        'lgu_no_work',
+      ];
+    }
+    return ['rp_lecture', 'ahyd_lecture', 'other_event', 'lgu_no_work'];
+  }, [canCreateOfficialActivities]);
+
+  // Reset form/view state whenever modal opens for a new target
   useEffect(() => {
     if (!isOpen) return;
     setError(null);
     setConfirmDelete(false);
 
     if (editingNote) {
+      // Open existing records in the clean Inspect & RSVP view first so staff can immediately check "I will attend / assist"
+      setMode('inspect');
       setKind(editingNote.kind);
       setTitle(editingNote.title);
       setDescription(editingNote.description || '');
@@ -116,7 +214,14 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
     }
 
     // Creating a new entry
-    setKind(canCreateOfficialActivities ? 'lgu_no_work' : 'lgu_no_work');
+    setMode('edit');
+    const defaultKind: CalendarNoteKind =
+      initialKind && creatableKinds.includes(initialKind)
+        ? initialKind
+        : canCreateOfficialActivities
+        ? 'district_meeting'
+        : 'rp_lecture';
+    setKind(defaultKind);
     setTitle('');
     setDescription('');
     setDurationMode('single');
@@ -126,19 +231,24 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
     setEndTime('12:00');
     setVenue('');
 
-    if (isManagerOrAdmin) {
+    const isDistOnly = isDistrictOnlyCalendarKind(defaultKind);
+    if (isDistOnly) {
+      setScopeType('districts');
+      setSelectedDistricts(effectiveDistrictOptions.slice(0, 1));
+      setSelectedMuniIds([]);
+    } else if (isManagerOrAdmin) {
       if (defaultMunicipalityId && defaultMunicipalityId !== 'all') {
         setScopeType('municipalities');
         setSelectedMuniIds([defaultMunicipalityId]);
         setSelectedDistricts([]);
       } else {
-        setScopeType('all');
-        setSelectedDistricts([]);
+        setScopeType('districts');
+        setSelectedDistricts(effectiveDistrictOptions.slice(0, 1));
         setSelectedMuniIds([]);
       }
     } else if (isSupervisorOnly) {
       setScopeType('districts');
-      setSelectedDistricts(allowedDistricts.slice(0, 1));
+      setSelectedDistricts(effectiveDistrictOptions.slice(0, 1));
       setSelectedMuniIds([]);
     } else {
       setScopeType('municipalities');
@@ -152,15 +262,43 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
     }
   }, [
     isOpen,
-    editingNote,
+    editingNote?.id,
     initialDate,
+    initialKind,
     canCreateOfficialActivities,
+    creatableKinds,
     isManagerOrAdmin,
     isSupervisorOnly,
-    allowedDistricts,
+    effectiveDistrictOptions,
     allowedMunicipalities,
     defaultMunicipalityId,
   ]);
+
+  // Adjust scope automatically whenever the user switches category in edit mode
+  const handleSelectKind = (nextKind: CalendarNoteKind) => {
+    setKind(nextKind);
+    setError(null);
+    if (isDistrictOnlyCalendarKind(nextKind)) {
+      setScopeType('districts');
+      if (selectedDistricts.length === 0 && effectiveDistrictOptions.length > 0) {
+        setSelectedDistricts([effectiveDistrictOptions[0]]);
+      }
+      setSelectedMuniIds([]);
+    } else if (isEncoderOnly) {
+      setScopeType('municipalities');
+      if (selectedMuniIds.length === 0 && allowedMunicipalities.length > 0) {
+        const preferred =
+          defaultMunicipalityId &&
+          allowedMunicipalities.some((m) => m.id === defaultMunicipalityId)
+            ? [defaultMunicipalityId]
+            : [allowedMunicipalities[0].id];
+        setSelectedMuniIds(preferred);
+      }
+      setSelectedDistricts([]);
+    } else if (scopeType === 'districts' && selectedDistricts.length === 0 && effectiveDistrictOptions.length > 0) {
+      setSelectedDistricts([effectiveDistrictOptions[0]]);
+    }
+  };
 
   const groupedAllowedMunis = useMemo(() => {
     const map = new Map<string, Municipality[]>();
@@ -177,7 +315,16 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isReadOnly = Boolean(editingNote && !canEdit);
+  const activeKind: CalendarNoteKind =
+    mode === 'inspect' && editingNote ? editingNote.kind : kind;
+  const meta = getCalendarNoteMeta(activeKind);
+  const isEventSchedule = isCalendarEventScheduleKind(activeKind);
+  const isDistrictOnly = isDistrictOnlyCalendarKind(kind);
+
+  const attendees = editingNote?.attendees || [];
+  const isCurrentUserAttending = Boolean(
+    currentUserId && attendees.some((a) => a.userId === currentUserId)
+  );
 
   const toggleDistrict = (dist: string) => {
     setSelectedDistricts((prev) =>
@@ -191,29 +338,62 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
     );
   };
 
+  const handleToggleRsvp = async () => {
+    if (!editingNote || !onToggleAttendance || rsvpBusy) return;
+    setError(null);
+    setRsvpBusy(true);
+    try {
+      const res = await onToggleAttendance(editingNote.id, !isCurrentUserAttending);
+      if (!res.success) {
+        setError(res.error || 'Could not update your attendance right now.');
+      }
+    } finally {
+      setRsvpBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isReadOnly) return;
+    if (editingNote && !canEdit) return;
     setError(null);
     setSaving(true);
     try {
+      const eventSchedule = isCalendarEventScheduleKind(kind);
+      const effectiveScopeType: CalendarNoteScopeType = isDistrictOnly
+        ? 'districts'
+        : isEncoderOnly
+        ? 'municipalities'
+        : scopeType;
+      const effectiveDistricts =
+        effectiveScopeType === 'districts'
+          ? selectedDistricts.length > 0
+            ? selectedDistricts
+            : effectiveDistrictOptions.slice(0, 1)
+          : [];
+      const effectiveMuniIds =
+        effectiveScopeType === 'municipalities'
+          ? selectedMuniIds.length > 0
+            ? selectedMuniIds
+            : allowedMunicipalities.slice(0, 1).map((m) => m.id)
+          : [];
+
       const res = await onSave({
         id: editingNote?.id,
-        kind: canCreateOfficialActivities ? kind : 'lgu_no_work',
+        kind,
         title,
         description,
         startDate,
         endDate: durationMode === 'range' ? endDate : startDate,
         isWholeMonth: durationMode === 'whole_month',
-        startTime: kind === 'official_activity' ? startTime : undefined,
-        endTime: kind === 'official_activity' ? endTime : undefined,
-        venue: kind === 'official_activity' ? venue : undefined,
-        scopeType,
-        targetDistricts: selectedDistricts,
-        targetMunicipalityIds: selectedMuniIds,
+        startTime: eventSchedule ? startTime : undefined,
+        endTime: eventSchedule ? endTime : undefined,
+        venue: eventSchedule ? venue : undefined,
+        scopeType: effectiveScopeType,
+        targetDistricts: effectiveDistricts,
+        targetMunicipalityIds: effectiveMuniIds,
       });
       if (!res.success) {
-        setError(res.error || 'Could not save calendar note.');
+        setError(res.error || 'Could not save calendar schedule.');
       } else {
         onClose();
       }
@@ -229,7 +409,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
     try {
       const res = await onDelete(editingNote.id);
       if (!res.success) {
-        setError(res.error || 'Could not delete calendar note.');
+        setError(res.error || 'Could not delete calendar entry.');
       } else {
         onClose();
       }
@@ -244,49 +424,40 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full overflow-hidden max-h-[92vh] flex flex-col shadow-xl"
+        className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full overflow-hidden max-h-[92vh] flex flex-col shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
-          className={`px-5 py-4 border-b flex items-start justify-between gap-3 ${
-            (editingNote ? editingNote.kind : kind) === 'lgu_no_work'
-              ? 'bg-rose-50/70 border-rose-200'
-              : 'bg-indigo-50/70 border-indigo-200'
-          }`}
+          className={`px-5 py-4 border-b flex items-start justify-between gap-3 ${meta.headerBgClass}`}
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <span
-              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                (editingNote ? editingNote.kind : kind) === 'lgu_no_work'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-indigo-600 text-white'
-              }`}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 shadow-2xs ${meta.iconBgClass}`}
             >
-              {(editingNote ? editingNote.kind : kind) === 'lgu_no_work' ? (
-                <CalendarOff className="w-4 h-4" />
-              ) : (
-                <Megaphone className="w-4 h-4" />
-              )}
+              {renderKindIcon(activeKind, 'w-4 h-4')}
             </span>
             <div className="min-w-0">
-              <h3 className="text-base font-bold text-slate-900 leading-tight">
-                {isReadOnly
-                  ? editingNote?.kind === 'lgu_no_work'
-                    ? 'LGU Holiday / No-Work Advisory'
-                    : 'Official Calendar Activity'
-                  : editingNote
-                  ? 'Edit Calendar Note / Activity'
-                  : canCreateOfficialActivities
-                  ? 'Add Calendar Note or Activity'
-                  : 'Mark LGU Holiday / No-Work Note'}
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold tracking-wide uppercase ${meta.tagClass}`}
+                >
+                  {meta.shortTag}
+                </span>
+                <h3 className="text-base font-bold text-slate-900 leading-tight">
+                  {mode === 'inspect' && editingNote
+                    ? meta.label
+                    : editingNote
+                    ? `Edit ${meta.label}`
+                    : 'Schedule Event or Calendar Note'}
+                </h3>
+              </div>
               <p className="text-xs text-slate-600 mt-0.5">
-                {isReadOnly
-                  ? `Posted by ${editingNote?.createdByName || 'Staff'}`
-                  : canCreateOfficialActivities
-                  ? 'Choose target municipalities or districts so encoders and assistants see this on their calendar.'
-                  : 'Mark local holidays or no-work dates so your Assistant Encoder knows which dates are open.'}
+                {mode === 'inspect' && editingNote
+                  ? `Posted by ${editingNote.createdByName || 'Staff'} (${
+                      ROLE_DISPLAY_LABEL[editingNote.createdByRole] || 'Staff'
+                    })`
+                  : 'Add District Meetings, General Conferences, RP / AHYD Lectures, Other Events, or LGU No-Work notices.'}
               </p>
             </div>
           </div>
@@ -294,56 +465,163 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/80 cursor-pointer shrink-0"
-            aria-label="Close calendar note modal"
+            aria-label="Close calendar event modal"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Read-Only Inspector Mode */}
-        {isReadOnly && editingNote ? (
+        {/* INSPECT & RSVP DRAWER VIEW */}
+        {mode === 'inspect' && editingNote ? (
           <div className="p-5 space-y-4 overflow-y-auto text-sm text-slate-700">
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
+
             <div>
-              <div className="text-xs font-semibold text-slate-500">Title</div>
-              <div className="text-base font-bold text-slate-900 mt-0.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                {meta.label}
+              </div>
+              <div className="text-lg font-bold text-slate-950 mt-0.5 leading-snug">
                 {editingNote.title}
               </div>
             </div>
 
+            {/* Key Schedule Metadata Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-3.5">
               <div>
-                <div className="text-slate-500 font-medium">Effective Date(s)</div>
+                <div className="text-slate-500 font-medium">Date</div>
                 <div className="font-semibold text-slate-900 mt-0.5 font-mono-tabular">
                   {formatCalendarNoteDateLabel(editingNote)}
                 </div>
               </div>
               <div>
-                <div className="text-slate-500 font-medium">Applies To</div>
+                <div className="text-slate-500 font-medium">Scope / Audience</div>
                 <div className="font-semibold text-slate-900 mt-0.5">
                   {formatCalendarNoteScopeLabel(editingNote, municipalities)}
                 </div>
               </div>
-              {editingNote.kind === 'official_activity' &&
-                (editingNote.startTime || editingNote.endTime) && (
-                  <div className="flex items-center gap-1.5 text-slate-700">
-                    <Clock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                    <span className="font-mono-tabular font-semibold">
-                      {editingNote.startTime || '08:00'}
-                      {editingNote.endTime ? ` – ${editingNote.endTime}` : ''}
-                    </span>
+              {isEventSchedule && (editingNote.startTime || editingNote.endTime) && (
+                <div className="flex items-start gap-1.5 text-slate-800">
+                  <Clock className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${meta.textAccentClass}`} />
+                  <div>
+                    <div className="text-slate-500 font-medium">Time</div>
+                    <div className="font-mono-tabular font-semibold">
+                      {formatTime12h(editingNote.startTime || '08:00')}
+                      {editingNote.endTime ? ` – ${formatTime12h(editingNote.endTime)}` : ''}
+                    </div>
                   </div>
-                )}
-              {editingNote.kind === 'official_activity' && editingNote.venue && (
-                <div className="flex items-center gap-1.5 text-slate-700">
-                  <MapPin className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                  <span className="font-medium">{editingNote.venue}</span>
+                </div>
+              )}
+              {isEventSchedule && editingNote.venue && (
+                <div className="flex items-start gap-1.5 text-slate-800">
+                  <MapPin className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${meta.textAccentClass}`} />
+                  <div>
+                    <div className="text-slate-500 font-medium">Place / Venue</div>
+                    <div className="font-semibold text-slate-900">{editingNote.venue}</div>
+                  </div>
                 </div>
               )}
             </div>
 
+            {/* Notes */}
             {editingNote.description && (
-              <div className="bg-white border border-slate-200 rounded-xl p-3.5 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-                {editingNote.description}
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-slate-600">Notes &amp; Details</div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                  {editingNote.description}
+                </div>
+              </div>
+            )}
+
+            {/* Interactive "I will attend / assist" RSVP Section (All Scheduled Event Types) */}
+            {isEventSchedule && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Staff Attendance &amp; Assistance RSVP
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Let your District &amp; Provincial team know you will join or help facilitate.
+                    </div>
+                  </div>
+
+                  {onToggleAttendance && currentUserId && (
+                    <button
+                      type="button"
+                      disabled={rsvpBusy}
+                      onClick={handleToggleRsvp}
+                      className={`px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition shrink-0 disabled:opacity-60 ${
+                        isCurrentUserAttending
+                          ? 'bg-emerald-700 border-emerald-700 text-white shadow-xs hover:bg-emerald-800'
+                          : 'bg-white border-slate-300 text-slate-800 hover:border-emerald-500 hover:text-emerald-800'
+                      }`}
+                    >
+                      {rsvpBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : isCurrentUserAttending ? (
+                        <CheckSquare className="w-4 h-4" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-400" />
+                      )}
+                      <span>I will attend / assist</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Live Attendee Roster */}
+                <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>
+                        Confirmed Attending / Assisting ({attendees.length})
+                      </span>
+                    </span>
+                  </div>
+
+                  {attendees.length === 0 ? (
+                    <p className="text-xs text-slate-500 italic">
+                      No staff confirmed yet — check &ldquo;I will attend / assist&rdquo; above to add your name.
+                    </p>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto divide-y divide-slate-200/70 rounded-lg border border-slate-200 bg-white">
+                      {attendees.map((att) => {
+                        const isMe = att.userId === currentUserId;
+                        const locLabel = att.municipalityName || att.district || 'Provincial Office';
+                        return (
+                          <div
+                            key={att.userId}
+                            className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                              isMe ? 'bg-emerald-50/50' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span>{att.userName}</span>
+                                {isMe && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold">
+                                    You
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {ROLE_DISPLAY_LABEL[att.role] || att.role} · {locLabel}
+                              </div>
+                            </div>
+                            <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                              {formatDateMmDdYyyy(att.respondedAt)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -351,24 +629,77 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 <span>
-                  This date is marked as <strong>No Work / LGU Holiday</strong>. Please select another
-                  available date when proposing a regular PMOC session unless specially authorized.
+                  This date is marked as <strong>No Work / LGU Holiday</strong>. Please select
+                  another available date when proposing a regular PMOC session unless specially
+                  authorized.
                 </span>
               </div>
             )}
 
-            <div className="pt-2 border-t border-slate-100 flex justify-end">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 cursor-pointer"
-              >
-                Close
-              </button>
+            {/* Inspect Footer */}
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                {canEdit && onDelete && (
+                  <>
+                    {!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={handleDelete}
+                          className="px-3 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      setError(null);
+                      setMode('edit');
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Edit Schedule</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         ) : (
-          /* Editable Form */
+          /* CREATE / EDIT SCHEDULE FORM */
           <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
             {error && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-900 flex items-start gap-2">
@@ -377,68 +708,61 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
               </div>
             )}
 
-            {/* Category Switcher (Managers/Supervisors choose between No-Work & Official Activity) */}
-            {canCreateOfficialActivities && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Calendar Entry Type
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setKind('lgu_no_work')}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
-                      kind === 'lgu_no_work'
-                        ? 'bg-rose-50 border-rose-400 text-rose-950 ring-1 ring-rose-300'
-                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold">
-                      <CalendarOff className="w-3.5 h-3.5 text-rose-600" />
-                      LGU Holiday / No Work
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      Warns staff when plotting PMOC
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setKind('official_activity')}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
-                      kind === 'official_activity'
-                        ? 'bg-indigo-50 border-indigo-400 text-indigo-950 ring-1 ring-indigo-300'
-                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold">
-                      <Megaphone className="w-3.5 h-3.5 text-indigo-600" />
-                      Official Activity / Event
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      Meetings, reviews & advisories
-                    </div>
-                  </button>
-                </div>
+            {/* Category Selector Grid */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Schedule / Activity Type
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {creatableKinds.map((k) => {
+                  const km = getCalendarNoteMeta(k);
+                  const active = kind === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => handleSelectKind(k)}
+                      className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
+                        active
+                          ? `${km.pillClass} ring-2 ring-offset-1 ring-slate-900/20 shadow-2xs`
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <span
+                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${km.iconBgClass}`}
+                        >
+                          {renderKindIcon(k, 'w-3 h-3')}
+                        </span>
+                        <span className="truncate">{km.label}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-1 leading-tight line-clamp-1">
+                        {km.districtOnly ? 'District level' : km.description}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-            )}
+              {isEncoderOnly && (
+                <p className="text-[10.5px] text-slate-500 mt-1.5">
+                  RP &amp; AHYD Lectures automatically appear across your entire District. District
+                  Meetings &amp; General Conferences are scheduled by Supervisors, Managers, or
+                  Super Admins.
+                </p>
+              )}
+            </div>
 
             {/* Title */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {kind === 'lgu_no_work'
-                  ? 'Holiday / No-Work Reason *'
-                  : 'Activity / Schedule Title *'}
+                {kind === 'lgu_no_work' ? 'Holiday / No-Work Reason *' : `${meta.label} Title *`}
               </label>
               <input
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={
-                  kind === 'lgu_no_work'
-                    ? 'e.g., Municipal Fiesta — No Work, Special LGU Holiday, Office Closed'
-                    : 'e.g., District 2 PMOC Quarterly Review, Provincial Counselors Meeting'
-                }
+                placeholder={meta.titlePlaceholder}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>
@@ -452,21 +776,23 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                 {(
                   [
                     { id: 'single', label: 'Single Date' },
-                    { id: 'range', label: 'Date Range' },
-                    { id: 'whole_month', label: 'Whole Month' },
+                    { id: 'range', label: 'Multi-Day Range' },
+                    ...(kind === 'lgu_no_work'
+                      ? ([{ id: 'whole_month', label: 'Whole Month' }] as const)
+                      : []),
                   ] as const
-                ).map((mode) => (
+                ).map((m) => (
                   <button
-                    key={mode.id}
+                    key={m.id}
                     type="button"
-                    onClick={() => setDurationMode(mode.id)}
+                    onClick={() => setDurationMode(m.id)}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                      durationMode === mode.id
+                      durationMode === m.id
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {mode.label}
+                    {m.label}
                   </button>
                 ))}
               </div>
@@ -517,10 +843,10 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
               </div>
             </div>
 
-            {/* Optional Time & Venue for Official Activities */}
-            {kind === 'official_activity' && canCreateOfficialActivities && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
+            {/* Time & Place / Venue (For all 5 Event Types) */}
+            {isCalendarEventScheduleKind(kind) && (
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-3">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Start Time
                   </label>
@@ -531,7 +857,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                     className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-3">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     End Time
                   </label>
@@ -542,30 +868,96 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                     className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-6">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Venue (Optional)
+                    Place / Venue
                   </label>
                   <input
                     type="text"
                     value={venue}
                     onChange={(e) => setVenue(e.target.value)}
-                    placeholder="e.g., Provincial Capitol"
-                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    placeholder="e.g., Municipal Covered Gym, District Hub, Capitol"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
             )}
 
-            {/* Target Scope Picker */}
+            {/* Target Scope Picker (Enforces District-Only vs Municipal/District/Province rules) */}
             <div className="space-y-2.5 pt-1 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">
-                Show on Calendar For
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Show on Calendar For
+                </label>
+                {isDistrictOnly && (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700">
+                    District Level Only
+                  </span>
+                )}
+              </div>
 
-              {isManagerOrAdmin || isSupervisorOnly ? (
+              {isDistrictOnly ? (
+                /* District Meeting, RP Lecture, AHYD Lecture -> strictly District level */
+                effectiveDistrictOptions.length <= 1 ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                    Visible to all municipalities in:{' '}
+                    <strong className="text-slate-900">
+                      {effectiveDistrictOptions[0] || 'Your Congressional District'}
+                    </strong>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    {effectiveDistrictOptions.map((dist) => {
+                      const checked = selectedDistricts.includes(dist);
+                      return (
+                        <button
+                          key={dist}
+                          type="button"
+                          onClick={() => toggleDistrict(dist)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer transition ${
+                            checked
+                              ? 'bg-sky-900 text-white border-sky-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3" />}
+                          {dist}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              ) : isManagerOrAdmin || isSupervisorOnly ? (
+                /* General Conference, Other Events, LGU No-Work (Supervisors / Managers / Admins) */
                 <>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setScopeType('municipalities')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                        scopeType === 'municipalities'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      Municipal Level
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScopeType('districts');
+                        if (selectedDistricts.length === 0 && effectiveDistrictOptions.length > 0) {
+                          setSelectedDistricts([effectiveDistrictOptions[0]]);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                        scopeType === 'districts'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      {isSupervisorOnly ? 'Entire District' : 'District Level'}
+                    </button>
                     {isManagerOrAdmin && (
                       <button
                         type="button"
@@ -576,41 +968,14 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                             : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
                         }`}
                       >
-                        All Municipalities (Province)
+                        Province-Wide (All Districts)
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScopeType('districts');
-                        if (selectedDistricts.length === 0 && allowedDistricts.length > 0) {
-                          setSelectedDistricts([allowedDistricts[0]]);
-                        }
-                      }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
-                        scopeType === 'districts'
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      {isSupervisorOnly ? 'Entire District' : 'Choose District(s)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setScopeType('municipalities')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
-                        scopeType === 'municipalities'
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      Specific Municipality(ies)
-                    </button>
                   </div>
 
                   {scopeType === 'districts' && (
                     <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      {allowedDistricts.map((dist) => {
+                      {effectiveDistrictOptions.map((dist) => {
                         const checked = selectedDistricts.includes(dist);
                         return (
                           <button
@@ -635,9 +1000,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                     <div className="max-h-44 overflow-y-auto p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                       {groupedAllowedMunis.map(([dist, list]) => (
                         <div key={dist}>
-                          <div className="text-[11px] font-bold text-slate-500 mb-1.5">
-                            {dist}
-                          </div>
+                          <div className="text-[11px] font-bold text-slate-500 mb-1.5">{dist}</div>
                           <div className="flex flex-wrap gap-1.5">
                             {list.map((m) => {
                               const checked = selectedMuniIds.includes(m.id);
@@ -664,11 +1027,11 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                   )}
                 </>
               ) : (
-                /* Municipal Encoder — scoped to their assigned municipality(ies) */
+                /* Municipal Encoder — Other Events & LGU No-Work strictly scoped to assigned municipality */
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   {allowedMunicipalities.length <= 1 ? (
                     <div className="text-xs text-slate-700">
-                      Applies to your assigned municipality:{' '}
+                      Applies to your municipality:{' '}
                       <strong className="text-slate-900">
                         {allowedMunicipalities[0]?.name || 'Assigned LGU'}
                       </strong>
@@ -699,20 +1062,16 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
               )}
             </div>
 
-            {/* Additional Note */}
+            {/* Notes */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Special Instructions / Remarks (Optional)
+                Notes / Remarks (Optional)
               </label>
               <textarea
                 rows={2}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder={
-                  kind === 'lgu_no_work'
-                    ? 'e.g., Executive Order No. 12 — Local Holiday. Please schedule PMOC batches on the following week.'
-                    : 'e.g., All Municipal Encoders and Lead Counselors are requested to attend.'
-                }
+                placeholder={meta.notesPlaceholder}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>
@@ -729,7 +1088,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                         className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        Delete Note
+                        <span>Delete</span>
                       </button>
                     ) : (
                       <div className="inline-flex items-center gap-1.5">
@@ -757,7 +1116,14 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => {
+                    if (editingNote) {
+                      setMode('inspect');
+                      setError(null);
+                    } else {
+                      onClose();
+                    }
+                  }}
                   className="px-3.5 py-2 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer"
                 >
                   Cancel
@@ -765,14 +1131,10 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className={`px-4 py-2 text-xs font-semibold text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                    kind === 'lgu_no_work'
-                      ? 'bg-rose-700 hover:bg-rose-800'
-                      : 'bg-indigo-700 hover:bg-indigo-800'
-                  }`}
+                  className={`px-4 py-2 text-xs font-semibold text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${meta.buttonBgClass}`}
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {editingNote ? 'Save Changes' : 'Post to Calendar'}
+                  <span>{editingNote ? 'Save Changes' : `Post ${meta.label}`}</span>
                 </button>
               </div>
             </div>
