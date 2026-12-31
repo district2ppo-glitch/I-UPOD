@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { IupodOfficialLogo } from './IupodOfficialLogo';
 import { CoupleRecord, DiscrepancyItem, FormQuestionField } from '../types';
@@ -55,6 +55,10 @@ import {
   Globe,
   ClipboardCheck,
   Building2,
+  Search,
+  Calendar,
+  ArrowRight,
+  FlaskConical,
 } from 'lucide-react';
 
 interface CouplesAndResolverProps {
@@ -68,6 +72,12 @@ interface CouplesAndResolverProps {
 }
 
 type ModalTab = 'qr_checkin' | 'part1_sync' | 'part2_counselor';
+type PendingStageFilter =
+  | 'all'
+  | 'awaiting_part1'
+  | 'needs_reconcile'
+  | 'ready_part2'
+  | 'part2_in_progress';
 
 export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   onOpenPhoneSimulator,
@@ -177,8 +187,11 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
     [visibleMunicipalities]
   );
 
-  // Flexible per-tab municipality filter for Supervisors, Managers, Super Admin & multi-LGU accounts
+  // Flexible per-tab municipality filter + stage filter + search for fast queue navigation
   const [selectedMuniFilter, setSelectedMuniFilter] = useState<string>('all');
+  const [pendingStageFilter, setPendingStageFilter] = useState<PendingStageFilter>('all');
+  const [pendingSearch, setPendingSearch] = useState<string>('');
+  const deferredPendingSearch = useDeferredValue(pendingSearch);
   useEffect(() => {
     setSelectedMuniFilter('all');
   }, [activeMunicipalityId]);
@@ -220,6 +233,89 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
   );
 
   const graduatedPart2Count = scopedCouples.length - activeIntakeCouples.length;
+
+  const muniById = useMemo(
+    () => new Map(municipalities.map((m) => [m.id, m])),
+    [municipalities]
+  );
+
+  const formsByMuniId = useMemo(() => {
+    const map = new Map<string, (typeof forms)[number]>();
+    for (const f of forms) {
+      if (!map.has(f.municipalityId)) map.set(f.municipalityId, f);
+    }
+    return map;
+  }, [forms]);
+
+  // Pre-compute queue stage metadata once per couple so filters, counters, and rows stay snappy
+  const enrichedPendingCouples = useMemo(() => {
+    return activeIntakeCouples.map((cp) => {
+      const muni = muniById.get(cp.municipalityId) || null;
+      const form =
+        formsByMuniId.get(cp.municipalityId) || formsByMuniId.get('all') || activeForm;
+      const check = evaluatePartnerDiscrepancies(form.fields, cp.intake);
+      const p2Count = form.fields.filter(
+        (f) => getFieldStage(f) === 'part2_office_exam'
+      ).length;
+      const p1BothDone = Boolean(cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt);
+      const p2GroomDone = Boolean(cp.intake.part2GroomSubmittedAt);
+      const p2BrideDone = Boolean(cp.intake.part2BrideSubmittedAt);
+
+      let stageBucket: Exclude<PendingStageFilter, 'all'>;
+      if (!p1BothDone) {
+        stageBucket = 'awaiting_part1';
+      } else if (check.unresolvedCount > 0) {
+        stageBucket = 'needs_reconcile';
+      } else if (cp.intake.part2Unlocked) {
+        stageBucket = 'part2_in_progress';
+      } else {
+        stageBucket = 'ready_part2';
+      }
+
+      return {
+        couple: cp,
+        muni,
+        check,
+        p2Count,
+        p1BothDone,
+        p2GroomDone,
+        p2BrideDone,
+        stageBucket,
+      };
+    });
+  }, [activeIntakeCouples, muniById, formsByMuniId, activeForm]);
+
+  const pendingStageCounts = useMemo(() => {
+    const counts = {
+      all: enrichedPendingCouples.length,
+      awaiting_part1: 0,
+      needs_reconcile: 0,
+      ready_part2: 0,
+      part2_in_progress: 0,
+    };
+    for (const item of enrichedPendingCouples) {
+      counts[item.stageBucket] += 1;
+    }
+    return counts;
+  }, [enrichedPendingCouples]);
+
+  const filteredPendingCouples = useMemo(() => {
+    const q = deferredPendingSearch.trim().toLowerCase();
+    return enrichedPendingCouples.filter((item) => {
+      if (pendingStageFilter !== 'all' && item.stageBucket !== pendingStageFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const cp = item.couple;
+      return (
+        cp.groomLabel.toLowerCase().includes(q) ||
+        cp.brideLabel.toLowerCase().includes(q) ||
+        cp.registrationNo.toLowerCase().includes(q) ||
+        (item.muni?.name || '').toLowerCase().includes(q) ||
+        (cp.status || '').toLowerCase().includes(q)
+      );
+    });
+  }, [enrichedPendingCouples, pendingStageFilter, deferredPendingSearch]);
 
   const selectedCouple = useMemo(
     () => couples.find((c) => c.id === selectedCoupleId) || null,
@@ -578,8 +674,13 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         mobileTitle="Couple Pending"
         mobileBadge={
           <span className="px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-mono-tabular font-bold text-slate-700">
-            {scopedCouples.length}
+            {activeIntakeCouples.length}
           </span>
+        }
+        hasActiveFilters={
+          pendingStageFilter !== 'all' ||
+          Boolean(pendingSearch.trim()) ||
+          selectedMuniFilter !== 'all'
         }
         mobileQuickActions={
           canOperateActiveScope && !isViewOnly ? (
@@ -908,32 +1009,124 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
         </form>
       )}
 
-      {/* Part 2 Graduation Handoff Strip */}
-      {graduatedPart2Count > 0 && (
-        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950">
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>
-              <strong className="font-mono-tabular">{graduatedPart2Count}</strong>{' '}
-              {graduatedPart2Count === 1 ? 'couple has' : 'couples have'} completed Part 2 and moved out to{' '}
-              <strong>PMOC Hub</strong> for scheduling, attendance, and certificate printing.
-            </span>
+      {/* Compact Stage Filter Strip + Live Search + PMOC Hub Handoff Link */}
+      <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-2xs space-y-2.5">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          {/* Actionable Pipeline Stage Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  id: 'all' as const,
+                  label: 'All Pending',
+                  count: pendingStageCounts.all,
+                  activeCls: 'bg-slate-900 border-slate-900 text-white',
+                  idleCls: 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100',
+                },
+                {
+                  id: 'needs_reconcile' as const,
+                  label: 'Needs Reconciliation',
+                  count: pendingStageCounts.needs_reconcile,
+                  activeCls: 'bg-rose-700 border-rose-700 text-white',
+                  idleCls:
+                    pendingStageCounts.needs_reconcile > 0
+                      ? 'bg-rose-50 border-rose-200 text-rose-900 hover:bg-rose-100'
+                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100',
+                },
+                {
+                  id: 'ready_part2' as const,
+                  label: 'Ready for Part 2 PIN',
+                  count: pendingStageCounts.ready_part2,
+                  activeCls: 'bg-amber-600 border-amber-600 text-white',
+                  idleCls:
+                    pendingStageCounts.ready_part2 > 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
+                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100',
+                },
+                {
+                  id: 'part2_in_progress' as const,
+                  label: 'Part 2 In Progress',
+                  count: pendingStageCounts.part2_in_progress,
+                  activeCls: 'bg-sky-700 border-sky-700 text-white',
+                  idleCls:
+                    pendingStageCounts.part2_in_progress > 0
+                      ? 'bg-sky-50 border-sky-200 text-sky-900 hover:bg-sky-100'
+                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100',
+                },
+                {
+                  id: 'awaiting_part1' as const,
+                  label: 'Awaiting Part 1',
+                  count: pendingStageCounts.awaiting_part1,
+                  activeCls: 'bg-slate-800 border-slate-800 text-white',
+                  idleCls: 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100',
+                },
+              ] as const
+            ).map((pill) => {
+              const active = pendingStageFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setPendingStageFilter(pill.id)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                    active ? pill.activeCls : pill.idleCls
+                  }`}
+                >
+                  <span>{pill.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular font-bold ${
+                      active ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-800'
+                    }`}
+                  >
+                    {pill.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          {onGoToPMOCHub && (
-            <button
-              type="button"
-              onClick={onGoToPMOCHub}
-              className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>Open PMOC Hub</span>
-            </button>
-          )}
-        </div>
-      )}
 
-      {/* Couples Table (Unfinished Part 1 / Part 2 Queue) */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {/* Search + Graduated Link */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={pendingSearch}
+                onChange={(e) => setPendingSearch(e.target.value)}
+                placeholder="Search groom, bride, code..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+              {pendingSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPendingSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Clear pending search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {graduatedPart2Count > 0 && onGoToPMOCHub && (
+              <button
+                type="button"
+                onClick={onGoToPMOCHub}
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                title="Couples who finished Part 2 moved automatically to PMOC Hub"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span className="font-mono-tabular font-bold">{graduatedPart2Count}</span>
+                <span>in PMOC Hub</span>
+                <ArrowRight className="w-3 h-3 text-emerald-700" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Couples Queue (Unfinished Part 1 / Part 2) */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
         {activeIntakeCouples.length === 0 ? (
           <div className="py-14 px-6 text-center space-y-2">
             <p className="text-sm font-semibold text-slate-900">
@@ -959,327 +1152,449 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
               </div>
             )}
           </div>
+        ) : filteredPendingCouples.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-900">
+              No pending couples match your current filter
+            </p>
+            <p className="text-xs text-slate-500">
+              Try switching to All Pending or clearing your search box.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingStageFilter('all');
+                setPendingSearch('');
+              }}
+              className="mt-1 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
         ) : (
           <>
             {/* Mobile Native Couple Cards (< md) */}
             <div className="md:hidden divide-y divide-slate-200">
-              {activeIntakeCouples.map((cp) => {
-                const muni = municipalities.find((m) => m.id === cp.municipalityId);
-                const form = getFormForCouple(cp);
-                const check = evaluatePartnerDiscrepancies(form.fields, cp.intake);
-                const p2Count = form.fields.filter(
-                  (f) => getFieldStage(f) === 'part2_office_exam'
-                ).length;
-                const p2GroomDone = Boolean(cp.intake.part2GroomSubmittedAt);
-                const p2BrideDone = Boolean(cp.intake.part2BrideSubmittedAt);
-                const openCoupleModal = () => {
-                  const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
-                  const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
-                  setModalTab(
-                    !canOperateCp
-                      ? 'part1_sync'
-                      : canSeePart2 && (p2GroomDone || p2BrideDone)
-                      ? 'part2_counselor'
-                      : check.unresolvedCount > 0
-                      ? 'part1_sync'
-                      : 'qr_checkin'
-                  );
-                  setPaperParty(null);
-                  setCounselorNoteDraft(cp.intake.counselorNotes || '');
-                  setSelectedCoupleId(cp.id);
-                };
+              {filteredPendingCouples.map(
+                ({
+                  couple: cp,
+                  muni,
+                  check,
+                  p2Count,
+                  p1BothDone,
+                  p2GroomDone,
+                  p2BrideDone,
+                  stageBucket,
+                }) => {
+                  const openCoupleModal = () => {
+                    const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
+                    const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
+                    setModalTab(
+                      !canOperateCp
+                        ? 'part1_sync'
+                        : canSeePart2 && (p2GroomDone || p2BrideDone)
+                        ? 'part2_counselor'
+                        : check.unresolvedCount > 0
+                        ? 'part1_sync'
+                        : 'qr_checkin'
+                    );
+                    setPaperParty(null);
+                    setCounselorNoteDraft(cp.intake.counselorNotes || '');
+                    setSelectedCoupleId(cp.id);
+                  };
 
-                return (
-                  <div key={cp.id} className="p-4 space-y-3 bg-white">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono-tabular text-xs font-extrabold text-slate-900">
-                            {cp.registrationNo}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            · {muni ? muni.name : 'Municipality'}
-                          </span>
-                        </div>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5 leading-snug">
-                          {cp.groomLabel} &amp; {cp.brideLabel}
-                        </p>
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 border ${
-                          check.unresolvedCount > 0
-                            ? 'bg-rose-50 border-rose-200 text-rose-800'
-                            : cp.intake.part2Unlocked
-                            ? 'bg-sky-50 border-sky-200 text-sky-900'
-                            : 'bg-slate-100 border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {cp.status}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                          Part 1 Phone Sync
-                        </span>
-                        <p className="text-slate-700">
-                          G: <strong>{cp.intake.groomSubmittedAt ? 'Done' : 'Pending'}</strong> · B:{' '}
-                          <strong>{cp.intake.brideSubmittedAt ? 'Done' : 'Pending'}</strong>
-                        </p>
-                        {check.unresolvedCount > 0 ? (
-                          <span className="text-rose-700 font-bold inline-flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>
-                              {check.unresolvedCount} mismatch
-                              {check.unresolvedCount === 1 ? '' : 'es'}
-                            </span>
-                          </span>
-                        ) : cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt ? (
-                          <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3 shrink-0" />
-                            <span>Matched</span>
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">Awaiting Part 1</span>
-                        )}
-                      </div>
-
-                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                          Part 2 In-Office
-                        </span>
-                        {p2Count === 0 ? (
-                          <span className="text-slate-400">No Part 2</span>
-                        ) : p2GroomDone && p2BrideDone ? (
-                          <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3 shrink-0" />
-                            <span>Both Sealed</span>
-                          </span>
-                        ) : cp.intake.part2Unlocked ? (
-                          <>
-                            <span className="text-sky-800 font-bold block">PINs Active</span>
-                            <span className="font-mono-tabular text-[11px] text-slate-700 block">
-                              G: {p2GroomDone ? 'Sealed' : cp.intake.part2GroomPin || '—'} · B:{' '}
-                              {p2BrideDone ? 'Sealed' : cp.intake.part2BridePin || '—'}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-slate-500 inline-flex items-center gap-1">
-                            <Lock className="w-3 h-3 text-slate-400" />
-                            <span>Office Locked</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={openCoupleModal}
-                        className="flex-1 min-h-[42px] px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Eye className="w-4 h-4" />
-                        <span>
-                          {canOperateCouplesInMuni(cp.municipalityId)
-                            ? 'Open QR / Check-In & PINs'
-                            : 'Inspect Couple'}
-                        </span>
-                      </button>
-
-                      {canEncoderWriteInMuni(cp.municipalityId) && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenCertificate(cp)}
-                          aria-label="Certificate Preview"
-                          className="w-11 h-[42px] border border-slate-200 hover:bg-slate-100 rounded-xl text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
-                        >
-                          <Award className="w-4 h-4" />
-                        </button>
-                      )}
-
-                      {canEncoderWriteInMuni(cp.municipalityId) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Delete couple case ${cp.registrationNo}?`)) {
-                              deleteCoupleCase(cp.id);
-                            }
-                          }}
-                          aria-label="Delete couple case"
-                          className="w-11 h-[42px] border border-slate-200 hover:bg-rose-50 text-slate-500 hover:text-rose-600 rounded-xl flex items-center justify-center cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Desktop Table (md+) */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
-                  <th className="py-3 px-4">Couple Code</th>
-                  <th className="py-3 px-4">Groom &amp; Bride</th>
-                  <th className="py-3 px-4">Part 1 (Phone Sync)</th>
-                  <th className="py-3 px-4">Part 2 (In-Office Exam)</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {activeIntakeCouples.map((cp) => {
-                  const muni = municipalities.find((m) => m.id === cp.municipalityId);
-                  const form = getFormForCouple(cp);
-                  const check = evaluatePartnerDiscrepancies(form.fields, cp.intake);
-                  const p2Count = form.fields.filter(
-                    (f) => getFieldStage(f) === 'part2_office_exam'
-                  ).length;
-                  const p2GroomDone = Boolean(cp.intake.part2GroomSubmittedAt);
-                  const p2BrideDone = Boolean(cp.intake.part2BrideSubmittedAt);
+                  const accentBorder =
+                    stageBucket === 'needs_reconcile'
+                      ? 'border-l-4 border-l-rose-500'
+                      : stageBucket === 'ready_part2'
+                      ? 'border-l-4 border-l-amber-500'
+                      : stageBucket === 'part2_in_progress'
+                      ? 'border-l-4 border-l-sky-500'
+                      : 'border-l-4 border-l-slate-300';
 
                   return (
-                    <tr key={cp.id} className="hover:bg-slate-50/60">
-                      <td className="py-3.5 px-4">
-                        <span className="font-mono-tabular font-bold text-slate-900">
-                          {cp.registrationNo}
-                        </span>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          {muni ? muni.name : 'Municipality'}
-                        </p>
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <p className="font-semibold text-slate-900 whitespace-nowrap">{cp.groomLabel}</p>
-                        <p className="font-semibold text-slate-700 mt-0.5 whitespace-nowrap">{cp.brideLabel}</p>
-                      </td>
-
-                      <td className="py-3.5 px-4 space-y-1">
-                        <div className="text-[11px] text-slate-600">
-                          G:{' '}
-                          <span className="font-semibold text-slate-900">
-                            {cp.intake.groomSubmittedAt ? 'Done' : 'Pending'}
-                          </span>
-                          {' · '}
-                          B:{' '}
-                          <span className="font-semibold text-slate-900">
-                            {cp.intake.brideSubmittedAt ? 'Done' : 'Pending'}
-                          </span>
-                        </div>
-                        {check.unresolvedCount > 0 ? (
-                          <span className="text-rose-700 font-semibold flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            <span className="tabular-nums">
-                              {check.unresolvedCount} mismatch{check.unresolvedCount === 1 ? '' : 'es'}
+                    <div key={cp.id} className={`p-4 space-y-3 bg-white ${accentBorder}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono-tabular text-xs font-extrabold text-slate-900">
+                              {cp.registrationNo}
                             </span>
-                          </span>
-                        ) : cp.intake.groomSubmittedAt && cp.intake.brideSubmittedAt ? (
-                          <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>Matched</span>
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">Awaiting Part 1</span>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        {p2Count === 0 ? (
-                          <span className="text-slate-400">No Part 2 questions</span>
-                        ) : p2GroomDone && p2BrideDone ? (
-                          <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>Both Sealed</span>
-                          </span>
-                        ) : cp.intake.part2Unlocked ? (
-                          <div className="space-y-0.5">
-                            <span className="text-sky-800 font-semibold block">
-                              Unlocked · PINs Active
+                            <span className="text-[11px] text-slate-500">
+                              · {muni ? muni.name : 'Municipality'}
                             </span>
-                            <span className="text-[11px] text-slate-500 font-mono-tabular">
-                              G: {p2GroomDone ? 'Sealed' : cp.intake.part2GroomPin || '—'} · B:{' '}
-                              {p2BrideDone ? 'Sealed' : cp.intake.part2BridePin || '—'}
-                            </span>
+                            {cp.isSandbox && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[9.5px] font-bold">
+                                <FlaskConical className="w-2.5 h-2.5" />
+                                SBX
+                              </span>
+                            )}
                           </div>
-                        ) : (
-                          <span className="text-slate-500 flex items-center gap-1">
-                            <Lock className="w-3.5 h-3.5 text-slate-400" />
-                            <span>Office Locked</span>
+                          <p className="text-sm font-bold text-slate-900 mt-0.5 leading-snug">
+                            {cp.groomLabel} &amp; {cp.brideLabel}
+                          </p>
+                          {cp.targetWeddingDate && (
+                            <p className="text-[10.5px] text-slate-500 font-mono-tabular mt-0.5 inline-flex items-center gap-1">
+                              <Calendar className="w-3 h-3 text-slate-400" />
+                              <span>Wedding: {formatDateMmDdYyyy(cp.targetWeddingDate)}</span>
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 border ${
+                            stageBucket === 'needs_reconcile'
+                              ? 'bg-rose-50 border-rose-200 text-rose-800'
+                              : stageBucket === 'ready_part2'
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : stageBucket === 'part2_in_progress'
+                              ? 'bg-sky-50 border-sky-200 text-sky-900'
+                              : 'bg-slate-100 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {stageBucket === 'needs_reconcile'
+                            ? `${check.unresolvedCount} Mismatch${check.unresolvedCount === 1 ? '' : 'es'}`
+                            : stageBucket === 'ready_part2'
+                            ? 'Ready for PIN'
+                            : stageBucket === 'part2_in_progress'
+                            ? 'Part 2 Active'
+                            : 'Awaiting Part 1'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                          <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                            Part 1 Phone Sync
                           </span>
+                          <p className="text-slate-700">
+                            G: <strong>{cp.intake.groomSubmittedAt ? 'Done' : 'Pending'}</strong> · B:{' '}
+                            <strong>{cp.intake.brideSubmittedAt ? 'Done' : 'Pending'}</strong>
+                          </p>
+                          {check.unresolvedCount > 0 ? (
+                            <span className="text-rose-700 font-bold inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>
+                                {check.unresolvedCount} mismatch
+                                {check.unresolvedCount === 1 ? '' : 'es'}
+                              </span>
+                            </span>
+                          ) : p1BothDone ? (
+                            <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Matched</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Awaiting Part 1</span>
+                          )}
+                        </div>
+
+                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                          <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                            Part 2 In-Office
+                          </span>
+                          {p2Count === 0 ? (
+                            <span className="text-slate-400">No Part 2</span>
+                          ) : p2GroomDone && p2BrideDone ? (
+                            <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Both Sealed</span>
+                            </span>
+                          ) : cp.intake.part2Unlocked ? (
+                            <>
+                              <span className="text-sky-800 font-bold block">PINs Active</span>
+                              <span className="font-mono-tabular text-[11px] text-slate-700 block">
+                                G: {p2GroomDone ? 'Sealed' : cp.intake.part2GroomPin || '—'} · B:{' '}
+                                {p2BrideDone ? 'Sealed' : cp.intake.part2BridePin || '—'}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-slate-500 inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3 text-slate-400" />
+                              <span>Office Locked</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={openCoupleModal}
+                          className="flex-1 min-h-[42px] px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>
+                            {canOperateCouplesInMuni(cp.municipalityId)
+                              ? stageBucket === 'needs_reconcile'
+                                ? 'Reconcile Answers'
+                                : stageBucket === 'ready_part2'
+                                ? 'Unlock Part 2 PINs'
+                                : 'Open QR / Check-In & PINs'
+                              : 'Inspect Couple'}
+                          </span>
+                        </button>
+
+                        {canEncoderWriteInMuni(cp.municipalityId) && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCertificate(cp)}
+                            aria-label="Certificate Preview"
+                            className="w-11 h-[42px] border border-slate-200 hover:bg-slate-100 rounded-xl text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <Award className="w-4 h-4" />
+                          </button>
                         )}
-                      </td>
 
-                      <td className="py-3.5 px-4 font-semibold text-slate-800">
-                        {cp.status}
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        {canEncoderWriteInMuni(cp.municipalityId) && (
                           <button
                             type="button"
                             onClick={() => {
-                              const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
-                              const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
-                              setModalTab(
-                                !canOperateCp
-                                  ? 'part1_sync'
-                                  : canSeePart2 && (p2GroomDone || p2BrideDone)
-                                  ? 'part2_counselor'
-                                  : check.unresolvedCount > 0
-                                  ? 'part1_sync'
-                                  : 'qr_checkin'
-                              );
-                              setPaperParty(null);
-                              setCounselorNoteDraft(cp.intake.counselorNotes || '');
-                              setSelectedCoupleId(cp.id);
+                              if (confirm(`Delete couple case ${cp.registrationNo}?`)) {
+                                deleteCoupleCase(cp.id);
+                              }
                             }}
-                            className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            aria-label="Delete couple case"
+                            className="w-11 h-[42px] border border-slate-200 hover:bg-rose-50 text-slate-500 hover:text-rose-600 rounded-xl flex items-center justify-center cursor-pointer shrink-0"
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>
-                              {canOperateCouplesInMuni(cp.municipalityId)
-                                ? 'QR / Check-In'
-                                : 'Inspect'}
-                            </span>
+                            <Trash2 className="w-4 h-4" />
                           </button>
-
-                          {canEncoderWriteInMuni(cp.municipalityId) && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenCertificate(cp)}
-                              title="Certificate Preview"
-                              className="p-1.5 border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-700 cursor-pointer"
-                            >
-                              <Award className="w-4 h-4" />
-                            </button>
-                          )}
-
-                          {canEncoderWriteInMuni(cp.municipalityId) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (confirm(`Delete couple case ${cp.registrationNo}?`)) {
-                                  deleteCoupleCase(cp.id);
-                                }
-                              }}
-                              title="Delete"
-                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                        )}
+                      </div>
+                    </div>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
+                }
+              )}
+            </div>
+
+            {/* Desktop Table (md+) — Clickable rows with crisp visual stage cues */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
+                    <th className="py-3 px-4">Couple &amp; Code</th>
+                    <th className="py-3 px-4">Part 1 (Phone Sync)</th>
+                    <th className="py-3 px-4">Part 2 (In-Office PINs)</th>
+                    <th className="py-3 px-4">Next Step</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filteredPendingCouples.map(
+                    ({
+                      couple: cp,
+                      muni,
+                      check,
+                      p2Count,
+                      p1BothDone,
+                      p2GroomDone,
+                      p2BrideDone,
+                      stageBucket,
+                    }) => {
+                      const openRowModal = () => {
+                        const canOperateCp = canOperateCouplesInMuni(cp.municipalityId);
+                        const canSeePart2 = canEncoderWriteInMuni(cp.municipalityId);
+                        setModalTab(
+                          !canOperateCp
+                            ? 'part1_sync'
+                            : canSeePart2 && (p2GroomDone || p2BrideDone)
+                            ? 'part2_counselor'
+                            : check.unresolvedCount > 0
+                            ? 'part1_sync'
+                            : 'qr_checkin'
+                        );
+                        setPaperParty(null);
+                        setCounselorNoteDraft(cp.intake.counselorNotes || '');
+                        setSelectedCoupleId(cp.id);
+                      };
+
+                      return (
+                        <tr
+                          key={cp.id}
+                          onClick={openRowModal}
+                          className={`hover:bg-slate-50/90 transition-colors cursor-pointer ${
+                            stageBucket === 'needs_reconcile'
+                              ? 'bg-rose-50/20'
+                              : stageBucket === 'ready_part2'
+                              ? 'bg-amber-50/20'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-3.5 px-4">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900">
+                                  {cp.groomLabel} &amp; {cp.brideLabel}
+                                </span>
+                                {cp.isSandbox && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[9.5px] font-bold">
+                                    <FlaskConical className="w-2.5 h-2.5" />
+                                    SBX
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 font-mono-tabular">
+                                <span className="font-semibold text-slate-700">
+                                  {cp.registrationNo}
+                                </span>
+                                <span className="font-sans">
+                                  · {muni ? muni.name : 'Municipality'}
+                                </span>
+                                {cp.targetWeddingDate && (
+                                  <span className="inline-flex items-center gap-1">
+                                    · Wedding {formatDateMmDdYyyy(cp.targetWeddingDate)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 space-y-1">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-semibold ${
+                                  cp.intake.groomSubmittedAt
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
+                              >
+                                G: {cp.intake.groomSubmittedAt ? 'Done' : 'Pending'}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-semibold ${
+                                  cp.intake.brideSubmittedAt
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
+                              >
+                                B: {cp.intake.brideSubmittedAt ? 'Done' : 'Pending'}
+                              </span>
+                            </div>
+                            {check.unresolvedCount > 0 ? (
+                              <span className="text-rose-700 font-semibold flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span className="tabular-nums">
+                                  {check.unresolvedCount} mismatch
+                                  {check.unresolvedCount === 1 ? '' : 'es'}
+                                </span>
+                              </span>
+                            ) : p1BothDone ? (
+                              <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Matched</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Awaiting Part 1</span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4">
+                            {p2Count === 0 ? (
+                              <span className="text-slate-400">No Part 2 questions</span>
+                            ) : p2GroomDone && p2BrideDone ? (
+                              <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Both Sealed</span>
+                              </span>
+                            ) : cp.intake.part2Unlocked ? (
+                              <div className="space-y-1">
+                                <span className="text-sky-800 font-semibold block">
+                                  Unlocked · PINs Active
+                                </span>
+                                <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular">
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-900">
+                                    G: {p2GroomDone ? 'Sealed' : cp.intake.part2GroomPin || '—'}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-900">
+                                    B: {p2BrideDone ? 'Sealed' : cp.intake.part2BridePin || '—'}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-500 flex items-center gap-1">
+                                <Lock className="w-3.5 h-3.5 text-slate-400" />
+                                <span>Office Locked</span>
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+                                stageBucket === 'needs_reconcile'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                  : stageBucket === 'ready_part2'
+                                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                  : stageBucket === 'part2_in_progress'
+                                  ? 'bg-sky-50 border-sky-200 text-sky-900'
+                                  : 'bg-slate-100 border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {stageBucket === 'needs_reconcile'
+                                ? 'Reconcile Part 1'
+                                : stageBucket === 'ready_part2'
+                                ? 'Issue Part 2 PINs'
+                                : stageBucket === 'part2_in_progress'
+                                ? 'Awaiting Part 2 Submit'
+                                : 'Complete Part 1'}
+                            </span>
+                          </td>
+
+                          <td
+                            className="py-3.5 px-4 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={openRowModal}
+                                className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>
+                                  {canOperateCouplesInMuni(cp.municipalityId)
+                                    ? stageBucket === 'needs_reconcile'
+                                      ? 'Reconcile'
+                                      : stageBucket === 'ready_part2'
+                                      ? 'Unlock PINs'
+                                      : 'Open'
+                                    : 'Inspect'}
+                                </span>
+                              </button>
+
+                              {canEncoderWriteInMuni(cp.municipalityId) && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenCertificate(cp)}
+                                  title="Certificate Preview"
+                                  className="p-1.5 border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-700 cursor-pointer"
+                                >
+                                  <Award className="w-4 h-4" />
+                                </button>
+                              )}
+
+                              {canEncoderWriteInMuni(cp.municipalityId) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (confirm(`Delete couple case ${cp.registrationNo}?`)) {
+                                      deleteCoupleCase(cp.id);
+                                    }
+                                  }}
+                                  title="Delete"
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
+                  )}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       </div>

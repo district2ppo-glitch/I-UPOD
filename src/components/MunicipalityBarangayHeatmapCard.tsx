@@ -677,14 +677,19 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
   const activeInspectPsgc = hoveredPsgc || pinnedPsgc;
   const activeInspectStat = activeInspectPsgc ? heatmap.byPsgc[activeInspectPsgc] || null : null;
 
-  // Dynamic zoom-compensated SVG typography & seamless bleed thickness
+  // Dynamic zoom-compensated SVG typography (compact barangay labels to prevent crowding)
   const span = Math.max(baseBox.w, baseBox.h);
   const labelFontSize = useMemo(() => {
     const count = mapData?.barangays.length || 20;
-    const densityFactor = count > 60 ? 0.0155 : count > 35 ? 0.0195 : 0.024;
-    const baseSize = Math.max(0.8, Math.min(3.4, span * densityFactor));
-    return baseSize / Math.pow(Math.max(1, displayZoom), 0.72);
+    const densityFactor = count > 60 ? 0.0095 : count > 35 ? 0.012 : 0.0145;
+    const baseSize = Math.max(0.45, Math.min(2.1, span * densityFactor));
+    return baseSize / Math.pow(Math.max(1, displayZoom), 0.78);
   }, [span, mapData?.barangays.length, displayZoom]);
+
+  const neighborLabelFontSize = useMemo(() => {
+    const baseSize = Math.max(0.95, Math.min(3.2, span * 0.022));
+    return baseSize / Math.pow(Math.max(1, displayZoom), 0.72);
+  }, [span, displayZoom]);
 
   const bleedStrokeWidth = useMemo(() => {
     return Math.max(0.28, Math.min(1.15, span * 0.0095));
@@ -971,13 +976,13 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                           y={lgu.labelY}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          fontSize={labelFontSize * 1.1}
+                          fontSize={neighborLabelFontSize}
                           fontWeight={600}
                           fill={isSameDistrict ? '#475569' : '#64748b'}
                           fillOpacity={0.72}
                           stroke="#ffffff"
                           strokeOpacity={0.65}
-                          strokeWidth={labelFontSize * 0.24}
+                          strokeWidth={neighborLabelFontSize * 0.24}
                           paintOrder="stroke"
                         >
                           {lgu.name.replace(/^City of /, '')}
@@ -1115,50 +1120,101 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                       </g>
                     )}
 
-                    {/* Layer 3: Crisp Zoom-Adaptive Barangay Labels */}
+                    {/* Layer 3: Crisp Compact Zoom-Adaptive Barangay Labels (with overlap de-crowding) */}
                     <g className="pointer-events-none">
-                      {mapData.barangays.map((b) => {
-                        const stat = heatmap.byPsgc[b.psgc];
-                        const val = stat
-                          ? countMode === 'partners'
-                            ? stat.partners
-                            : stat.uniqueCouples
-                          : 0;
-                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
-                        const isHovered = hoveredPsgc === b.psgc;
-                        const isPinned = pinnedPsgc === b.psgc;
-                        const isSearchMatch =
-                          Boolean(brgySearch.trim()) &&
-                          b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
-                        const isHighlighted = isHovered || isPinned || isSearchMatch;
+                      {(() => {
+                        const placedBoxes: Array<{
+                          x1: number;
+                          y1: number;
+                          x2: number;
+                          y2: number;
+                        }> = [];
 
-                        const showLabel =
-                          isHighlighted ||
-                          displayZoom >= 1.55 ||
-                          mapData.barangays.length <= 24 ||
-                          (mapData.barangays.length <= 42 && val > 0) ||
-                          topLabelPsgcSet.has(b.psgc);
+                        const candidates = mapData.barangays
+                          .map((b) => {
+                            const stat = heatmap.byPsgc[b.psgc];
+                            const val = stat
+                              ? countMode === 'partners'
+                                ? stat.partners
+                                : stat.uniqueCouples
+                              : 0;
+                            const isHovered = hoveredPsgc === b.psgc;
+                            const isPinned = pinnedPsgc === b.psgc;
+                            const isSearchMatch =
+                              Boolean(brgySearch.trim()) &&
+                              b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
+                            const isHighlighted = isHovered || isPinned || isSearchMatch;
+                            return { b, val, isHovered, isHighlighted };
+                          })
+                          // Prioritize highlighted & higher-count barangays first so they win tight spaces
+                          .sort((a, z) => {
+                            if (a.isHighlighted !== z.isHighlighted) {
+                              return a.isHighlighted ? -1 : 1;
+                            }
+                            return z.val - a.val;
+                          });
 
-                        if (!showLabel) return null;
+                        const visibleItems: typeof candidates = [];
+                        for (const item of candidates) {
+                          const { b, val, isHighlighted } = item;
+                          const showLabel =
+                            isHighlighted ||
+                            displayZoom >= 1.55 ||
+                            mapData.barangays.length <= 24 ||
+                            (mapData.barangays.length <= 42 && val > 0) ||
+                            topLabelPsgcSet.has(b.psgc);
 
-                        return (
-                          <text
-                            key={`lbl-${b.psgc}`}
-                            x={b.labelX}
-                            y={b.labelY}
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize={isHighlighted ? labelFontSize * 1.15 : labelFontSize}
-                            fontWeight={val > 0 || isHighlighted ? 700 : 500}
-                            fill={swatch.tier >= 4 && !isHovered ? '#ffffff' : '#0f172a'}
-                            stroke={swatch.tier >= 4 && !isHovered ? '#0f3a60' : '#ffffff'}
-                            strokeWidth={labelFontSize * 0.25}
-                            paintOrder="stroke"
-                          >
-                            {b.name}
-                          </text>
-                        );
-                      })}
+                          if (!showLabel) continue;
+
+                          const fs = isHighlighted ? labelFontSize * 1.2 : labelFontSize;
+                          const estHalfW = Math.max(fs * 1.5, b.name.length * fs * 0.28);
+                          const estHalfH = fs * 0.62;
+                          const box = {
+                            x1: b.labelX - estHalfW,
+                            y1: b.labelY - estHalfH,
+                            x2: b.labelX + estHalfW,
+                            y2: b.labelY + estHalfH,
+                          };
+
+                          if (!isHighlighted && displayZoom < 2.6) {
+                            const overlaps = placedBoxes.some(
+                              (p) =>
+                                box.x1 < p.x2 &&
+                                box.x2 > p.x1 &&
+                                box.y1 < p.y2 &&
+                                box.y2 > p.y1
+                            );
+                            if (overlaps) continue;
+                          }
+
+                          placedBoxes.push(box);
+                          visibleItems.push(item);
+                        }
+
+                        // Render highlighted labels last so they paint cleanly on top
+                        return visibleItems.reverse().map(({ b, val, isHovered, isHighlighted }) => {
+                          const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                          const fs = isHighlighted ? labelFontSize * 1.2 : labelFontSize;
+                          return (
+                            <text
+                              key={`lbl-${b.psgc}`}
+                              x={b.labelX}
+                              y={b.labelY}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fontSize={fs}
+                              fontWeight={val > 0 || isHighlighted ? 700 : 500}
+                              letterSpacing="-0.01em"
+                              fill={swatch.tier >= 4 && !isHovered ? '#ffffff' : '#0f172a'}
+                              stroke={swatch.tier >= 4 && !isHovered ? '#0f3a60' : '#ffffff'}
+                              strokeWidth={fs * 0.22}
+                              paintOrder="stroke"
+                            >
+                              {b.name}
+                            </text>
+                          );
+                        });
+                      })()}
                     </g>
                   </g>
 

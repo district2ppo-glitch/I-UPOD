@@ -193,39 +193,9 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
   };
 
   return (
-    <div className="no-print space-y-5">
-      {/* KPI Strip for Scheduled Done */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Schedules Completed</p>
-            <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
-              {kpis.sessionsDone}
-            </p>
-          </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Total Couples Attended</p>
-            <p className="text-lg font-bold text-indigo-700 font-mono-tabular mt-0.5">
-              {kpis.attendees}
-            </p>
-          </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">PMO Verified</p>
-            <p className="text-lg font-bold text-emerald-700 font-mono-tabular mt-0.5">
-              {kpis.pmoVerified}
-            </p>
-          </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">PMC Verified</p>
-            <p className="text-lg font-bold text-sky-700 font-mono-tabular mt-0.5">
-              {kpis.pmcVerified}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Filter Toolbar (Month + Search) */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+    <div className="no-print space-y-4">
+      {/* Compact Filter Toolbar with Inline KPI Pills */}
+      <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative inline-flex items-center">
             <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
@@ -244,19 +214,30 @@ export const ScheduledDoneSessionsPanel: React.FC<ScheduledDoneSessionsPanelProp
             </select>
           </div>
 
-          <span className="text-[11px] text-slate-500">
-            Schedules transfer here automatically after 12:00 AM PH once all enrolled couples are settled.
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-tabular">
+            <span className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-800 font-semibold">
+              {kpis.sessionsDone} {kpis.sessionsDone === 1 ? 'Schedule' : 'Schedules'}
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold">
+              {kpis.attendees} Couples
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+              PMO {kpis.pmoVerified}
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 font-semibold">
+              PMC {kpis.pmcVerified}
+            </span>
+          </div>
         </div>
 
-        <div className="relative w-full md:w-80">
+        <div className="relative w-full xl:w-80">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search session, venue, counselor, or attendee..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+            className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
         </div>
       </div>

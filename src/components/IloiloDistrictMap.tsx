@@ -1069,8 +1069,8 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
               const span = Math.max(vbParts[2], vbParts[3]);
               const brgyCount = activeBarangayMap.barangays.length || 20;
               const brgyFont = Math.max(
-                0.75,
-                Math.min(3.2, span * (brgyCount > 60 ? 0.015 : brgyCount > 35 ? 0.019 : 0.023))
+                0.45,
+                Math.min(1.95, span * (brgyCount > 60 ? 0.009 : brgyCount > 35 ? 0.0115 : 0.014))
               );
               const brgyStroke = Math.max(0.1, Math.min(0.45, span * 0.0038));
               const maxMetric =
@@ -1253,35 +1253,84 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                     })()}
 
                     <g className="pointer-events-none">
-                      {activeBarangayMap.barangays.map((b) => {
-                        const stat = overlayHeatmap.byPsgc[b.psgc];
-                        const val = stat
-                          ? barangayHeatmapCountMode === 'partners'
-                            ? stat.partners
-                            : stat.uniqueCouples
-                          : 0;
-                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
-                        const isBrgyHover = hoveredBarangayPsgc === b.psgc;
-                        const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
-                        if (!showBrgyLabel) return null;
-                        return (
-                          <text
-                            key={`ov-lbl-${b.psgc}`}
-                            x={b.labelX}
-                            y={b.labelY}
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
-                            fontWeight={val > 0 || isBrgyHover ? 700 : 500}
-                            fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
-                            stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
-                            strokeWidth={brgyFont * 0.24}
-                            paintOrder="stroke"
-                          >
-                            {b.name}
-                          </text>
-                        );
-                      })}
+                      {(() => {
+                        const placedBoxes: Array<{
+                          x1: number;
+                          y1: number;
+                          x2: number;
+                          y2: number;
+                        }> = [];
+
+                        const candidates = activeBarangayMap.barangays
+                          .map((b) => {
+                            const stat = overlayHeatmap.byPsgc[b.psgc];
+                            const val = stat
+                              ? barangayHeatmapCountMode === 'partners'
+                                ? stat.partners
+                                : stat.uniqueCouples
+                              : 0;
+                            const isBrgyHover = hoveredBarangayPsgc === b.psgc;
+                            return { b, val, isBrgyHover };
+                          })
+                          .sort((a, z) => {
+                            if (a.isBrgyHover !== z.isBrgyHover) return a.isBrgyHover ? -1 : 1;
+                            return z.val - a.val;
+                          });
+
+                        const visibleItems: typeof candidates = [];
+                        for (const item of candidates) {
+                          const { b, val, isBrgyHover } = item;
+                          const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
+                          if (!showBrgyLabel) continue;
+
+                          const fs = isBrgyHover ? brgyFont * 1.2 : brgyFont;
+                          const estHalfW = Math.max(fs * 1.5, b.name.length * fs * 0.28);
+                          const estHalfH = fs * 0.62;
+                          const box = {
+                            x1: b.labelX - estHalfW,
+                            y1: b.labelY - estHalfH,
+                            x2: b.labelX + estHalfW,
+                            y2: b.labelY + estHalfH,
+                          };
+
+                          if (!isBrgyHover) {
+                            const overlaps = placedBoxes.some(
+                              (p) =>
+                                box.x1 < p.x2 &&
+                                box.x2 > p.x1 &&
+                                box.y1 < p.y2 &&
+                                box.y2 > p.y1
+                            );
+                            if (overlaps) continue;
+                          }
+
+                          placedBoxes.push(box);
+                          visibleItems.push(item);
+                        }
+
+                        return visibleItems.reverse().map(({ b, val, isBrgyHover }) => {
+                          const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                          const fs = isBrgyHover ? brgyFont * 1.2 : brgyFont;
+                          return (
+                            <text
+                              key={`ov-lbl-${b.psgc}`}
+                              x={b.labelX}
+                              y={b.labelY}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fontSize={fs}
+                              fontWeight={val > 0 || isBrgyHover ? 700 : 500}
+                              letterSpacing="-0.01em"
+                              fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
+                              stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
+                              strokeWidth={fs * 0.22}
+                              paintOrder="stroke"
+                            >
+                              {b.name}
+                            </text>
+                          );
+                        });
+                      })()}
                     </g>
                   </g>
 

@@ -55,6 +55,8 @@ import {
   FlaskConical,
   History,
   Layers,
+  LayoutGrid,
+  List,
   Loader2,
   Maximize2,
   Pencil,
@@ -278,6 +280,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
 
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [trackFilter, setTrackFilter] = useState<ReleasedTrackFilter>('all');
+  const [certViewMode, setCertViewMode] = useState<'grid' | 'list'>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_CERTS);
@@ -781,7 +784,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     });
   }, [allReleasedEntries, selectedMonth, trackFilter, deferredSearchQuery]);
 
-  const hasGalleryDom = activeSection === 'certificates' && filteredEntries.length > 0;
+  const hasGalleryDom =
+    activeSection === 'certificates' && certViewMode === 'grid' && filteredEntries.length > 0;
 
   // Measure gallery grid ONCE via a single shared ResizeObserver with rAF + scrollbar-safe hysteresis
   useEffect(() => {
@@ -1107,37 +1111,6 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         </div>
       )}
 
-      {activeSection === 'certificates' && (
-        <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
-            <div className="px-5 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Total Certificates Released</p>
-              <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
-                {metrics.total}
-              </p>
-            </div>
-            <div className="px-5 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Orientation (PMO)</p>
-              <p className="text-lg font-bold text-emerald-700 font-mono-tabular mt-0.5">
-                {metrics.pmo}
-              </p>
-            </div>
-            <div className="px-5 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Counseling (PMC)</p>
-              <p className="text-lg font-bold text-sky-700 font-mono-tabular mt-0.5">
-                {metrics.pmc}
-              </p>
-            </div>
-            <div className="px-5 py-3">
-              <p className="text-[11px] font-medium text-slate-500">Schedules Done</p>
-              <p className="text-lg font-bold text-indigo-700 font-mono-tabular mt-0.5">
-                {scheduledDoneItems.length}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {activeSection === 'scheduled_done' ? (
         <ScheduledDoneSessionsPanel
           items={scheduledDoneItems}
@@ -1158,15 +1131,15 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         />
       ) : (
         <>
-      {/* Filter Toolbar (Month, PMO/PMC Track, Live Search) */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      {/* Streamlined Filter & View Toolbar (Track Counts, Month, Search, List/Gallery Toggle) */}
+      <div className="no-print bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-xs">
             {(
               [
                 { id: 'all' as const, label: `All (${metrics.total})` },
-                { id: 'orientation' as const, label: `Orientation (PMO)` },
-                { id: 'counseling' as const, label: `Counseling (PMC)` },
+                { id: 'orientation' as const, label: `PMO (${metrics.pmo})` },
+                { id: 'counseling' as const, label: `PMC (${metrics.pmc})` },
               ] as const
             ).map((tab) => (
               <button
@@ -1202,21 +1175,67 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
           </div>
         </div>
 
-        <div className="relative w-full md:w-72">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search couple, control no, municipality..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-          />
+        <div className="flex items-center gap-2 w-full xl:w-auto">
+          <div className="relative flex-1 xl:w-72">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search couple, control no, municipality..."
+              className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Clear certificate search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Compact List / Visual Gallery Toggle */}
+          <div
+            role="group"
+            aria-label="Certificate layout view"
+            className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setCertViewMode('list')}
+              title="Compact List View"
+              className={`px-2 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                certViewMode === 'list'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">List</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCertViewMode('grid')}
+              title="Visual Card Gallery"
+              className={`px-2 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                certViewMode === 'grid'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Cards</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Actual Printed Certificate Face Card Grid */}
+      {/* Released Certificates (Compact List or Visual Card Gallery) */}
       {filteredEntries.length === 0 ? (
-        <div className="no-print bg-white border border-slate-200 rounded-xl py-16 px-6 text-center space-y-2">
+        <div className="no-print bg-white border border-slate-200 rounded-2xl py-16 px-6 text-center space-y-2">
           <FileBadge2 className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm font-semibold text-slate-900">
             {allReleasedEntries.length === 0
@@ -1228,6 +1247,104 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               ? 'Print an attendance-confirmed certificate from PMOC Hub Column 3 and confirm printing to freeze its exact visual copy here.'
               : 'Try selecting All Months, switching the PMO/PMC toggle, or clearing the search box.'}
           </p>
+          {allReleasedEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMonth('all');
+                setTrackFilter('all');
+                setSearchQuery('');
+              }}
+              className="mt-1 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          )}
+        </div>
+      ) : certViewMode === 'list' ? (
+        <div className="no-print space-y-4" data-no-flip-children="true">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs divide-y divide-slate-100">
+            {visibleEntries.map((entry) => {
+              const isPmc = entry.certType === 'counseling';
+              const prevCount = entry.cert.previousCertificates?.length || 0;
+              const versionNum = entry.cert.versionNumber || prevCount + 1;
+
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => handleOpenEnlarged(entry.id)}
+                  className="w-full px-4 py-3 text-left hover:bg-slate-50/90 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <span
+                      className={`px-2 py-1 rounded-lg text-[10.5px] font-bold shrink-0 border ${
+                        isPmc
+                          ? 'bg-sky-50 border-sky-200 text-sky-800'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      }`}
+                    >
+                      {isPmc ? 'PMC' : 'PMO'}
+                    </span>
+
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                          {entry.couple.groomLabel} &amp; {entry.couple.brideLabel}
+                        </span>
+                        {prevCount > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[9.5px] font-bold inline-flex items-center gap-1 shrink-0">
+                            <Layers className="w-2.5 h-2.5" />
+                            <span>v{versionNum} Amended</span>
+                          </span>
+                        )}
+                        {entry.snapshot.isSandboxCert && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[9.5px] font-bold inline-flex items-center gap-0.5 shrink-0">
+                            <FlaskConical className="w-2.5 h-2.5" />
+                            SBX
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 font-mono-tabular">
+                        <span className="font-semibold text-slate-700">
+                          {entry.cert.controlNumber}
+                        </span>
+                        <span className="font-sans">· {entry.snapshot.municipalityName}</span>
+                        <span>· Printed {formatVerificationDate(entry.printedAt)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <span className="self-start sm:self-center px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0">
+                    <Maximize2 className="w-3 h-3 text-slate-500" />
+                    <span>{prevCount > 0 ? 'View Versions' : 'View / Print'}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {filteredEntries.length > visibleEntries.length && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + LOAD_MORE_STEP)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+              >
+                Show {Math.min(LOAD_MORE_STEP, filteredEntries.length - visibleEntries.length)} More
+                Certificates ({filteredEntries.length - visibleEntries.length} remaining)
+              </button>
+              {filteredEntries.length - visibleEntries.length > LOAD_MORE_STEP && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filteredEntries.length)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer"
+                >
+                  Show All ({filteredEntries.length})
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="no-print space-y-5" data-no-flip-children="true">
