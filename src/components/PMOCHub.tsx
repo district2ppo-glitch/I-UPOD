@@ -48,7 +48,14 @@ import { CertificateCanvasEditor } from './CertificateCanvasEditor';
 import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
 import {
+  evaluateSessionArchiveStatus,
+  getManilaTodayIso,
+  SessionArchiveEvaluation,
+} from '../utils/sessionArchiveUtils';
+import {
   AlertCircle,
+  AlertTriangle,
+  Archive,
   ArrowDownRight,
   ArrowRight,
   Award,
@@ -86,6 +93,7 @@ interface PMOCHubProps {
   onOpenCertificateStudio?: (couple: CoupleRecord, certType: CertificateType) => void;
   onGoToSchedules: () => void;
   onGoToCertificatesReleased?: () => void;
+  onGoToScheduledDone?: () => void;
 }
 
 interface ReadyToPrintItem {
@@ -254,6 +262,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
   onOpenCertificateStudio,
   onGoToSchedules,
   onGoToCertificatesReleased,
+  onGoToScheduledDone,
 }) => {
   const {
     municipalities,
@@ -347,17 +356,57 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     [scopedSessionsInScope]
   );
 
-  const scopedSessions = useMemo(() => {
-    const base = scopedSessionsInScope.filter((s) => !s.pendingApproval);
+  // Live Philippines (Asia/Manila) calendar date — ticks every 60s so settled sessions
+  // transfer out of PMOC Hub automatically once midnight PH time passes.
+  const [manilaTodayIso, setManilaTodayIso] = useState<string>(() => getManilaTodayIso());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getManilaTodayIso();
+      setManilaTodayIso((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+  const couplesById = useMemo(
+    () => new Map(couples.map((c) => [c.id, c])),
+    [couples]
+  );
+
+  const sessionArchiveEvalMap = useMemo(() => {
+    const map = new Map<string, SessionArchiveEvaluation>();
+    for (const s of scopedSessionsInScope) {
+      map.set(s.id, evaluateSessionArchiveStatus(s, couplesById, manilaTodayIso));
+    }
+    return map;
+  }, [scopedSessionsInScope, couplesById, manilaTodayIso]);
+
+  const scheduledDoneCount = useMemo(() => {
+    let count = 0;
+    for (const s of scopedSessionsInScope) {
+      if (sessionArchiveEvalMap.get(s.id)?.isScheduledDone) count += 1;
+    }
+    return count;
+  }, [scopedSessionsInScope, sessionArchiveEvalMap]);
+
+  const scopedSessions = useMemo(() => {
+    const base = scopedSessionsInScope.filter((s) => {
+      if (s.pendingApproval) return false;
+      if (sessionArchiveEvalMap.get(s.id)?.isScheduledDone) return false;
+      return true;
+    });
+
     return [...base].sort((a, b) => {
       const aCancelled = a.status === 'Cancelled' ? 1 : 0;
       const bCancelled = b.status === 'Cancelled' ? 1 : 0;
       if (aCancelled !== bCancelled) return aCancelled - bCancelled;
 
-      const aUpcoming = a.date >= todayIso ? 0 : 1;
-      const bUpcoming = b.date >= todayIso ? 0 : 1;
+      // Surface past-date sessions that still have unchecked couples right at the top
+      const aUnresolved = sessionArchiveEvalMap.get(a.id)?.needsResolutionInHub ? 0 : 1;
+      const bUnresolved = sessionArchiveEvalMap.get(b.id)?.needsResolutionInHub ? 0 : 1;
+      if (aUnresolved !== bUnresolved) return aUnresolved - bUnresolved;
+
+      const aUpcoming = a.date >= manilaTodayIso ? 0 : 1;
+      const bUpcoming = b.date >= manilaTodayIso ? 0 : 1;
       if (aUpcoming !== bUpcoming) return aUpcoming - bUpcoming;
 
       if (aUpcoming === 0) {
@@ -367,7 +416,14 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       return b.startTime.localeCompare(a.startTime);
     });
-  }, [scopedSessionsInScope]);
+  }, [scopedSessionsInScope, sessionArchiveEvalMap, manilaTodayIso]);
+
+  const unresolvedPastCount = useMemo(
+    () =>
+      scopedSessions.filter((s) => Boolean(sessionArchiveEvalMap.get(s.id)?.needsResolutionInHub))
+        .length,
+    [scopedSessions, sessionArchiveEvalMap]
+  );
 
   const scopedCouples = useMemo(() => {
     if (activeMunicipalityId === 'all') {
@@ -455,7 +511,30 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
     studioCouple?: CoupleRecord;
     studioCertType?: CertificateType;
     showReleasedLink?: boolean;
+    showScheduledDoneLink?: boolean;
   } | null>(null);
+
+  // If staff settle the final couple on a past-date schedule while its modal is open,
+  // automatically close the flipped card and confirm transfer to Certificates Released -> Scheduled Done.
+  useEffect(() => {
+    if (!flippedSessionId) return;
+    const evalInfo = sessionArchiveEvalMap.get(flippedSessionId);
+    if (evalInfo?.isScheduledDone) {
+      const archivedSession = sessions.find((s) => s.id === flippedSessionId);
+      setFlippedSessionId(null);
+      setHubNotice({
+        type: 'ok',
+        text: `Schedule ${archivedSession?.sessionCode || ''} is now fully settled and has been transferred to Certificates Released → Scheduled Done.`,
+        showScheduledDoneLink: Boolean(onGoToScheduledDone || onGoToCertificatesReleased),
+      });
+    }
+  }, [
+    flippedSessionId,
+    sessionArchiveEvalMap,
+    sessions,
+    onGoToScheduledDone,
+    onGoToCertificatesReleased,
+  ]);
 
   // Reset modal-specific transient UI when switching flipped schedule
   useEffect(() => {
@@ -1655,6 +1734,18 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
             <span>{hubNotice.text}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {hubNotice.showScheduledDoneLink &&
+              (onGoToScheduledDone || onGoToCertificatesReleased) && (
+                <button
+                  type="button"
+                  onClick={onGoToScheduledDone || onGoToCertificatesReleased}
+                  className="px-2.5 py-1 bg-indigo-700 hover:bg-indigo-800 text-white rounded-md font-semibold cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>Open Scheduled Done</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
             {hubNotice.showReleasedLink && onGoToCertificatesReleased && (
               <button
                 type="button"
@@ -1917,6 +2008,7 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                   (s) =>
                     s.municipalityId === cp.municipalityId &&
                     s.status !== 'Cancelled' &&
+                    s.date >= manilaTodayIso &&
                     s.enrolledCoupleIds.length < s.maxCapacity
                 );
                 const canOperateThisCouple = canOperateCouplesInMuni(cp.municipalityId);
@@ -2071,6 +2163,39 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               />
             </div>
 
+            {unresolvedPastCount > 0 && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 text-[11px] text-rose-950 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="font-mono-tabular">{unresolvedPastCount}</strong> past{' '}
+                  {unresolvedPastCount === 1 ? 'schedule still has' : 'schedules still have'}{' '}
+                  unchecked couples. Confirm attendance or revert no-shows to waitlist to transfer to{' '}
+                  <strong>Scheduled Done</strong>.
+                </span>
+              </div>
+            )}
+
+            {scheduledDoneCount > 0 && (onGoToScheduledDone || onGoToCertificatesReleased) && (
+              <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-950 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Archive className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span className="truncate">
+                    <strong className="font-mono-tabular">{scheduledDoneCount}</strong> finished{' '}
+                    {scheduledDoneCount === 1 ? 'schedule' : 'schedules'} archived in{' '}
+                    <strong>Scheduled Done</strong>
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onGoToScheduledDone || onGoToCertificatesReleased}
+                  className="font-semibold text-indigo-800 hover:text-indigo-950 underline cursor-pointer shrink-0 inline-flex items-center gap-0.5"
+                >
+                  <span>View</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
             {pendingApprovalCount > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950 flex items-center justify-between gap-2">
                 <span>
@@ -2107,22 +2232,16 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
               col2Sessions.map((session) => {
                 const muni = muniById.get(session.municipalityId) || null;
                 const team = resolveSessionTeamCounselors(session, counselors);
-                const enrolledList = couples.filter((c) =>
-                  session.enrolledCoupleIds.includes(c.id)
-                );
-                const sessionDateRef = parseSessionDateRef(session.date);
-                const afternoonPmcCount = enrolledList.filter(
-                  (cp) =>
-                    isMandatoryCounselingCouple(cp, sessionDateRef) ||
-                    Boolean(cp.intake.sessionAttendance?.counselingAssigned) ||
-                    Boolean(cp.intake.sessionAttendance?.counselingAttended)
-                ).length;
-                const pmoAttendedCount = enrolledList.filter(
-                  (cp) => cp.intake.sessionAttendance?.orientationAttended
-                ).length;
-                const pmcAttendedCount = enrolledList.filter(
-                  (cp) => cp.intake.sessionAttendance?.counselingAttended
-                ).length;
+                const evalInfo = sessionArchiveEvalMap.get(session.id);
+                const enrolledList =
+                  evalInfo?.enrolledCouples ||
+                  couples.filter((c) => session.enrolledCoupleIds.includes(c.id));
+                const afternoonPmcCount = evalInfo?.pmcRequiredCount ?? 0;
+                const pmoAttendedCount = evalInfo?.pmoAttendedCount ?? 0;
+                const pmcAttendedCount = evalInfo?.pmcAttendedCount ?? 0;
+                const needsResolutionInHub = Boolean(evalInfo?.needsResolutionInHub);
+                const readyForEndOfDayTransfer = Boolean(evalInfo?.readyForEndOfDayTransfer);
+                const unresolvedTotalCount = evalInfo?.unresolvedTotalCount ?? 0;
 
                 const isCancelled = session.status === 'Cancelled';
                 const isFull = session.enrolledCoupleIds.length >= session.maxCapacity;
@@ -2222,9 +2341,34 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
                         ? 'border-emerald-300 border-dashed bg-emerald-50/20'
                         : isCancelled
                         ? 'border-slate-200 bg-slate-50 opacity-70'
+                        : needsResolutionInHub
+                        ? 'border-rose-300 border-l-4 border-l-rose-500 bg-rose-50/35 hover:border-rose-400'
+                        : readyForEndOfDayTransfer
+                        ? 'border-emerald-300 border-l-4 border-l-emerald-500 bg-emerald-50/25 hover:border-emerald-400'
                         : 'border-slate-200 bg-white hover:border-slate-400'
                     }`}
                   >
+                    {needsResolutionInHub && (
+                      <div className="rounded-lg bg-rose-100/90 border border-rose-200 px-2.5 py-1.5 text-[10.5px] text-rose-950 flex items-center justify-between gap-2">
+                        <span className="font-bold inline-flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3 text-rose-700 shrink-0" />
+                          <span>
+                            Action Needed · {unresolvedTotalCount} Unchecked
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-rose-800 font-medium">
+                          Past date
+                        </span>
+                      </div>
+                    )}
+                    {!needsResolutionInHub && readyForEndOfDayTransfer && (
+                      <div className="rounded-lg bg-emerald-100/80 border border-emerald-200 px-2.5 py-1.5 text-[10.5px] text-emerald-950 flex items-center justify-between gap-2">
+                        <span className="font-bold inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-700 shrink-0" />
+                          <span>All Settled · Transfers after 12:00 AM PH</span>
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <MunicipalityLogoBadge municipality={muni} size="sm" />

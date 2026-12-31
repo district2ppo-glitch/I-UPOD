@@ -748,6 +748,9 @@ function MainShell() {
   const navItems = useVisibleNavItems();
   const [currentTab, setCurrentTab] = useState<AppTab>('statistics');
   const [adminInitialTab, setAdminInitialTab] = useState<AdminSectionTab | undefined>(undefined);
+  const [certReleasedSection, setCertReleasedSection] = useState<
+    'certificates' | 'scheduled_done'
+  >('certificates');
   const [flipDirection, setFlipDirection] = useState<number>(1);
   const [selectedCoupleForCert, setSelectedCoupleForCert] = useState<CoupleRecord | null>(null);
   const [selectedCertTypeForStudio, setSelectedCertTypeForStudio] =
@@ -1540,12 +1543,20 @@ function MainShell() {
                         : undefined
                     }
                     onGoToSchedules={() => handleSelectTab('schedules')}
-                    onGoToCertificatesReleased={() => handleSelectTab('certificates_released')}
+                    onGoToCertificatesReleased={() => {
+                      setCertReleasedSection('certificates');
+                      handleSelectTab('certificates_released');
+                    }}
+                    onGoToScheduledDone={() => {
+                      setCertReleasedSection('scheduled_done');
+                      handleSelectTab('certificates_released');
+                    }}
                   />
                 )}
 
                 {currentTab === 'certificates_released' && (
                   <CertificatesReleased
+                    initialSection={certReleasedSection}
                     onOpenVerifyCertificate={(controlNo, hash) =>
                       openVerificationView(controlNo, hash)
                     }

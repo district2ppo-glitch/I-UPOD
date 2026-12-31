@@ -31,15 +31,28 @@ import {
 } from '../utils/certificateLayout';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
 import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
+import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
+import {
+  ScheduledDoneSessionItem,
+  ScheduledDoneSessionsPanel,
+} from './ScheduledDoneSessionsPanel';
+import {
+  evaluateSessionArchiveStatus,
+  getActiveCoupleCert,
+  getManilaTodayIso,
+} from '../utils/sessionArchiveUtils';
 import {
   AlertTriangle,
+  Archive,
   ArrowRight,
   Calendar,
+  CheckCheck,
   CheckCircle2,
   FileBadge2,
   FlaskConical,
   History,
   Layers,
+  Loader2,
   Maximize2,
   Pencil,
   Printer,
@@ -49,8 +62,10 @@ import {
 } from 'lucide-react';
 
 type ReleasedTrackFilter = 'all' | 'orientation' | 'counseling';
+type CertificatesReleasedSection = 'certificates' | 'scheduled_done';
 
 interface CertificatesReleasedProps {
+  initialSection?: CertificatesReleasedSection;
   onOpenVerifyCertificate?: (controlNo: string, hash?: string | null) => void;
 }
 
@@ -218,6 +233,7 @@ const ReleasedCertificateCard = React.memo<ReleasedCertificateCardProps>(
 );
 
 export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
+  initialSection = 'certificates',
   onOpenVerifyCertificate,
 }) => {
   const {
@@ -226,16 +242,35 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     activeMunicipalityId,
     isSuperAdmin,
     isMunicipalEncoder,
+    isMunicipalAssistant,
     canOperateAsEncoderInMunicipality,
+    isEffectiveSandboxMode,
     couples,
     sessions,
     counselors,
     forms,
     activeForm,
+    issueCoupleCertificate,
+    markCertificatePrinted,
     amendAndReissueCoupleCertificates,
   } = useIUPOD();
 
   const prefersReducedMotion = useReducedMotion();
+
+  const [activeSection, setActiveSection] =
+    useState<CertificatesReleasedSection>(initialSection);
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
+
+  const [manilaTodayIso, setManilaTodayIso] = useState<string>(() => getManilaTodayIso());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getManilaTodayIso();
+      setManilaTodayIso((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [trackFilter, setTrackFilter] = useState<ReleasedTrackFilter>('all');
@@ -243,6 +278,14 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_CERTS);
   const [enlargedEntryId, setEnlargedEntryId] = useState<string | null>(null);
+  const [attendanceSheetSession, setAttendanceSheetSession] = useState<PMOCSession | null>(null);
+  const [pendingPrintTarget, setPendingPrintTarget] = useState<{
+    coupleId: string;
+    certType: CertificateType;
+    sessionId: string;
+  } | null>(null);
+  const [didTriggerPendingPrint, setDidTriggerPendingPrint] = useState(false);
+  const [busyConfirmPendingPrint, setBusyConfirmPendingPrint] = useState(false);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   const qrMapRef = useRef<Record<string, string>>({});
   qrMapRef.current = qrMap;
@@ -257,6 +300,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
 
   // Measure gallery grid ONCE via a single shared ResizeObserver instead of N per-card observers
   useEffect(() => {
+    if (activeSection !== 'certificates') return;
     const gridEl = galleryGridRef.current;
     if (!gridEl) return;
     const computeCardWidth = (gridWidth: number) => {
@@ -272,7 +316,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     });
     ro.observe(gridEl);
     return () => ro.disconnect();
-  }, []);
+  }, [activeSection]);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
@@ -325,6 +369,58 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     }
     return couples.filter((c) => c.municipalityId === activeMunicipalityId);
   }, [couples, activeMunicipalityId, isSuperAdmin, visibleMuniIdSet]);
+
+  const couplesById = useMemo(
+    () => new Map(couples.map((c) => [c.id, c])),
+    [couples]
+  );
+
+  // Scoped sessions that have automatically transferred into "Scheduled Done"
+  // (past midnight PH time AND every enrolled couple settled).
+  const scheduledDoneItems = useMemo<ScheduledDoneSessionItem[]>(() => {
+    const scoped =
+      activeMunicipalityId === 'all'
+        ? isSuperAdmin
+          ? sessions
+          : sessions.filter((s) => visibleMuniIdSet.has(s.municipalityId))
+        : sessions.filter((s) => s.municipalityId === activeMunicipalityId);
+
+    const results: ScheduledDoneSessionItem[] = [];
+    for (const s of scoped) {
+      const evalInfo = evaluateSessionArchiveStatus(s, couplesById, manilaTodayIso);
+      if (!evalInfo.isScheduledDone) continue;
+      const { key: monthKey, label: monthLabel } = getMonthKeyAndLabel(`${s.date}T12:00:00+08:00`);
+      results.push({
+        session: s,
+        evalInfo,
+        municipality: muniById.get(s.municipalityId) || null,
+        monthKey,
+        monthLabel,
+      });
+    }
+
+    return results.sort((a, b) => {
+      if (a.session.date !== b.session.date) return b.session.date.localeCompare(a.session.date);
+      return b.session.startTime.localeCompare(a.session.startTime);
+    });
+  }, [
+    sessions,
+    activeMunicipalityId,
+    isSuperAdmin,
+    visibleMuniIdSet,
+    couplesById,
+    manilaTodayIso,
+    muniById,
+  ]);
+
+  const canPrintCertInMuni = useCallback(
+    (muniId: string) => {
+      if (isSuperAdmin) return true;
+      if (isMunicipalAssistant) return true;
+      return canOperateAsEncoderInMunicipality(muniId);
+    },
+    [isSuperAdmin, isMunicipalAssistant, canOperateAsEncoderInMunicipality]
+  );
 
   // Helper for rare legacy printed records lacking printedSnapshot (O(1) map lookups)
   const buildFallbackSnapshot = useCallback(
@@ -444,6 +540,176 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     return entries.sort((a, b) => b.printedAt.localeCompare(a.printedAt));
   }, [scopedCouples, buildFallbackSnapshot]);
 
+  // Fast O(1) lookup from coupleId + certType -> released entry ID for Scheduled Done attendee links
+  const releasedEntryByCoupleTrack = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of allReleasedEntries) {
+      const k = `${e.couple.id}:${e.certType}`;
+      if (!map.has(k)) map.set(k, e.id);
+    }
+    return map;
+  }, [allReleasedEntries]);
+
+  // Context for printing an attendance-confirmed certificate that wasn't printed yet directly from Scheduled Done
+  const pendingPrintContext = useMemo(() => {
+    if (!pendingPrintTarget) return null;
+    const cp = couplesById.get(pendingPrintTarget.coupleId) || null;
+    if (!cp) return null;
+    const muni = muniById.get(cp.municipalityId) || null;
+    if (!muni) return null;
+    const cpSession =
+      sessionsById.get(pendingPrintTarget.sessionId) ||
+      (cp.scheduledSessionId ? sessionsById.get(cp.scheduledSessionId) || null : null) ||
+      sessionsByCoupleId.get(cp.id) ||
+      null;
+    const cert = getActiveCoupleCert(cp, pendingPrintTarget.certType);
+    const design: CertificateDesign = {
+      ...DEFAULT_CERTIFICATE_DESIGN,
+      ...(muni.certificateDesign || {}),
+      validityDays: normalizeValidityDays(muni.certificateDesign?.validityDays),
+    };
+    const layout = cert?.customLayoutOverride
+      ? cert.customLayoutOverride
+      : getEffectiveCertificateLayout(design, pendingPrintTarget.certType, muni.name);
+    const matchedForm =
+      formsByMuniId.get(cp.municipalityId) || formsByMuniId.get('all') || activeForm;
+    const muniCounselors = counselorsByMuniId.get(cp.municipalityId) || [];
+    const signatories = resolveInitialCertificateSignatories({
+      certType: pendingPrintTarget.certType,
+      session: cpSession,
+      municipalityCounselors: muniCounselors,
+      allCounselors: counselors,
+      issuedCert: cert,
+    });
+    const isSandboxCert = Boolean(
+      cert?.isSandbox ||
+        cp.isSandbox ||
+        cpSession?.isSandbox ||
+        isEffectiveSandboxMode
+    );
+    const coupleData = resolveCoupleCertificateData({
+      couple: cp,
+      formFields: matchedForm?.fields || [],
+      municipality: muni,
+      design,
+      certType: pendingPrintTarget.certType,
+      session: cpSession,
+      issuedCert: cert,
+      signatories,
+      isSandboxCert,
+    });
+    const logoUrls: [string | undefined, string | undefined, string | undefined] = [
+      muni.logoUrl || undefined,
+      design.additionalLogoUrls?.[0] || undefined,
+      design.additionalLogoUrls?.[1] || undefined,
+    ];
+    const verifyUrl = cert
+      ? buildCertificateVerificationUrl({
+          controlNumber: cert.controlNumber,
+          verificationHash: cert.verificationHash,
+        })
+      : buildCertificateVerificationUrl({
+          controlNumber: 'PREVIEW-NOT-ISSUED',
+          verificationHash: 'UPOD-PREVIEW',
+        });
+
+    return {
+      couple: cp,
+      municipality: muni,
+      session: cpSession,
+      cert,
+      certType: pendingPrintTarget.certType,
+      layout,
+      coupleData,
+      logoUrls,
+      signatories,
+      isSandboxCert,
+      verifyUrl,
+    };
+  }, [
+    pendingPrintTarget,
+    couplesById,
+    muniById,
+    sessionsById,
+    sessionsByCoupleId,
+    formsByMuniId,
+    activeForm,
+    counselorsByMuniId,
+    counselors,
+    isEffectiveSandboxMode,
+  ]);
+
+  const handleOpenPendingPrintFromScheduledDone = useCallback(
+    async (couple: CoupleRecord, certType: CertificateType, session: PMOCSession) => {
+      if (!canPrintCertInMuni(couple.municipalityId)) return;
+      const existing = getActiveCoupleCert(couple, certType);
+      if (!existing) {
+        const res = await issueCoupleCertificate(couple.id, certType);
+        if (!res.success) {
+          setArchiveNotice({
+            type: 'warn',
+            text: res.error || 'Unable to generate certificate before printing.',
+          });
+          return;
+        }
+      }
+      setDidTriggerPendingPrint(false);
+      setPendingPrintTarget({
+        coupleId: couple.id,
+        certType,
+        sessionId: session.id,
+      });
+    },
+    [canPrintCertInMuni, issueCoupleCertificate]
+  );
+
+  const handleConfirmPendingPrintRelease = async () => {
+    if (!pendingPrintContext || !pendingPrintContext.cert) return;
+    const frozenSnapshot: ReleasedCertificateSnapshot = {
+      layout: JSON.parse(JSON.stringify(pendingPrintContext.layout)),
+      logoUrls: [...pendingPrintContext.logoUrls] as [
+        string | undefined,
+        string | undefined,
+        string | undefined,
+      ],
+      municipalityName: pendingPrintContext.municipality.name,
+      municipalityProvince: pendingPrintContext.municipality.province,
+      municipalityDistrict: pendingPrintContext.municipality.district,
+      municipalityLogoUrl: pendingPrintContext.municipality.logoUrl,
+      coupleData: JSON.parse(JSON.stringify(pendingPrintContext.coupleData)),
+      signatories: JSON.parse(JSON.stringify(pendingPrintContext.signatories)),
+      verificationUrl: pendingPrintContext.verifyUrl,
+      isSandboxCert: pendingPrintContext.isSandboxCert,
+    };
+
+    setBusyConfirmPendingPrint(true);
+    const res = await markCertificatePrinted(
+      pendingPrintContext.couple.id,
+      pendingPrintContext.certType,
+      frozenSnapshot
+    );
+    setBusyConfirmPendingPrint(false);
+
+    if (!res.success) {
+      setArchiveNotice({
+        type: 'warn',
+        text: res.error || 'Failed to record printed certificate.',
+      });
+      return;
+    }
+
+    const trackLabel =
+      pendingPrintContext.certType === 'counseling' ? 'Counseling (PMC)' : 'Orientation (PMO)';
+    const pairLabel = `${pendingPrintContext.couple.groomLabel} & ${pendingPrintContext.couple.brideLabel}`;
+    const ctrl = pendingPrintContext.cert.controlNumber;
+    setPendingPrintTarget(null);
+    setDidTriggerPendingPrint(false);
+    setArchiveNotice({
+      type: 'ok',
+      text: `${trackLabel} certificate (${ctrl}) for ${pairLabel} confirmed printed and saved to Released Certificates.`,
+    });
+  };
+
   // Distinct archive months sorted newest first
   const availableMonths = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
@@ -524,15 +790,18 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     setEnlargedEntryId(entryId);
   }, []);
 
-  // Generate real scannable QR data URLs lazily ONLY when an enlarged certificate modal is open
+  // Generate real scannable QR data URLs lazily ONLY when an enlarged or pending-print modal is open
   // (avoids blocking the main thread on tab mount with N x QRCode.toDataURL calls for tiny thumbnails)
   useEffect(() => {
-    if (!enlargedEntry) return;
+    if (!enlargedEntry && !pendingPrintContext) return;
     const rawUrls: string[] = [];
-    if (enlargedEntry.snapshot.verificationUrl) {
+    if (enlargedEntry?.snapshot.verificationUrl) {
       rawUrls.push(enlargedEntry.snapshot.verificationUrl);
     }
-    for (const oldCert of enlargedEntry.cert.previousCertificates || []) {
+    if (pendingPrintContext?.verifyUrl) {
+      rawUrls.push(pendingPrintContext.verifyUrl);
+    }
+    for (const oldCert of enlargedEntry?.cert.previousCertificates || []) {
       const oldUrl =
         oldCert.printedSnapshot?.verificationUrl ||
         buildCertificateVerificationUrl({
@@ -582,17 +851,20 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [enlargedEntry]);
+  }, [enlargedEntry, pendingPrintContext]);
 
-  // Close enlarged modal on Escape
+  // Close enlarged / pending-print modal on Escape
   useEffect(() => {
-    if (!enlargedEntryId) return;
+    if (!enlargedEntryId && !pendingPrintTarget) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setEnlargedEntryId(null);
+      if (e.key === 'Escape') {
+        if (pendingPrintTarget) setPendingPrintTarget(null);
+        else if (enlargedEntryId) setEnlargedEntryId(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enlargedEntryId]);
+  }, [enlargedEntryId, pendingPrintTarget]);
 
   return (
     <div className="space-y-5">
@@ -624,7 +896,7 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         </div>
       )}
 
-      {/* Header & KPI Strip */}
+      {/* Header, 2-Section Switcher & KPI Strip */}
       <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
@@ -633,39 +905,100 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               <span>Certificates Released</span>
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Immutable visual archive of printed Orientation (PMO) and Counseling (PMC) certificates. Each card retains the exact layout, logos, and wording printed on its release date.
+              {activeSection === 'certificates'
+                ? 'Immutable visual archive of printed Orientation (PMO) and Counseling (PMC) certificates. Each card retains the exact layout, logos, and wording printed on its release date.'
+                : 'Completed PMOC schedules transferred automatically from PMOC Hub after end of day (12:00 AM PH) once every enrolled couple is settled, with full attendee roster, attendance logs, and certificates.'}
             </p>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0 self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setActiveSection('certificates')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
+                activeSection === 'certificates'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileBadge2 className="w-3.5 h-3.5" />
+              <span>Released Certificates</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none ${
+                  activeSection === 'certificates'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {metrics.total}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('scheduled_done')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
+                activeSection === 'scheduled_done'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Scheduled Done</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none ${
+                  activeSection === 'scheduled_done'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-indigo-100 text-indigo-800'
+                }`}
+              >
+                {scheduledDoneItems.length}
+              </span>
+            </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Total Certificates Released</p>
-            <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
-              {metrics.total}
-            </p>
+        {activeSection === 'certificates' && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
+            <div className="px-5 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Total Certificates Released</p>
+              <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
+                {metrics.total}
+              </p>
+            </div>
+            <div className="px-5 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Orientation (PMO)</p>
+              <p className="text-lg font-bold text-emerald-700 font-mono-tabular mt-0.5">
+                {metrics.pmo}
+              </p>
+            </div>
+            <div className="px-5 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Counseling (PMC)</p>
+              <p className="text-lg font-bold text-sky-700 font-mono-tabular mt-0.5">
+                {metrics.pmc}
+              </p>
+            </div>
+            <div className="px-5 py-3">
+              <p className="text-[11px] font-medium text-slate-500">Schedules Done</p>
+              <p className="text-lg font-bold text-indigo-700 font-mono-tabular mt-0.5">
+                {scheduledDoneItems.length}
+              </p>
+            </div>
           </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Orientation (PMO)</p>
-            <p className="text-lg font-bold text-emerald-700 font-mono-tabular mt-0.5">
-              {metrics.pmo}
-            </p>
-          </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Counseling (PMC)</p>
-            <p className="text-lg font-bold text-sky-700 font-mono-tabular mt-0.5">
-              {metrics.pmc}
-            </p>
-          </div>
-          <div className="px-5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Months Archived</p>
-            <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-0.5">
-              {metrics.months}
-            </p>
-          </div>
-        </div>
+        )}
       </div>
 
+      {activeSection === 'scheduled_done' ? (
+        <ScheduledDoneSessionsPanel
+          items={scheduledDoneItems}
+          counselors={counselors}
+          releasedEntryByCoupleTrack={releasedEntryByCoupleTrack}
+          canPrintCertInMuni={canPrintCertInMuni}
+          onOpenReleasedCert={handleOpenEnlarged}
+          onPrintUnprintedCert={handleOpenPendingPrintFromScheduledDone}
+          onOpenAttendanceSheet={(s) => setAttendanceSheetSession(s)}
+        />
+      ) : (
+        <>
       {/* Filter Toolbar (Month, PMO/PMC Track, Live Search) */}
       <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -776,6 +1109,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
 
       {/* Enlarged Actual Printed Certificate Modal */}
@@ -1065,6 +1400,134 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Direct Print & Confirm Release Modal for Unprinted Certificates inside Scheduled Done */}
+      <AnimatePresence>
+        {pendingPrintContext && (
+          <motion.div
+            key="scheduled-done-print-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setPendingPrintTarget(null)}
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              key={`scheduled-done-print-modal-${pendingPrintContext.couple.id}-${pendingPrintContext.certType}`}
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.94, y: 12 }
+              }
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 1, scale: 1, y: 0 }
+              }
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.95, y: 8 }
+              }
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
+            >
+              <div className="no-print px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Printer className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="truncate">
+                      Print{' '}
+                      {pendingPrintContext.certType === 'counseling'
+                        ? 'Counseling (PMC)'
+                        : 'Orientation (PMO)'}{' '}
+                      Certificate · {pendingPrintContext.couple.groomLabel} &amp;{' '}
+                      {pendingPrintContext.couple.brideLabel}
+                    </span>
+                  </h2>
+                  <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                    {pendingPrintContext.cert?.controlNumber || 'Pending Control No.'}
+                    {' · '}
+                    {pendingPrintContext.municipality.name}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDidTriggerPendingPrint(true);
+                      window.print();
+                    }}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Certificate</span>
+                  </button>
+
+                  {pendingPrintContext.cert && (
+                    <button
+                      type="button"
+                      disabled={busyConfirmPendingPrint}
+                      onClick={() => void handleConfirmPendingPrintRelease()}
+                      className={`px-3.5 py-2 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                        didTriggerPendingPrint
+                          ? 'bg-emerald-700 hover:bg-emerald-800 ring-2 ring-emerald-500/30'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
+                    >
+                      {busyConfirmPendingPrint ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCheck className="w-3.5 h-3.5" />
+                      )}
+                      <span>Confirm Printed &amp; Release</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setPendingPrintTarget(null)}
+                    className="p-1.5 text-slate-400 hover:text-slate-900 cursor-pointer"
+                    aria-label="Close certificate print preview"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-auto p-4 bg-slate-100">
+                <CertificateCanvasEditor
+                  layout={pendingPrintContext.layout}
+                  municipality={pendingPrintContext.municipality}
+                  logoUrls={pendingPrintContext.logoUrls}
+                  coupleData={pendingPrintContext.coupleData}
+                  signatories={pendingPrintContext.signatories}
+                  issuedCert={pendingPrintContext.cert}
+                  footerQrDataUrl={qrMap[pendingPrintContext.verifyUrl] || ''}
+                  isSandboxCert={pendingPrintContext.isSandboxCert}
+                  readOnly={true}
+                  selectedBlockId={null}
+                  onSelectBlock={() => {}}
+                  onUpdateBlock={() => {}}
+                />
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Printable Official PMOC Attendance Sheet Modal for Scheduled Done Sessions */}
+      <PMOCAttendanceSheetModal
+        session={attendanceSheetSession}
+        onClose={() => setAttendanceSheetSession(null)}
+        municipalities={municipalities}
+        couples={couples}
+        counselors={counselors}
+        isSandboxMode={Boolean(attendanceSheetSession?.isSandbox || isEffectiveSandboxMode)}
+      />
 
       {/* Encoder-Only Post-Issuance Correction & Reissue Modal */}
       {correctingEntry && (() => {
