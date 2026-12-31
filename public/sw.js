@@ -1,12 +1,11 @@
 /* i-UPOD Progressive Web App Service Worker
- * Enables Android Chrome / Edge / Desktop PWA installation ("Install app")
- * while keeping all /api/ and Supabase traffic strictly network-only.
+ * Keeps the app natively installable / shortcut-ready in mobile & desktop browsers
+ * while keeping all /api/, Supabase, and manifest requests fresh.
  */
 
-const CACHE_VERSION = 'iupod-pwa-v1';
+const CACHE_VERSION = 'iupod-pwa-v2';
 const APP_SHELL_ASSETS = [
   '/',
-  '/manifest.webmanifest',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
   '/icons/icon-maskable-512x512.png',
@@ -45,13 +44,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept cross-origin requests (Supabase, Google Fonts, etc.) or live API routes
+  // Never intercept cross-origin requests (Supabase, Google Fonts, etc.), live API routes, SW, or manifest
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname === '/sw.js') return;
+  if (url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') return;
 
   // Navigation requests (HTML): Network-first so deployments update immediately,
-  // with cached app-shell fallback so Chrome's PWA installability check passes reliably.
+  // with cached app-shell fallback so mobile browsers' PWA readiness check always passes.
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -63,7 +62,14 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() =>
-          caches.match('/').then((cached) => cached || Response.error())
+          caches.match('/', { ignoreSearch: true }).then(
+            (cached) =>
+              cached ||
+              new Response(
+                '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>i-UPOD Offline</title></head><body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;"><h2>i-UPOD is offline</h2><p>Please check your internet connection and reload.</p></body></html>',
+                { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+              )
+          )
         )
     );
     return;
@@ -73,8 +79,7 @@ self.addEventListener('fetch', (event) => {
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||
-    url.pathname.startsWith('/maps/') ||
-    url.pathname === '/manifest.webmanifest'
+    url.pathname.startsWith('/maps/')
   ) {
     event.respondWith(
       caches.match(request).then((cached) => {

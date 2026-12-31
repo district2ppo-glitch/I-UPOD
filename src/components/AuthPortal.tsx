@@ -33,9 +33,7 @@ import {
   Calendar,
   Award,
   BarChart3,
-  Download,
 } from 'lucide-react';
-import { usePwaInstall } from '../hooks/usePwaInstall';
 import {
   clearSavedRecentCouple,
   loadSavedRecentCouple,
@@ -475,7 +473,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   } = useIUPOD();
 
   const prefersReduced = useReducedMotion();
-  const { canInstall, isDesktop, triggerInstall } = usePwaInstall();
 
   // Map-driven login prompt state
   const [activePrompt, setActivePrompt] = useState<PromptScopeMode>(null);
@@ -1305,22 +1302,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
-            {canInstall && (
-              <button
-                type="button"
-                onClick={() => void triggerInstall()}
-                className="px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50/90 hover:bg-sky-100 text-sky-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
-                title={
-                  isDesktop
-                    ? 'Install i-UPOD as a standalone Desktop App'
-                    : 'Install i-UPOD on Android Chrome'
-                }
-              >
-                <Download className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-                <span>{isDesktop ? 'Install Desktop App' : 'Install Phone App'}</span>
-              </button>
-            )}
-
             {publicDashboardConfig?.enabled &&
               publicDashboardConfig.showLoginButton &&
               onOpenPublicDashboard && (
