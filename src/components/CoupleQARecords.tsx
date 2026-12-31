@@ -42,6 +42,7 @@ import {
 } from '../utils/pmocUtils';
 import { formatDateMmDdYyyy, formatDateTimeMmDdYyyy } from '../utils/dateFormat';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   Award,
   CheckCircle2,
@@ -933,9 +934,23 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Page Header + Searchable Couple Selector */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      {/* Frozen Page Header + Searchable Couple Selector */}
+      <StickyTabHeader
+        mobileTitle={
+          selectedEntry
+            ? `${selectedEntry.couple.groomLabel} & ${selectedEntry.couple.brideLabel}`
+            : 'Couple Q&A Records'
+        }
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono-tabular font-bold text-emerald-800">
+            {finishedCouples.length}
+          </span>
+        }
+        expandLabel="Couple"
+        zIndexClass="z-[35]"
+      >
+      <div className="p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
@@ -1118,10 +1133,12 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
             </div>
           )}
         </div>
+      </div>
+      </StickyTabHeader>
 
-        {/* Selected Couple Summary Strip + Clickable Actual Printed Certificate Buttons */}
-        {selectedEntry && (
-          <div className="pt-3.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+      {/* Selected Couple Summary Strip + Clickable Actual Printed Certificate Buttons */}
+      {selectedEntry && (
+        <div className="bg-white border border-slate-200 rounded-2xl px-4 sm:px-5 py-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
                 <MapPin className="w-3.5 h-3.5 text-slate-400" />
@@ -1182,7 +1199,6 @@ export const CoupleQARecords: React.FC<CoupleQARecordsProps> = ({
             </div>
           </div>
         )}
-      </div>
 
       {/* Empty State when no couple in scope has finished start -> certificate print */}
       {!selectedEntry ? (

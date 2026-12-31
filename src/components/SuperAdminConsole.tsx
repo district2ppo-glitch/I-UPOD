@@ -12,6 +12,7 @@ import { Municipality, User, UserRole } from '../types';
 import { isSafeImageUrl, readAndCompressLogoFile } from '../utils/pmocUtils';
 import { formatBirthdayMonthDay, isStaffProfileComplete } from '../utils/birthdayUtils';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   ALL_PROVINCE_SCOPE,
   formatStaffScopeSummary,
@@ -835,12 +836,21 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
 
   return (
     <div className="space-y-5">
-      {/* Clean Page Header & Sub-Navigation */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      {/* Frozen Page Header & Sub-Navigation */}
+      <StickyTabHeader
+        mobileTitle="Municipalities & Staff"
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-mono-tabular font-bold text-slate-700">
+            {municipalities.length} LGUs
+          </span>
+        }
+        expandLabel="Sections"
+      >
+      <div className="p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           <div className="space-y-1">
-            <h1 className="text-xl font-bold text-slate-900">Municipalities &amp; Staff</h1>
-            <p className="text-xs text-slate-500 max-w-2xl">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900">Municipalities &amp; Staff</h1>
+            <p className="text-xs text-slate-500 max-w-2xl hidden md:block">
               Municipalities and staff accounts are managed independently—assign or reassign any Encoder, Supervisor, or Manager across one or multiple LGUs and Congressional Districts anytime.
             </p>
           </div>
@@ -932,6 +942,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ initialTab
           })}
         </div>
       </div>
+      </StickyTabHeader>
 
       {/* Dismissible Status Notice */}
       {notice && (

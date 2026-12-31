@@ -25,6 +25,7 @@ import {
 import { isCouplePart2Completed } from '../utils/certificateLayout';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { StickyTabHeader } from './StickyTabHeader';
 import { QrCodeBox } from './QrCodeBox';
 import {
   EMPTY_STRUCTURED_NAME,
@@ -540,13 +541,42 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Header Bar */}
+      <StickyTabHeader
+        mobileTitle="Couple Pending"
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-mono-tabular font-bold text-slate-700">
+            {scopedCouples.length}
+          </span>
+        }
+        mobileQuickActions={
+          canOperateActiveScope && !isViewOnly ? (
+            <button
+              type="button"
+              disabled={editableMunicipalities.length === 0}
+              onClick={() => {
+                setTargetMuniId(
+                  activeMunicipalityId !== 'all' && canOperateCouplesInMuni(activeMunicipalityId)
+                    ? activeMunicipalityId
+                    : editableMunicipalities[0]?.id || ''
+                );
+                setShowCreateForm((v) => !v);
+              }}
+              className="p-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg cursor-pointer disabled:opacity-40"
+              title="New Couple / Walk-In"
+              aria-label="New Couple or Walk-In"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          ) : undefined
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
             Couple Pending
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
             Share 1 QR code per couple, issue private Groom/Bride PINs for blind in-office Part 2 assessments, run Walk-In Kiosk Mode, and review private Counselor Comparison Reports.
           </p>
         </div>
@@ -621,6 +651,7 @@ export const CouplesAndResolver: React.FC<CouplesAndResolverProps> = ({
           )}
         </div>
       </div>
+      </StickyTabHeader>
 
       {isMunicipalAssistant && (
         <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 text-xs text-sky-900">

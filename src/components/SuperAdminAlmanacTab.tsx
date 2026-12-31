@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ILOILO_MUNICIPALITY_CATALOG } from '../data/iloiloPresets';
 import { useIUPOD } from '../context/IUPODContext';
 import { normalizeIloiloLguName } from './IloiloDistrictMap';
+import { StickyTabHeader } from './StickyTabHeader';
 import type { AlmanacCategory } from '../data/dailyAlmanacH1';
 import type { MunicipalAlmanacFact } from '../data/iloiloMunicipalityAlmanac';
 import {
@@ -275,15 +276,30 @@ export const SuperAdminAlmanacTab: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header & Municipality Selector + Supabase Sync Controls */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Header & Municipality Selector + Supabase Sync Controls */}
+      <StickyTabHeader
+        mobileTitle="Facts & Almanac"
+        mobileQuickActions={
+          <button
+            type="button"
+            onClick={handleSyncToSupabase}
+            disabled={syncingAlmanac}
+            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50"
+            title="Save to Supabase"
+            aria-label="Save Almanac to Supabase"
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+          </button>
+        }
+      >
+      <div className="p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
               <BookOpen className="w-5 h-5 text-sky-700" />
               <span>Facts &amp; Almanac (366-Day &amp; 43 Iloilo Municipalities)</span>
             </h1>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
               Stored in Supabase ({repoCounts.daily} daily facts · {repoCounts.municipal} municipal celebrations). Every date delivers at least 4 balanced facts with municipal celebrations pinned first.
               {almanacSyncedAt && (
                 <span className="ml-1.5 font-mono-tabular text-emerald-700 font-semibold">
@@ -348,26 +364,28 @@ export const SuperAdminAlmanacTab: React.FC = () => {
             </button>
           </div>
         </div>
+      </div>
+      </StickyTabHeader>
 
-        {syncNotice && (
-          <div
-            className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
-              syncNotice.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{syncNotice.text}</span>
-          </div>
-        )}
+      {syncNotice && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+            syncNotice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{syncNotice.text}</span>
+        </div>
+      )}
 
-        {/* Inline Add Fact to Selected Date (Persists Directly to Supabase) */}
-        {showAddForm && (
-          <form
-            onSubmit={handleAddFact}
-            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs"
-          >
+      {/* Inline Add Fact to Selected Date (Persists Directly to Supabase) */}
+      {showAddForm && (
+        <form
+          onSubmit={handleAddFact}
+          className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 text-xs shadow-2xs"
+        >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold text-slate-900">
                 Add New Fact for {selectedDatePretty} ({getMmdd(selectedDateObj)})
@@ -505,7 +523,6 @@ export const SuperAdminAlmanacTab: React.FC = () => {
             </div>
           </form>
         )}
-      </div>
 
       {/* Main Split: Month Calendar + Selected Date Facts */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

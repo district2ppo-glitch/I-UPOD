@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
 import { CustomReportsBuilderPanel } from './CustomReportsBuilderPanel';
+import { StickyTabHeader } from './StickyTabHeader';
 import { Building2, FileSpreadsheet, FileText, Loader2, MapPin, PenTool } from 'lucide-react';
 
 const FormBuilder = lazy(() =>
@@ -203,8 +204,18 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Section Switcher: Official Report, Custom Reports & Format Builder, and Form Builder (Super Admin) */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2.5 shadow-2xs">
+      {/* Frozen Section Switcher: Official Report, Custom Reports & Format Builder, and Form Builder (Super Admin) */}
+      <StickyTabHeader
+        mobileTitle={
+          activeSection === 'standard'
+            ? 'Official PMOC Report'
+            : activeSection === 'custom_builder'
+            ? 'Custom Reports'
+            : 'Form Builder'
+        }
+        expandLabel="Sections"
+      >
+      <div className="flex flex-wrap items-center justify-between gap-3 p-2.5">
         <div className="inline-flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -269,6 +280,7 @@ export const ConsolidatedReportsTab: React.FC<ConsolidatedReportsTabProps> = ({
             : 'Configure Part 1 & Part 2 questionnaire fields, logic, and report groupings'}
         </span>
       </div>
+      </StickyTabHeader>
 
       {activeSection === 'standard' ? (
         <OfficialPMOCReportModal

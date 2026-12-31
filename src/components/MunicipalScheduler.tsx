@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import { PMOCSession, SessionTrack } from '../types';
-import { getDefaultApplicantGuide } from '../lib/supabaseService';
 import { CounselorAssignmentBoard } from './CounselorMovingCards';
 import {
   DistrictScheduleCalendar,
@@ -18,6 +17,7 @@ import {
 import { getNoWorkWarningsForDate } from '../utils/calendarOpsUtils';
 import { formatDateMmDdYyyy } from '../utils/dateFormat';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   AlertCircle,
   AlertTriangle,
@@ -26,7 +26,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  FileEdit,
   Loader2,
   Plus,
   Save,
@@ -65,7 +64,6 @@ export const MunicipalScheduler: React.FC = () => {
     transferSessionDate,
     confirmSessionTransfer,
     declineSessionTransfer,
-    updateMunicipalityApplicantGuide,
   } = useIUPOD();
 
   const todayIso = getLocalTodayIso();
@@ -95,17 +93,6 @@ export const MunicipalScheduler: React.FC = () => {
   const [busyTransferSessionId, setBusyTransferSessionId] = useState<string | null>(null);
   const [busyApprovalSessionId, setBusyApprovalSessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
-  // Per-municipality Editable Applicant Post-Part-1 Instructions & What to Bring
-  const [showGuideEditor, setShowGuideEditor] = useState(false);
-  const [guideMuniId, setGuideMuniId] = useState(
-    activeMunicipalityId !== 'all' ? activeMunicipalityId : visibleMunicipalities[0]?.id || ''
-  );
-  const [guideOfficeAddress, setGuideOfficeAddress] = useState('');
-  const [guidePostPart1Text, setGuidePostPart1Text] = useState('');
-  const [guideWhatToBring, setGuideWhatToBring] = useState('');
-  const [savingGuide, setSavingGuide] = useState(false);
-  const [guideSavedMsg, setGuideSavedMsg] = useState<string | null>(null);
 
   const visibleMuniIdSet = useMemo(
     () => new Set(visibleMunicipalities.map((m) => m.id)),
@@ -167,26 +154,6 @@ export const MunicipalScheduler: React.FC = () => {
     supervisedDistricts,
     editableMunicipalities,
   ]);
-
-  const effectiveGuideMuniId =
-    activeMunicipalityId !== 'all'
-      ? activeMunicipalityId
-      : guideMuniId || visibleMunicipalities[0]?.id || '';
-
-  const guideMuni = useMemo(
-    () => municipalities.find((m) => m.id === effectiveGuideMuniId) || null,
-    [municipalities, effectiveGuideMuniId]
-  );
-
-  useEffect(() => {
-    if (!guideMuni) return;
-    const guide =
-      guideMuni.applicantGuide ||
-      getDefaultApplicantGuide(guideMuni.name, guideMuni.hallAddress);
-    setGuideOfficeAddress(guide.officeAddress || '');
-    setGuidePostPart1Text(guide.postPart1Instructions || '');
-    setGuideWhatToBring(guide.sessionWhatToBring || '');
-  }, [guideMuni]);
 
   // Pending new schedule proposals submitted by Assistant Encoders
   const pendingApprovalSessions = useMemo(() => {
@@ -520,23 +487,6 @@ export const MunicipalScheduler: React.FC = () => {
     });
   };
 
-  const handleSaveApplicantGuide = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!guideMuni) return;
-    setSavingGuide(true);
-    setGuideSavedMsg(null);
-    const res = await updateMunicipalityApplicantGuide(guideMuni.id, {
-      officeAddress: guideOfficeAddress,
-      postPart1Instructions: guidePostPart1Text,
-      sessionWhatToBring: guideWhatToBring,
-    });
-    setSavingGuide(false);
-    if (res.success) {
-      setGuideSavedMsg(`Saved applicant instructions for Municipality of ${guideMuni.name}.`);
-      setTimeout(() => setGuideSavedMsg(null), 3500);
-    }
-  };
-
   const canOperateActiveScope =
     activeMunicipalityId === 'all'
       ? editableMuniIdSet.size > 0
@@ -550,11 +500,36 @@ export const MunicipalScheduler: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Focused Header: Add Schedule + Applicant Instructions */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Header: Add Schedule + Applicant Instructions */}
+      <StickyTabHeader
+        mobileTitle="PMOC Schedules"
+        mobileQuickActions={
+          canCreateSchedule ? (
+            <button
+              type="button"
+              disabled={visibleMunicipalities.length === 0}
+              onClick={() => {
+                if (showCreate && !editingSessionId) {
+                  setShowCreate(false);
+                } else {
+                  resetFormFields('');
+                  setShowCreate(true);
+                }
+              }}
+              className="p-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg cursor-pointer disabled:opacity-40"
+              title="Add Schedule"
+              aria-label="Add PMOC Schedule"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          ) : undefined
+        }
+        zIndexClass="z-[32]"
+      >
+      <div className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">PMOC Schedules</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">PMOC Schedules</h1>
+          <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
             {isMunicipalAssistant
               ? 'Add PMOC schedules for your assigned municipality (submitted pending Municipal Encoder approval) or drag-and-drop approved schedules to request a date transfer.'
               : 'Add PMOC schedules, drag and drop to transfer dates, and view surrounding municipalities’ schedules as icons directly on each calendar date.'}
@@ -562,25 +537,6 @@ export const MunicipalScheduler: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {!isViewOnly && !isMunicipalAssistant && canOperateActiveScope && (
-            <button
-              type="button"
-              disabled={visibleMunicipalities.length === 0}
-              onClick={() => {
-                setGuideMuniId(
-                  activeMunicipalityId !== 'all'
-                    ? activeMunicipalityId
-                    : visibleMunicipalities[0]?.id || ''
-                );
-                setShowGuideEditor((v) => !v);
-              }}
-              className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
-            >
-              <FileEdit className="w-3.5 h-3.5 text-sky-700" />
-              <span>Applicant Instructions</span>
-            </button>
-          )}
-
           {canCreateSchedule && (
             <button
               type="button"
@@ -601,6 +557,7 @@ export const MunicipalScheduler: React.FC = () => {
           )}
         </div>
       </div>
+      </StickyTabHeader>
 
       {/* Automatic Sticky Reminder When Scoped Municipality Has < 1 Upcoming Approved PMOC Schedule */}
       {missingUpcomingScheduleMunis.length > 0 && (
@@ -885,122 +842,6 @@ export const MunicipalScheduler: React.FC = () => {
       )}
 
       {/* Editable Per-Municipality Applicant Instructions & What to Bring Panel */}
-      {showGuideEditor && guideMuni && !isViewOnly && !isMunicipalAssistant && (
-        <form
-          onSubmit={handleSaveApplicantGuide}
-          className="bg-white border-2 border-sky-200 rounded-xl p-5 space-y-4"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <FileEdit className="w-4 h-4 text-sky-700" />
-                <span>Applicant Post-Part-1 Instructions &amp; Session Reminders</span>
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Customize the exact office address, post-Part-1 requirements, and what-to-bring checklist that couples from <strong>{guideMuni.name}</strong> see on their phone.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowGuideEditor(false)}
-              className="text-slate-400 hover:text-slate-800 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {isSuperAdmin && activeMunicipalityId === 'all' && visibleMunicipalities.length > 1 && (
-            <div className="max-w-xs text-xs">
-              <label className="block font-semibold text-slate-700 mb-1">
-                Municipality to Edit
-              </label>
-              <select
-                value={effectiveGuideMuniId}
-                onChange={(e) => setGuideMuniId(e.target.value)}
-                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-              >
-                {editableMunicipalities.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Municipality of {m.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Municipal PMOC Office Address / Room
-              </label>
-              <input
-                type="text"
-                value={guideOfficeAddress}
-                onChange={(e) => setGuideOfficeAddress(e.target.value)}
-                placeholder="e.g., 2nd Floor, Municipal Population Office, Municipal Hall"
-                className="w-full p-2.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Message Shown Right After Part 1 (Requirements &amp; How to Take Part 2)
-              </label>
-              <textarea
-                rows={3}
-                value={guidePostPart1Text}
-                onChange={(e) => setGuidePostPart1Text(e.target.value)}
-                placeholder="Tell couples what documents/IDs to bring, office hours, and how Part 2 check-in works..."
-                className="w-full p-2.5 border border-slate-300 rounded-lg leading-relaxed"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                &ldquo;What to Bring&rdquo; Checklist (Shown on Couple&apos;s Phone Once Session Is Scheduled)
-              </label>
-              <textarea
-                rows={4}
-                value={guideWhatToBring}
-                onChange={(e) => setGuideWhatToBring(e.target.value)}
-                placeholder="• Valid government ID&#10;• Couple Code&#10;• Ballpen..."
-                className="w-full p-2.5 border border-slate-300 rounded-lg leading-relaxed"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            {guideSavedMsg ? (
-              <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
-                <Check className="w-4 h-4" />
-                <span>{guideSavedMsg}</span>
-              </span>
-            ) : (
-              <span className="text-[11px] text-slate-500">
-                Updates appear immediately on applicant phones for {guideMuni.name}.
-              </span>
-            )}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowGuideEditor(false)}
-                className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                Close
-              </button>
-              <button
-                type="submit"
-                disabled={savingGuide}
-                className="px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingGuide ? 'Saving...' : 'Save Instructions'}</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-
       {/* Add / Edit PMOC Schedule Form with Moving Counselor Cards */}
       {showCreate && canCreateSchedule && (
         <form

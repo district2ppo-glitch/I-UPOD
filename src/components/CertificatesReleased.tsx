@@ -32,6 +32,7 @@ import {
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
 import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   ScheduledDoneSessionItem,
   ScheduledDoneSessionsPanel,
@@ -896,15 +897,23 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
         </div>
       )}
 
-      {/* Header, 2-Section Switcher & KPI Strip */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Header & 2-Section Switcher */}
+      <StickyTabHeader
+        mobileTitle={activeSection === 'scheduled_done' ? 'Scheduled Done' : 'Certificates Released'}
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono-tabular font-bold text-emerald-800">
+            {activeSection === 'scheduled_done' ? scheduledDoneItems.length : metrics.total}
+          </span>
+        }
+        expandLabel="Sections"
+      >
+        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
               <FileBadge2 className="w-5 h-5 text-emerald-700" />
               <span>Certificates Released</span>
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
               {activeSection === 'certificates'
                 ? 'Immutable visual archive of printed Orientation (PMO) and Counseling (PMC) certificates. Each card retains the exact layout, logos, and wording printed on its release date.'
                 : 'Completed PMOC schedules transferred automatically from PMOC Hub after end of day (12:00 AM PH) once every enrolled couple is settled, with full attendee roster, attendance logs, and certificates.'}
@@ -956,8 +965,10 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
             </button>
           </div>
         </div>
+      </StickyTabHeader>
 
-        {activeSection === 'certificates' && (
+      {activeSection === 'certificates' && (
+        <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
             <div className="px-5 py-3">
               <p className="text-[11px] font-medium text-slate-500">Total Certificates Released</p>
@@ -984,8 +995,8 @@ export const CertificatesReleased: React.FC<CertificatesReleasedProps> = ({
               </p>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {activeSection === 'scheduled_done' ? (
         <ScheduledDoneSessionsPanel

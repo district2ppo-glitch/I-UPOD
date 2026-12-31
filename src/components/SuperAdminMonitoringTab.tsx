@@ -7,6 +7,7 @@ import {
   type SupabaseTableStorageMetric,
 } from '../lib/apiClient';
 import { formatDateTimeMmDdYyyy } from '../utils/dateFormat';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   Activity,
   AlertTriangle,
@@ -366,11 +367,26 @@ export const SuperAdminMonitoringTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      {/* Frozen Header Card */}
+      <StickyTabHeader
+        mobileTitle="Storage Monitoring"
+        mobileQuickActions={
+          <button
+            type="button"
+            disabled={refreshing || loading}
+            onClick={() => void loadStorageMetrics(true)}
+            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50"
+            title="Refresh Now"
+            aria-label="Refresh Storage Metrics"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
               <Activity className="w-4 h-4" />
             </div>
             <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
@@ -396,7 +412,7 @@ export const SuperAdminMonitoringTab: React.FC = () => {
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 hidden md:block">
             Live database disk footprint, per-table storage distribution, file bucket capacity, and
             sandbox vs. live data weight for project{' '}
             <code className="font-mono text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
@@ -428,6 +444,7 @@ export const SuperAdminMonitoringTab: React.FC = () => {
           </button>
         </div>
       </div>
+      </StickyTabHeader>
 
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">

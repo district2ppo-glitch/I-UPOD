@@ -836,7 +836,7 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
 
       {/* FROZEN STICKY HEADER: Month Title, Controls & Sun–Sat Day-of-Week Row */}
       <div
-        className={`sticky top-[59px] md:top-[67px] z-30 bg-white/95 backdrop-blur-md shadow-xs border-b border-slate-200 ${
+        className={`sticky top-[104px] md:top-[132px] z-20 bg-white/95 backdrop-blur-md shadow-xs border-b border-slate-200 ${
           monthAdvisories.length === 0 && (isAssistantRole && districtMunicipalities.length <= 1)
             ? 'rounded-t-xl'
             : ''

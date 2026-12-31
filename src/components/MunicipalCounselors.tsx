@@ -9,6 +9,7 @@ import {
 } from '../utils/counselorAccreditation';
 import { formatBirthdayMonthDay } from '../utils/birthdayUtils';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   Plus,
   Edit2,
@@ -224,12 +225,29 @@ export const MunicipalCounselors: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <StickyTabHeader
+        mobileTitle="Partner Counselors"
+        mobileQuickActions={
+          canManageCounselors ? (
+            <button
+              type="button"
+              disabled={visibleMunicipalities.length === 0}
+              onClick={openNew}
+              className="p-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg cursor-pointer disabled:opacity-40"
+              title="Appoint Partner Counselor"
+              aria-label="Appoint Partner Counselor"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          ) : undefined
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
             Partner Counselors Directory
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
             Appoint and maintain accredited PMOC counselors and track accreditation validity dates.
           </p>
         </div>
@@ -246,6 +264,7 @@ export const MunicipalCounselors: React.FC = () => {
           </button>
         )}
       </div>
+      </StickyTabHeader>
 
       {!canManageCounselors && (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-700">

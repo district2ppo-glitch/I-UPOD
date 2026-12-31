@@ -47,6 +47,7 @@ import {
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
 import { CorrectReissueCertificateModal } from './CorrectReissueCertificateModal';
 import { PMOCAttendanceSheetModal } from './PMOCAttendanceSheetModal';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   evaluateSessionArchiveStatus,
   getManilaTodayIso,
@@ -1598,15 +1599,34 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header & Compact Pipeline Summary */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200">
+      {/* Frozen Header Bar */}
+      <StickyTabHeader
+        mobileTitle="PMOC Hub"
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono-tabular font-bold text-emerald-800">
+            {readyToPrintAll.length} Print
+          </span>
+        }
+        mobileQuickActions={
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => refreshAll()}
+            className="p-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer disabled:opacity-60"
+            title="Refresh"
+            aria-label="Refresh PMOC Hub"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          </button>
+        }
+      >
+        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
               <ClipboardCheck className="w-5 h-5 text-emerald-700" />
               <span>PMOC Hub</span>
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
               Drag Part 2–completed couples onto a PMOC schedule, flip any schedule card to confirm morning Orientation &amp; mandatory afternoon Counseling (≤25), then print and transfer to Certificates Released.
             </p>
           </div>
@@ -1661,8 +1681,10 @@ export const PMOCHub: React.FC<PMOCHubProps> = ({
             )}
           </div>
         </div>
+      </StickyTabHeader>
 
-        {/* 4-Column Tabular Pipeline Strip */}
+      {/* 4-Column Tabular Pipeline Strip */}
+      <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
           <div className="px-5 py-3">
             <p className="text-[11px] font-medium text-slate-500">Part 2 Queue (Unscheduled)</p>

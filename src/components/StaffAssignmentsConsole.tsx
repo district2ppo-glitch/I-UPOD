@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   getUserAssignedDistricts,
   getUserAssignedMunicipalityIds,
@@ -323,11 +324,19 @@ export const StaffAssignmentsConsole: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Page Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Page Header */}
+      <StickyTabHeader
+        mobileTitle="Staff Assignments"
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-mono-tabular font-bold text-slate-700">
+            {activeTempCount} Temp
+          </span>
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Staff Assignments &amp; Delegation</h1>
-          <p className="text-xs text-slate-500 mt-0.5 max-w-3xl">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">Staff Assignments &amp; Delegation</h1>
+          <p className="text-xs text-slate-500 mt-0.5 max-w-3xl hidden md:block">
             {showManagerSection && showSupervisorSection
               ? 'Manage District Supervisor assignments, fill vacant Congressional Districts with Temporary Supervisors, temporarily assign Encoders across municipalities, and lend counselors inside your supervised district.'
               : showManagerSection
@@ -382,6 +391,7 @@ export const StaffAssignmentsConsole: React.FC = () => {
           )}
         </div>
       </div>
+      </StickyTabHeader>
 
       {/* Inline Feedback Notice */}
       {notice && (

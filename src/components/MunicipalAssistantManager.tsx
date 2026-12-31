@@ -7,6 +7,7 @@ import { isMunicipalityResidencyRequired } from '../utils/residencyPolicy';
 import { getBarangaysForIloiloMunicipality } from '../data/phAddressData';
 import { resolveIloiloBarangayUrbanRural } from '../utils/urbanRuralUtils';
 import { DateInputMmDdYyyy } from './DateInputMmDdYyyy';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   KeyRound,
   UserPlus,
@@ -50,6 +51,11 @@ export const MunicipalAssistantManager: React.FC = () => {
     resetEncoderPassword,
     updateMunicipalityApplicantGuide,
   } = useIUPOD();
+
+  // Sub-tab switcher inside Municipal Settings
+  const [activeSubTab, setActiveSubTab] = useState<
+    'office_guide' | 'urban_rural' | 'assistants'
+  >('office_guide');
 
   // Barangay Urban / Rural popup state
   const [showUrbanRuralModal, setShowUrbanRuralModal] = useState(false);
@@ -271,25 +277,211 @@ export const MunicipalAssistantManager: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-            <SlidersHorizontal className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">
-              Municipal Settings ({muniName})
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Configure your municipality&apos;s Barangay Urban / Rural list, Post-Part 1 Office Guide, and Assistant Encoder sub-accounts under <strong>{currentUser.name}</strong>.
-            </p>
+      {/* Frozen Page Header + Sub-Tab Navigation */}
+      <StickyTabHeader
+        mobileTitle={`Settings · ${muniName}`}
+        expandLabel="Sections"
+      >
+      <div className="p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900">
+                Municipal Settings ({muniName})
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
+                Manage your Post-Part 1 Office Guide &amp; Applicant Instructions, Barangay Urban / Rural list, and Assistant Encoder sub-accounts under <strong>{currentUser.name}</strong>.
+              </p>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* SECTION 1: Barangay Urban / Rural Classification Card */}
-      {activeMunicipality && (
+        {/* Municipal Settings Sub-Tabs */}
+        <div
+          role="tablist"
+          aria-label="Municipal Settings sections"
+          className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl w-full sm:w-fit"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'office_guide'}
+            onClick={() => setActiveSubTab('office_guide')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'office_guide'
+                ? 'bg-sky-700 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Office Guide &amp; Instructions</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'urban_rural'}
+            onClick={() => setActiveSubTab('urban_rural')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'urban_rural'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Barangay Urban / Rural</span>
+            {urbanRuralStats.total > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none ${
+                  activeSubTab === 'urban_rural'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {urbanRuralStats.total}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'assistants'}
+            onClick={() => setActiveSubTab('assistants')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'assistants'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            <span>Assistant Encoders</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold leading-none ${
+                activeSubTab === 'assistants'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {assistants.length}
+            </span>
+          </button>
+        </div>
+      </div>
+      </StickyTabHeader>
+
+      {/* SUB-TAB 1: Post-Part 1 Office Guide & Applicant Instructions (Copied exact Schedules setup) */}
+      {activeSubTab === 'office_guide' && activeMunicipality && (
+        <form
+          onSubmit={handleSaveOfficeGuide}
+          className="bg-white border-2 border-sky-200 rounded-xl p-5 space-y-4 shadow-2xs"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <FileText className="w-4 h-4 text-sky-700" />
+                <span>Applicant Post-Part-1 Instructions &amp; Session Reminders</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Customize the exact office address, post-Part-1 requirements, and what-to-bring checklist that couples from <strong>{activeMunicipality.name}</strong> see on their phone.
+              </p>
+            </div>
+
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 self-start ${
+                residencyRequired
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-slate-100 border-slate-200 text-slate-600'
+              }`}
+              title="Part 1 Residency Requirement is managed by the Provincial Super Admin"
+            >
+              Residency Rule: {residencyRequired ? 'Strict ON (≥1 Resident)' : 'OFF (Open)'} · Super Admin
+            </span>
+          </div>
+
+          {guideNotice && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                guideNotice.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {guideNotice.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span>{guideNotice.text}</span>
+            </div>
+          )}
+
+          <div className="space-y-3.5 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Municipal PMOC Office Address / Room
+              </label>
+              <input
+                type="text"
+                value={guideOfficeAddress}
+                onChange={(e) => setGuideOfficeAddress(e.target.value)}
+                placeholder="e.g., 2nd Floor, Municipal Population Office, Municipal Hall"
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Message Shown Right After Part 1 (Requirements &amp; How to Take Part 2)
+              </label>
+              <textarea
+                rows={3}
+                value={guidePostPart1Text}
+                onChange={(e) => setGuidePostPart1Text(e.target.value)}
+                placeholder="Tell couples what documents/IDs to bring, office hours, and how Part 2 check-in works..."
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white leading-relaxed"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                &ldquo;What to Bring&rdquo; Checklist (Shown on Couple&apos;s Phone Once Session Is Scheduled)
+              </label>
+              <textarea
+                rows={4}
+                value={guideWhatToBring}
+                onChange={(e) => setGuideWhatToBring(e.target.value)}
+                placeholder="• Valid government ID&#10;• Couple Code&#10;• Ballpen..."
+                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white leading-relaxed"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+            <span className="text-[11px] text-slate-500">
+              Updates appear immediately on applicant phones for {activeMunicipality.name}.
+            </span>
+            <button
+              type="submit"
+              disabled={savingGuide}
+              className="px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {savingGuide ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>{savingGuide ? 'Saving...' : 'Save Instructions'}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* SUB-TAB 2: Barangay Urban / Rural Classification Card */}
+      {activeSubTab === 'urban_rural' && activeMunicipality && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -332,111 +524,8 @@ export const MunicipalAssistantManager: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 2: Post-Part 1 Office Guide & Applicant Instructions */}
-      {activeMunicipality && (
-        <form
-          onSubmit={handleSaveOfficeGuide}
-          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <FileText className="w-4 h-4 text-teal-700" />
-                <span>Post-Part 1 Office Guide &amp; Applicant Instructions</span>
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Shown to applicants immediately after completing Part 1 so they know where to visit and what to bring for Part 2 and their PMOC session.
-              </p>
-            </div>
-
-            <span
-              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 ${
-                residencyRequired
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-slate-100 border-slate-200 text-slate-600'
-              }`}
-              title="Part 1 Residency Requirement is managed by the Provincial Super Admin"
-            >
-              Residency Rule: {residencyRequired ? 'Strict ON (≥1 Resident)' : 'OFF (Open)'} · Super Admin
-            </span>
-          </div>
-
-          {guideNotice && (
-            <div
-              className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-                guideNotice.type === 'ok'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
-              }`}
-            >
-              {guideNotice.type === 'ok' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              )}
-              <span>{guideNotice.text}</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-700">
-                Municipal Population Office Address / Room
-              </label>
-              <input
-                type="text"
-                value={guideOfficeAddress}
-                onChange={(e) => setGuideOfficeAddress(e.target.value)}
-                placeholder={`e.g., Population Office, ${activeMunicipality.name} Municipal Hall`}
-                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-700">
-                What to Bring on Schedule Day
-              </label>
-              <input
-                type="text"
-                value={guideWhatToBring}
-                onChange={(e) => setGuideWhatToBring(e.target.value)}
-                placeholder="e.g., Valid IDs, CENOMAR, Marriage License application slip, ballpen"
-                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
-              />
-            </div>
-
-            <div className="md:col-span-2 space-y-1.5">
-              <label className="block font-semibold text-slate-700">
-                Step-by-Step Instructions After Answering Part 1
-              </label>
-              <textarea
-                rows={3}
-                value={guidePostPart1Text}
-                onChange={(e) => setGuidePostPart1Text(e.target.value)}
-                placeholder="Tell couples how to visit your office to receive their 4-digit Part 2 PIN and schedule..."
-                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white leading-relaxed"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={savingGuide}
-              className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {savingGuide ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
-              )}
-              <span>{savingGuide ? 'Saving Guide...' : 'Save Office Guide'}</span>
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* SECTION 3: Assistant Encoders & Password Vault */}
+      {/* SUB-TAB 3: Assistant Encoders & Password Vault */}
+      {activeSubTab === 'assistants' && (
       <div className="space-y-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -866,6 +955,7 @@ export const MunicipalAssistantManager: React.FC = () => {
         </div>
       </div>
       </div>
+      )}
 
       {showUrbanRuralModal && activeMunicipality && (
         <Suspense fallback={null}>

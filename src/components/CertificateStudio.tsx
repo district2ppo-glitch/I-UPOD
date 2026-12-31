@@ -39,6 +39,7 @@ import {
 } from '../utils/certificateLayout';
 import { evaluateAccreditationStatus } from '../utils/counselorAccreditation';
 import { CertificateCanvasEditor } from './CertificateCanvasEditor';
+import { StickyTabHeader } from './StickyTabHeader';
 import { ReportTemplateStudio } from './ReportTemplateStudio';
 import {
   Upload,
@@ -1189,15 +1190,36 @@ const CertificateStudioInner: React.FC<CertificateStudioProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Studio Header Bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Frozen Top Studio Header Bar */}
+      <StickyTabHeader
+        mobileTitle={isSuperAdminViewer ? 'Certificates Viewer' : 'Certificate Studio'}
+        mobileQuickActions={
+          canDesignCertificate ? (
+            <button
+              type="button"
+              onClick={handleSaveDesign}
+              disabled={designSaving}
+              className="p-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg cursor-pointer disabled:opacity-50"
+              title="Save Template"
+              aria-label="Save Certificate Template"
+            >
+              {designSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+            </button>
+          ) : undefined
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
             {isSuperAdminViewer
               ? 'Municipal Certificates Viewer'
               : 'Certificate Designer & Issuance Studio'}
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5 hidden md:block">
             {isSuperAdminViewer
               ? 'Inspect each municipality’s current Orientation (PMO) and Counseling (PMC) certificates with registered couples. Layout editing is exclusive to Municipal Encoders.'
               : 'Adjust paper size and orientation, drag & resize any text box, upload up to 3 logos, auto-compute bride & groom age and address, and assign accredited counselors.'}
@@ -1328,6 +1350,7 @@ const CertificateStudioInner: React.FC<CertificateStudioProps> = ({
           )}
         </div>
       </div>
+      </StickyTabHeader>
 
       {/* Certificate Track Switcher + Template vs Couple Tweak Scope + Attendance/Counselor Gates */}
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">

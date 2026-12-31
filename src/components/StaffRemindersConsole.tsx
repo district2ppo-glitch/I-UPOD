@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
+import { StickyTabHeader } from './StickyTabHeader';
 import {
   BannerNoticeScopeMode,
   BannerNoticeSeverity,
@@ -409,14 +410,22 @@ export const StaffRemindersConsole: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      {/* Frozen Page Header */}
+      <StickyTabHeader
+        mobileTitle="Reminders & Warnings"
+        mobileBadge={
+          <span className="px-1.5 py-0.5 rounded-full bg-red-50 border border-red-200 text-[10px] font-mono-tabular font-bold text-red-700">
+            {activeNotices.length} Active
+          </span>
+        }
+      >
+      <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
             <Megaphone className="w-5 h-5 text-red-700" />
             <span>Reminders &amp; Warnings Banner</span>
           </h1>
-          <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+          <p className="text-xs text-slate-600 mt-0.5 max-w-2xl hidden md:block">
             {isSupervisorOnly
               ? `Post red-highlighted reminders or warnings directly into the Facts & News ticker for your supervised district (${authorizedDistricts
                   .map((d) => d.replace(' Congressional District', ' District'))
@@ -437,6 +446,7 @@ export const StaffRemindersConsole: React.FC = () => {
           </span>
         </div>
       </div>
+      </StickyTabHeader>
 
       {/* Feedback Banner */}
       {feedback && (

@@ -111,7 +111,7 @@ const MUNICIPAL_ZOOM_PALETTE: MunicipalColorSwatch[] = [
   { fill: '#fcd34d', hover: '#f59e0b', selected: '#b45309', stroke: '#78350f' }, // Warm Ochre
 ];
 
-const MUNICIPAL_PALETTE_BY_PSGC: Record<string, MunicipalColorSwatch> = (() => {
+export const MUNICIPAL_PALETTE_BY_PSGC: Record<string, MunicipalColorSwatch> = (() => {
   const byDistrict = new Map<string, IloiloMapLgu[]>();
   for (const lgu of ILOILO_MAP_LGUS) {
     if (!lgu.isProvinceLgu) continue;
@@ -205,7 +205,7 @@ const DISTRICT_TO_DISTRICT_BORDER_PATH: string = (() => {
   return segs.join('');
 })();
 
-function blendHexWithBg(hex: string, bgHex: string, ratio: number): string {
+export function blendHexWithBg(hex: string, bgHex: string, ratio: number): string {
   const parse = (h: string): [number, number, number] => {
     const clean = h.replace('#', '');
     if (clean.length !== 6) return [226, 232, 240];
@@ -1117,7 +1117,13 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                   <path
                     d={muniPerimeterPath}
                     fill={
-                      activeBarangayMap.hasForestReserve ? `url(#${forestPatId})` : '#f8fafc'
+                      activeBarangayMap.hasForestReserve
+                        ? `url(#${forestPatId})`
+                        : blendHexWithBg(
+                            MUNICIPAL_PALETTE_BY_PSGC[selectedLguObj.psgc]?.fill || '#e0f2fe',
+                            '#ffffff',
+                            0.38
+                          )
                     }
                     stroke="none"
                   >
@@ -1129,6 +1135,37 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                   </path>
 
                   <g clipPath={`url(#${clipId})`}>
+                    {/* Layer 1: Seamless fill-bleed underlay (eliminates sub-pixel hairline gaps between barangays & perimeter slivers) */}
+                    <g className="pointer-events-none" aria-hidden="true">
+                      {activeBarangayMap.barangays.map((b) => {
+                        const stat = overlayHeatmap.byPsgc[b.psgc];
+                        const val = stat
+                          ? barangayHeatmapCountMode === 'partners'
+                            ? stat.partners
+                            : stat.uniqueCouples
+                          : 0;
+                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                        const baseZeroFill = blendHexWithBg(
+                          MUNICIPAL_PALETTE_BY_PSGC[selectedLguObj.psgc]?.fill || '#e0f2fe',
+                          '#ffffff',
+                          0.38
+                        );
+                        const fill = val === 0 ? baseZeroFill : swatch.fill;
+                        return (
+                          <path
+                            key={`ov-bleed-${b.psgc}`}
+                            d={b.path}
+                            fill={fill}
+                            stroke={fill}
+                            strokeWidth={brgyStroke * 2.4}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                        );
+                      })}
+                    </g>
+
+                    {/* Layer 2: Interactive barangay polygons with crisp non-scaling shared borders */}
                     {activeBarangayMap.barangays.map((b) => {
                       const stat = overlayHeatmap.byPsgc[b.psgc];
                       const val = stat
@@ -1137,12 +1174,43 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                           : stat.uniqueCouples
                         : 0;
                       const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                      const muniSwatch = MUNICIPAL_PALETTE_BY_PSGC[selectedLguObj.psgc];
+                      const baseZeroFill = blendHexWithBg(
+                        muniSwatch?.fill || '#e0f2fe',
+                        '#ffffff',
+                        0.38
+                      );
+                      const baseZeroHover = blendHexWithBg(
+                        muniSwatch?.hover || '#bae6fd',
+                        '#ffffff',
+                        0.55
+                      );
+                      const baseZeroStroke = blendHexWithBg(
+                        muniSwatch?.stroke || '#0284c7',
+                        '#ffffff',
+                        0.52
+                      );
                       const isBrgyHover = hoveredBarangayPsgc === b.psgc;
-                      const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
+                      const fill =
+                        val === 0
+                          ? isBrgyHover
+                            ? baseZeroHover
+                            : baseZeroFill
+                          : isBrgyHover
+                          ? swatch.hoverFill
+                          : swatch.fill;
+                      const stroke = val === 0 ? baseZeroStroke : swatch.stroke;
 
                       return (
-                        <g
+                        <path
                           key={b.psgc}
+                          d={b.path}
+                          fill={fill}
+                          stroke={stroke}
+                          strokeWidth={0.85}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
                           onClick={(e) => {
                             e.stopPropagation();
                           }}
@@ -1150,40 +1218,71 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                           onMouseLeave={() =>
                             setHoveredBarangayPsgc((cur) => (cur === b.psgc ? null : cur))
                           }
-                          style={{ cursor: 'pointer' }}
+                          style={{
+                            cursor: 'pointer',
+                            transition: 'fill 150ms ease',
+                          }}
                         >
                           <title>
                             {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
                               stat?.grooms || 0
                             } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
                           </title>
-                          <path
-                            d={b.path}
-                            fill={isBrgyHover ? swatch.hoverFill : swatch.fill}
-                            stroke={isBrgyHover ? '#0f172a' : swatch.stroke}
-                            strokeWidth={isBrgyHover ? brgyStroke * 2.2 : brgyStroke}
-                            strokeLinejoin="round"
-                          />
-                          {showBrgyLabel && (
-                            <text
-                              x={b.labelX}
-                              y={b.labelY}
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
-                              fontWeight={val > 0 || isBrgyHover ? 700 : 500}
-                              fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
-                              stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
-                              strokeWidth={brgyFont * 0.24}
-                              paintOrder="stroke"
-                              className="pointer-events-none"
-                            >
-                              {b.name}
-                            </text>
-                          )}
-                        </g>
+                        </path>
                       );
                     })}
+
+                    {/* Layer 3: Hovered barangay outline & crisp labels on top */}
+                    {hoveredBarangayPsgc && (() => {
+                      const hb = activeBarangayMap.barangays.find(
+                        (x) => x.psgc === hoveredBarangayPsgc
+                      );
+                      if (!hb) return null;
+                      return (
+                        <path
+                          d={hb.path}
+                          fill="none"
+                          stroke="#0f172a"
+                          strokeWidth={1.8}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                          className="pointer-events-none"
+                        />
+                      );
+                    })()}
+
+                    <g className="pointer-events-none">
+                      {activeBarangayMap.barangays.map((b) => {
+                        const stat = overlayHeatmap.byPsgc[b.psgc];
+                        const val = stat
+                          ? barangayHeatmapCountMode === 'partners'
+                            ? stat.partners
+                            : stat.uniqueCouples
+                          : 0;
+                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                        const isBrgyHover = hoveredBarangayPsgc === b.psgc;
+                        const showBrgyLabel = brgyCount <= 28 || val > 0 || isBrgyHover;
+                        if (!showBrgyLabel) return null;
+                        return (
+                          <text
+                            key={`ov-lbl-${b.psgc}`}
+                            x={b.labelX}
+                            y={b.labelY}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={isBrgyHover ? brgyFont * 1.15 : brgyFont}
+                            fontWeight={val > 0 || isBrgyHover ? 700 : 500}
+                            fill={swatch.tier >= 4 && !isBrgyHover ? '#ffffff' : '#0f172a'}
+                            stroke={swatch.tier >= 4 && !isBrgyHover ? '#0f3a60' : '#ffffff'}
+                            strokeWidth={brgyFont * 0.24}
+                            paintOrder="stroke"
+                          >
+                            {b.name}
+                          </text>
+                        );
+                      })}
+                    </g>
                   </g>
 
                   {/* Crisp 1:1 Municipal Outer Perimeter Outline */}
@@ -1191,8 +1290,10 @@ export const IloiloDistrictMap: React.FC<IloiloDistrictMapProps> = ({
                     d={muniPerimeterPath}
                     fill="none"
                     stroke="#0f172a"
-                    strokeWidth={brgyStroke * 1.9}
+                    strokeWidth={2}
                     strokeLinejoin="round"
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
                     className="pointer-events-none"
                   />
                 </g>

@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CoupleRecord, FormQuestionField, Municipality } from '../types';
 import { ILOILO_MAP_LGUS } from '../data/iloiloMapPaths';
-import { normalizeIloiloLguName } from './IloiloDistrictMap';
+import {
+  blendHexWithBg,
+  DISTRICT_PALETTES,
+  MUNICIPAL_PALETTE_BY_PSGC,
+  normalizeIloiloLguName,
+} from './IloiloDistrictMap';
 import {
   BarangayHeatCountMode,
   COOL_CHOROPLETH_LEGEND,
@@ -54,8 +59,15 @@ interface ViewBoxRect {
   h: number;
 }
 
+interface CameraTransform {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 5.5;
+const MAX_ZOOM = 5.0;
+const MAP_BG_HEX = '#eef6fb';
 
 function parseViewBox(vb?: string): ViewBoxRect {
   if (!vb) return { x: 0, y: 0, w: 100, h: 100 };
@@ -66,25 +78,51 @@ function parseViewBox(vb?: string): ViewBoxRect {
   return { x: parts[0], y: parts[1], w: Math.max(1, parts[2]), h: Math.max(1, parts[3]) };
 }
 
-function clampRectToBase(rect: ViewBoxRect, base: ViewBoxRect): ViewBoxRect {
-  const minW = base.w / MAX_ZOOM;
-  const minH = base.h / MAX_ZOOM;
-  const w = Math.max(minW, Math.min(base.w, rect.w));
-  const h = Math.max(minH, Math.min(base.h, rect.h));
-
-  // Allow slight 8% breathing margin around edges while zoomed in so edge barangays are easy to inspect
-  const padX = (base.w - w) > 0 ? base.w * 0.06 : 0;
-  const padY = (base.h - h) > 0 ? base.h * 0.06 : 0;
-  const minX = base.x - padX;
-  const maxX = base.x + base.w - w + padX;
-  const minY = base.y - padY;
-  const maxY = base.y + base.h - h + padY;
-
+function expandViewBoxWithPadding(rect: ViewBoxRect, padFraction = 0.09): ViewBoxRect {
+  const padX = rect.w * padFraction;
+  const padY = rect.h * padFraction;
   return {
-    x: Math.max(minX, Math.min(maxX, rect.x)),
-    y: Math.max(minY, Math.min(maxY, rect.y)),
-    w,
-    h,
+    x: rect.x - padX,
+    y: rect.y - padY,
+    w: rect.w + padX * 2,
+    h: rect.h + padY * 2,
+  };
+}
+
+function getPathBBox(d: string): ViewBoxRect | null {
+  const nums = d.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length < 4) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    const x = Number(nums[i]);
+    const y = Number(nums[i + 1]);
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+}
+
+function clampCamera(cam: CameraTransform, stageW: number, stageH: number): CameraTransform {
+  const scale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.scale));
+  if (scale <= 1.001 || stageW <= 0 || stageH <= 0) {
+    return { scale: 1, tx: 0, ty: 0 };
+  }
+  const marginX = stageW * 0.08;
+  const marginY = stageH * 0.08;
+  const minTx = stageW - stageW * scale - marginX;
+  const maxTx = marginX;
+  const minTy = stageH - stageH * scale - marginY;
+  const maxTy = marginY;
+  return {
+    scale,
+    tx: Math.max(minTx, Math.min(maxTx, cam.tx)),
+    ty: Math.max(minTy, Math.min(maxTy, cam.ty)),
   };
 }
 
@@ -108,6 +146,8 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
   const [pinnedPsgc, setPinnedPsgc] = useState<string | null>(null);
   const [brgySearch, setBrgySearch] = useState('');
   const [isDraggingMap, setIsDraggingMap] = useState(false);
+  // Display zoom rounded to 0.1x (updated only on meaningful step changes — zero 60fps React re-renders!)
+  const [displayZoom, setDisplayZoom] = useState<number>(1);
 
   const selectedYear = controlledYear !== undefined ? controlledYear : internalYear;
   const setSelectedYear = (y: 'all' | number) => {
@@ -135,7 +175,6 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
     );
     if (exact) return exact;
 
-    // Fallback: strip leading "Municipality of " / "City of " or punctuation differences
     const cleaned = norm
       .replace(/^(municipality|city)\s+of\s+/i, '')
       .replace(/\s+/g, '');
@@ -182,208 +221,288 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
     };
   }, [resolvedLgu]);
 
-  const baseBox = useMemo(() => parseViewBox(mapData?.viewBox), [mapData?.viewBox]);
-  const [viewBoxRect, setViewBoxRect] = useState<ViewBoxRect>(() => baseBox);
+  // Exact Login-map silhouette & padded cartographic viewBox so neighboring Iloilo LGUs frame the town naturally
+  const muniPerimeterPath = mapData?.municipalPath || resolvedLgu?.path || '';
+  const baseBox = useMemo(() => {
+    if (mapData?.viewBox) {
+      return expandViewBoxWithPadding(parseViewBox(mapData.viewBox), 0.08);
+    }
+    if (resolvedLgu?.path) {
+      const bb = getPathBBox(resolvedLgu.path);
+      if (bb) return expandViewBoxWithPadding(bb, 0.14);
+    }
+    return { x: 0, y: 0, w: 100, h: 100 };
+  }, [mapData?.viewBox, resolvedLgu?.path]);
 
-  // Smooth 60fps viewBox animation refs (target + live + rAF)
+  // Identify surrounding Iloilo municipalities that overlap the visible stage (same geographic context as Login map)
+  const surroundingLgus = useMemo(() => {
+    if (!resolvedLgu) return [];
+    const padX = baseBox.w * 1.1;
+    const padY = baseBox.h * 1.1;
+    const minX = baseBox.x - padX;
+    const maxX = baseBox.x + baseBox.w + padX;
+    const minY = baseBox.y - padY;
+    const maxY = baseBox.y + baseBox.h + padY;
+
+    return ILOILO_MAP_LGUS.filter((lgu) => {
+      if (lgu.psgc === resolvedLgu.psgc) return false;
+      const bb = getPathBBox(lgu.path);
+      if (!bb) return false;
+      return !(
+        bb.x + bb.w < minX ||
+        bb.x > maxX ||
+        bb.y + bb.h < minY ||
+        bb.y > maxY
+      );
+    }).map((lgu) => {
+      const isSameDistrict = lgu.isProvinceLgu && lgu.district === resolvedLgu.district;
+      const muniSwatch = MUNICIPAL_PALETTE_BY_PSGC[lgu.psgc];
+      const distPal = DISTRICT_PALETTES[lgu.district];
+      const rawFill = !lgu.isProvinceLgu
+        ? '#cbd5e1'
+        : isSameDistrict && muniSwatch
+        ? muniSwatch.fill
+        : distPal?.baseFill || '#e2e8f0';
+      const rawStroke = !lgu.isProvinceLgu
+        ? '#94a3b8'
+        : isSameDistrict && muniSwatch
+        ? muniSwatch.stroke
+        : distPal?.stroke || '#94a3b8';
+
+      return {
+        lgu,
+        isSameDistrict,
+        fill: blendHexWithBg(rawFill, MAP_BG_HEX, isSameDistrict ? 0.56 : 0.32),
+        stroke: blendHexWithBg(rawStroke, MAP_BG_HEX, isSameDistrict ? 0.58 : 0.35),
+      };
+    });
+  }, [resolvedLgu, baseBox]);
+
+  // Exact Login-map municipality color tokens so 0-count barangays match the vibrant Login map aesthetic
+  const activeMuniStyle = useMemo(() => {
+    const muniSwatch = resolvedLgu ? MUNICIPAL_PALETTE_BY_PSGC[resolvedLgu.psgc] : undefined;
+    const distPal = resolvedLgu ? DISTRICT_PALETTES[resolvedLgu.district] : undefined;
+    const baseFill = muniSwatch?.fill || distPal?.activeFill || '#bae6fd';
+    const baseHover = muniSwatch?.hover || distPal?.hoverFill || '#7dd3fc';
+    const baseStroke = muniSwatch?.stroke || distPal?.stroke || '#0284c7';
+    return {
+      zeroFill: blendHexWithBg(baseFill, '#ffffff', 0.42),
+      zeroHover: blendHexWithBg(baseHover, '#ffffff', 0.62),
+      zeroStroke: blendHexWithBg(baseStroke, '#ffffff', 0.52),
+      accentHex: baseStroke,
+    };
+  }, [resolvedLgu]);
+
+  // ============================================================================
+  // TRUE 60FPS GPU-COMPOSITED ZOOM & PAN ENGINE (Zero React Re-renders Per Frame)
+  // ============================================================================
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const currentRectRef = useRef<ViewBoxRect>(baseBox);
-  const targetRectRef = useRef<ViewBoxRect>(baseBox);
-  const animFrameRef = useRef<number | null>(null);
+
+  const curCamRef = useRef<CameraTransform>({ scale: 1, tx: 0, ty: 0 });
+  const tgtCamRef = useRef<CameraTransform>({ scale: 1, tx: 0, ty: 0 });
+  const rafRef = useRef<number | null>(null);
+  const lastReportedZoomRef = useRef<number>(1);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
     mode: 'none' | 'pan' | 'pinch';
     startClientX: number;
     startClientY: number;
-    startRect: ViewBoxRect;
+    startCam: CameraTransform;
     startDist: number;
-    startMidSvgX: number;
-    startMidSvgY: number;
+    startMidLocalX: number;
+    startMidLocalY: number;
     moved: boolean;
   }>({
     mode: 'none',
     startClientX: 0,
     startClientY: 0,
-    startRect: baseBox,
+    startCam: { scale: 1, tx: 0, ty: 0 },
     startDist: 1,
-    startMidSvgX: 0,
-    startMidSvgY: 0,
+    startMidLocalX: 0,
+    startMidLocalY: 0,
     moved: false,
   });
   const suppressNextClickRef = useRef(false);
 
-  // Reset zoom/pan cleanly whenever switching municipalities
-  useEffect(() => {
-    if (animFrameRef.current !== null) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
+  const applyTransformToDom = useCallback((cam: CameraTransform) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    if (cam.scale <= 1.001 && Math.abs(cam.tx) < 0.25 && Math.abs(cam.ty) < 0.25) {
+      stage.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
+      stage.style.willChange = 'auto';
+    } else {
+      stage.style.willChange = 'transform';
+      stage.style.transform = `translate3d(${cam.tx.toFixed(2)}px, ${cam.ty.toFixed(2)}px, 0px) scale(${cam.scale.toFixed(4)})`;
     }
-    currentRectRef.current = baseBox;
-    targetRectRef.current = baseBox;
-    setViewBoxRect(baseBox);
-  }, [baseBox]);
+    const rounded = Math.round(cam.scale * 10) / 10;
+    if (Math.abs(rounded - lastReportedZoomRef.current) >= 0.1) {
+      lastReportedZoomRef.current = rounded;
+      setDisplayZoom(rounded);
+    }
+  }, []);
+
+  const setCameraImmediate = useCallback(
+    (nextRaw: CameraTransform) => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const box = viewportRef.current?.getBoundingClientRect();
+      const clamped = clampCamera(nextRaw, box?.width || 0, box?.height || 0);
+      curCamRef.current = clamped;
+      tgtCamRef.current = clamped;
+      applyTransformToDom(clamped);
+    },
+    [applyTransformToDom]
+  );
+
+  const animateCameraTo = useCallback(
+    (nextRaw: CameraTransform) => {
+      const box = viewportRef.current?.getBoundingClientRect();
+      const clamped = clampCamera(nextRaw, box?.width || 0, box?.height || 0);
+      tgtCamRef.current = clamped;
+
+      if (rafRef.current !== null) return;
+      const tick = () => {
+        const cur = curCamRef.current;
+        const tgt = tgtCamRef.current;
+        // Smooth critically-damped lerp at 60fps
+        const factor = 0.22;
+        const nScale = cur.scale + (tgt.scale - cur.scale) * factor;
+        const nTx = cur.tx + (tgt.tx - cur.tx) * factor;
+        const nTy = cur.ty + (tgt.ty - cur.ty) * factor;
+
+        const done =
+          Math.abs(tgt.scale - nScale) < 0.002 &&
+          Math.abs(tgt.tx - nTx) < 0.35 &&
+          Math.abs(tgt.ty - nTy) < 0.35;
+
+        const next = done ? tgt : { scale: nScale, tx: nTx, ty: nTy };
+        curCamRef.current = next;
+        applyTransformToDom(next);
+
+        if (done) {
+          rafRef.current = null;
+          const finalRounded = Math.round(next.scale * 10) / 10;
+          if (finalRounded !== lastReportedZoomRef.current) {
+            lastReportedZoomRef.current = finalRounded;
+            setDisplayZoom(finalRounded);
+          }
+        } else {
+          rafRef.current = requestAnimationFrame(tick);
+        }
+      };
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [applyTransformToDom]
+  );
+
+  // Reset camera cleanly when switching municipality
+  useEffect(() => {
+    setCameraImmediate({ scale: 1, tx: 0, ty: 0 });
+    lastReportedZoomRef.current = 1;
+    setDisplayZoom(1);
+  }, [resolvedLgu?.psgc, setCameraImmediate]);
 
   useEffect(() => {
     return () => {
-      if (animFrameRef.current !== null) {
-        cancelAnimationFrame(animFrameRef.current);
-      }
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, []);
 
-  const animateToRect = useCallback(
-    (nextTargetRaw: ViewBoxRect) => {
-      const clamped = clampRectToBase(nextTargetRaw, baseBox);
-      targetRectRef.current = clamped;
-
-      if (animFrameRef.current !== null) return;
-      const step = () => {
-        const cur = currentRectRef.current;
-        const tgt = targetRectRef.current;
-        const lerp = 0.24;
-        const nx = cur.x + (tgt.x - cur.x) * lerp;
-        const ny = cur.y + (tgt.y - cur.y) * lerp;
-        const nw = cur.w + (tgt.w - cur.w) * lerp;
-        const nh = cur.h + (tgt.h - cur.h) * lerp;
-
-        const done =
-          Math.abs(tgt.x - nx) < baseBox.w * 0.0008 &&
-          Math.abs(tgt.y - ny) < baseBox.h * 0.0008 &&
-          Math.abs(tgt.w - nw) < baseBox.w * 0.0008 &&
-          Math.abs(tgt.h - nh) < baseBox.h * 0.0008;
-
-        const next = done ? tgt : { x: nx, y: ny, w: nw, h: nh };
-        currentRectRef.current = next;
-        setViewBoxRect(next);
-
-        if (done) {
-          animFrameRef.current = null;
-        } else {
-          animFrameRef.current = requestAnimationFrame(step);
-        }
-      };
-      animFrameRef.current = requestAnimationFrame(step);
+  const zoomAroundViewportPoint = useCallback(
+    (multiplier: number, localX?: number, localY?: number) => {
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0) return;
+      const cur = tgtCamRef.current;
+      const nextScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur.scale * multiplier));
+      const pivotX = localX !== undefined ? localX : box.width / 2;
+      const pivotY = localY !== undefined ? localY : box.height / 2;
+      const ratio = nextScale / cur.scale;
+      const nextTx = pivotX - (pivotX - cur.tx) * ratio;
+      const nextTy = pivotY - (pivotY - cur.ty) * ratio;
+      animateCameraTo({ scale: nextScale, tx: nextTx, ty: nextTy });
     },
-    [baseBox]
+    [animateCameraTo]
   );
 
-  const setImmediateRect = useCallback(
-    (nextRaw: ViewBoxRect) => {
-      if (animFrameRef.current !== null) {
-        cancelAnimationFrame(animFrameRef.current);
-        animFrameRef.current = null;
-      }
-      const clamped = clampRectToBase(nextRaw, baseBox);
-      currentRectRef.current = clamped;
-      targetRectRef.current = clamped;
-      setViewBoxRect(clamped);
-    },
-    [baseBox]
-  );
-
-  const zoomFactor = useMemo(() => {
-    if (viewBoxRect.w <= 0) return 1;
-    return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, baseBox.w / viewBoxRect.w));
-  }, [baseBox.w, viewBoxRect.w]);
-
-  const zoomAroundPoint = useCallback(
-    (factor: number, svgPoint?: { x: number; y: number }) => {
-      const cur = targetRectRef.current;
-      const curZoom = baseBox.w / Math.max(0.01, cur.w);
-      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, curZoom * factor));
-      const nextW = baseBox.w / nextZoom;
-      const nextH = baseBox.h / nextZoom;
-
-      const anchorX = svgPoint ? svgPoint.x : cur.x + cur.w / 2;
-      const anchorY = svgPoint ? svgPoint.y : cur.y + cur.h / 2;
-      const ratioX = (anchorX - cur.x) / cur.w;
-      const ratioY = (anchorY - cur.y) / cur.h;
-
-      animateToRect({
-        x: anchorX - ratioX * nextW,
-        y: anchorY - ratioY * nextH,
-        w: nextW,
-        h: nextH,
-      });
-    },
-    [baseBox, animateToRect]
-  );
-
+  // Smoothly pan & zoom directly onto any barangay's SVG centroid (used when clicking Top Barangays)
   const focusBarangayOnMap = useCallback(
-    (labelX: number, labelY: number) => {
-      const desiredZoom = Math.max(2.2, Math.min(3.2, zoomFactor));
-      const nextW = baseBox.w / desiredZoom;
-      const nextH = baseBox.h / desiredZoom;
-      animateToRect({
-        x: labelX - nextW / 2,
-        y: labelY - nextH / 2,
-        w: nextW,
-        h: nextH,
-      });
-    },
-    [baseBox, zoomFactor, animateToRect]
-  );
-
-  const clientToSvgPoint = useCallback(
-    (clientX: number, clientY: number, rect: ViewBoxRect): { x: number; y: number } => {
-      const svg = svgRef.current;
-      if (!svg) return { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
-      const box = svg.getBoundingClientRect();
-      if (box.width <= 0 || box.height <= 0) {
-        return { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
-      }
-      // Account for preserveAspectRatio="xMidYMid meet" letterboxing
-      const scale = Math.min(box.width / rect.w, box.height / rect.h);
-      const renderedW = rect.w * scale;
-      const renderedH = rect.h * scale;
+    (svgX: number, svgY: number) => {
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0) return;
+      const fitScale = Math.min(box.width / baseBox.w, box.height / baseBox.h);
+      const renderedW = baseBox.w * fitScale;
+      const renderedH = baseBox.h * fitScale;
       const offsetX = (box.width - renderedW) / 2;
       const offsetY = (box.height - renderedH) / 2;
 
-      return {
-        x: rect.x + (clientX - box.left - offsetX) / scale,
-        y: rect.y + (clientY - box.top - offsetY) / scale,
-      };
+      const stagePtX = offsetX + (svgX - baseBox.x) * fitScale;
+      const stagePtY = offsetY + (svgY - baseBox.y) * fitScale;
+      const targetZoom = Math.max(2.3, Math.min(3.2, tgtCamRef.current.scale));
+
+      animateCameraTo({
+        scale: targetZoom,
+        tx: box.width / 2 - stagePtX * targetZoom,
+        ty: box.height / 2 - stagePtY * targetZoom,
+      });
     },
-    []
+    [baseBox, animateCameraTo]
   );
 
   const handleWheelZoom = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+    (e: React.WheelEvent<HTMLDivElement>) => {
       if (!mapData) return;
-      // Only hijack scroll wheel when already zoomed in OR holding Ctrl/Meta, so normal page scrolling works naturally
       const isPinchWheel = e.ctrlKey || e.metaKey;
-      const isZoomed = zoomFactor > 1.03;
+      const isZoomed = curCamRef.current.scale > 1.03;
       if (!isPinchWheel && !isZoomed) return;
       e.preventDefault();
-      const pt = clientToSvgPoint(e.clientX, e.clientY, currentRectRef.current);
-      const dir = e.deltaY < 0 ? 1.22 : 1 / 1.22;
-      zoomAroundPoint(dir, pt);
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box) return;
+      const dir = e.deltaY < 0 ? 1.24 : 1 / 1.24;
+      zoomAroundViewportPoint(dir, e.clientX - box.left, e.clientY - box.top);
     },
-    [mapData, zoomFactor, clientToSvgPoint, zoomAroundPoint]
+    [mapData, zoomAroundViewportPoint]
+  );
+
+  const handleDoubleClickZoom = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!mapData) return;
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box) return;
+      if (curCamRef.current.scale > 2.4) {
+        animateCameraTo({ scale: 1, tx: 0, ty: 0 });
+      } else {
+        zoomAroundViewportPoint(1.85, e.clientX - box.left, e.clientY - box.top);
+      }
+    },
+    [mapData, animateCameraTo, zoomAroundViewportPoint]
   );
 
   const handlePointerDown = useCallback(
-    (e: React.PointerEvent<SVGSVGElement>) => {
+    (e: React.PointerEvent<HTMLDivElement>) => {
       if (!mapData) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box) return;
 
       if (activePointersRef.current.size === 2) {
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        const midX = (pts[0].x + pts[1].x) / 2;
-        const midY = (pts[0].y + pts[1].y) / 2;
-        const cur = currentRectRef.current;
-        const midSvg = clientToSvgPoint(midX, midY, cur);
+        const midX = (pts[0].x + pts[1].x) / 2 - box.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - box.top;
         gestureRef.current = {
           mode: 'pinch',
           startClientX: midX,
           startClientY: midY,
-          startRect: cur,
+          startCam: { ...curCamRef.current },
           startDist: Math.max(10, dist),
-          startMidSvgX: midSvg.x,
-          startMidSvgY: midSvg.y,
+          startMidLocalX: midX,
+          startMidLocalY: midY,
           moved: true,
         };
         setIsDraggingMap(true);
@@ -400,65 +519,49 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
           mode: 'pan',
           startClientX: e.clientX,
           startClientY: e.clientY,
-          startRect: currentRectRef.current,
+          startCam: { ...curCamRef.current },
           startDist: 1,
-          startMidSvgX: 0,
-          startMidSvgY: 0,
+          startMidLocalX: 0,
+          startMidLocalY: 0,
           moved: false,
         };
       }
     },
-    [mapData, clientToSvgPoint]
+    [mapData]
   );
 
   const handlePointerMove = useCallback(
-    (e: React.PointerEvent<SVGSVGElement>) => {
+    (e: React.PointerEvent<HTMLDivElement>) => {
       if (!activePointersRef.current.has(e.pointerId)) return;
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      const svg = svgRef.current;
-      if (!svg) return;
-      const box = svg.getBoundingClientRect();
-      if (box.width <= 0 || box.height <= 0) return;
+      const box = viewportRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0) return;
 
       if (activePointersRef.current.size === 2 && gestureRef.current.mode === 'pinch') {
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        const midX = (pts[0].x + pts[1].x) / 2;
-        const midY = (pts[0].y + pts[1].y) / 2;
+        const midX = (pts[0].x + pts[1].x) / 2 - box.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - box.top;
         const g = gestureRef.current;
-        const scaleChange = Math.max(0.25, Math.min(4, dist / g.startDist));
 
-        const nextW = Math.max(
-          baseBox.w / MAX_ZOOM,
-          Math.min(baseBox.w, g.startRect.w / scaleChange)
+        const nextScale = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, g.startCam.scale * (dist / g.startDist))
         );
-        const nextH = Math.max(
-          baseBox.h / MAX_ZOOM,
-          Math.min(baseBox.h, g.startRect.h / scaleChange)
-        );
-
-        const nextScale = Math.min(box.width / nextW, box.height / nextH);
-        const renderedW = nextW * nextScale;
-        const renderedH = nextH * nextScale;
-        const offsetX = (box.width - renderedW) / 2;
-        const offsetY = (box.height - renderedH) / 2;
-
-        const nextX = g.startMidSvgX - (midX - box.left - offsetX) / nextScale;
-        const nextY = g.startMidSvgY - (midY - box.top - offsetY) / nextScale;
-        setImmediateRect({ x: nextX, y: nextY, w: nextW, h: nextH });
+        const ratio = nextScale / g.startCam.scale;
+        const nextTx = midX - (g.startMidLocalX - g.startCam.tx) * ratio;
+        const nextTy = midY - (g.startMidLocalY - g.startCam.ty) * ratio;
+        setCameraImmediate({ scale: nextScale, tx: nextTx, ty: nextTy });
         return;
       }
 
       if (activePointersRef.current.size === 1 && gestureRef.current.mode === 'pan') {
         const g = gestureRef.current;
-        const dxPx = e.clientX - g.startClientX;
-        const dyPx = e.clientY - g.startClientY;
-
-        // Only initiate pan if zoomed in AND moved past tap threshold (5px)
-        const isZoomed = baseBox.w / Math.max(0.01, g.startRect.w) > 1.03;
-        if (!isZoomed) return;
-        if (!g.moved && Math.hypot(dxPx, dyPx) < 5) return;
+        if (g.startCam.scale <= 1.03) return;
+        const dx = e.clientX - g.startClientX;
+        const dy = e.clientY - g.startClientY;
+        if (!g.moved && Math.hypot(dx, dy) < 5) return;
 
         if (!g.moved) {
           g.moved = true;
@@ -470,19 +573,17 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
           }
         }
 
-        const scale = Math.min(box.width / g.startRect.w, box.height / g.startRect.h);
-        setImmediateRect({
-          x: g.startRect.x - dxPx / scale,
-          y: g.startRect.y - dyPx / scale,
-          w: g.startRect.w,
-          h: g.startRect.h,
+        setCameraImmediate({
+          scale: g.startCam.scale,
+          tx: g.startCam.tx + dx,
+          ty: g.startCam.ty + dy,
         });
       }
     },
-    [baseBox, setImmediateRect]
+    [setCameraImmediate]
   );
 
-  const handlePointerUpOrCancel = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerUpOrCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
     if (gestureRef.current.moved) {
       suppressNextClickRef.current = true;
@@ -518,7 +619,6 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
     selectedMonth,
   ]);
 
-  // Build dropdown years (always include current year + any years present in PMO-certified couples)
   const dropdownYears = useMemo(() => {
     const currentYear = new Date().getFullYear();
     const set = new Set<number>([currentYear, ...heatmap.availableYears]);
@@ -552,11 +652,9 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
     return (nonZero.length > 0 ? nonZero : sortedRanking).slice(0, 12);
   }, [sortedRanking, brgySearch, countMode]);
 
-  // Build a lookup of top barangay PSGC codes so dense municipalities stay clean at 1x zoom
   const topLabelPsgcSet = useMemo(() => {
     const set = new Set<string>();
-    const ranked = sortedRanking.slice(0, 12);
-    for (const item of ranked) {
+    for (const item of sortedRanking.slice(0, 12)) {
       if (item.partners > 0) set.add(item.psgc);
     }
     return set;
@@ -565,27 +663,42 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
   const activeInspectPsgc = hoveredPsgc || pinnedPsgc;
   const activeInspectStat = activeInspectPsgc ? heatmap.byPsgc[activeInspectPsgc] || null : null;
 
-  // Dynamic zoom-compensated SVG label font size & border stroke width (razor-sharp at all zoom levels)
+  // Dynamic zoom-compensated SVG typography & seamless bleed thickness
+  const span = Math.max(baseBox.w, baseBox.h);
   const labelFontSize = useMemo(() => {
-    const span = Math.max(baseBox.w, baseBox.h);
     const count = mapData?.barangays.length || 20;
-    const densityFactor = count > 60 ? 0.017 : count > 35 ? 0.021 : 0.026;
-    const baseSize = Math.max(0.85, Math.min(3.6, span * densityFactor));
-    return baseSize / Math.pow(zoomFactor, 0.72);
-  }, [baseBox, mapData?.barangays.length, zoomFactor]);
+    const densityFactor = count > 60 ? 0.0155 : count > 35 ? 0.0195 : 0.024;
+    const baseSize = Math.max(0.8, Math.min(3.4, span * densityFactor));
+    return baseSize / Math.pow(Math.max(1, displayZoom), 0.72);
+  }, [span, mapData?.barangays.length, displayZoom]);
 
-  const strokeWidthBase = useMemo(() => {
-    const span = Math.max(baseBox.w, baseBox.h);
-    const baseStroke = Math.max(0.12, Math.min(0.6, span * 0.0042));
-    return baseStroke / Math.pow(zoomFactor, 0.65);
-  }, [baseBox, zoomFactor]);
+  const bleedStrokeWidth = useMemo(() => {
+    return Math.max(0.28, Math.min(1.15, span * 0.0095));
+  }, [span]);
+
+  const neighborBleedWidth = useMemo(() => {
+    return Math.max(0.35, Math.min(1.3, span * 0.011));
+  }, [span]);
+
+  const forestPatternSize = useMemo(() => {
+    return Math.max(1.2, Math.min(4.2, span * 0.028));
+  }, [span]);
 
   if (!resolvedLgu) {
     return null;
   }
 
-  const effectiveViewBoxStr = `${viewBoxRect.x.toFixed(3)} ${viewBoxRect.y.toFixed(3)} ${viewBoxRect.w.toFixed(3)} ${viewBoxRect.h.toFixed(3)}`;
-  const isZoomedIn = zoomFactor > 1.04;
+  const baseViewBoxStr = `${baseBox.x.toFixed(2)} ${baseBox.y.toFixed(2)} ${baseBox.w.toFixed(2)} ${baseBox.h.toFixed(2)}`;
+  const isZoomedIn = displayZoom > 1.05;
+
+  const highlightedBarangayPolys = mapData
+    ? mapData.barangays.filter((b) => {
+        const isSearchMatch =
+          Boolean(brgySearch.trim()) &&
+          b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
+        return b.psgc === hoveredPsgc || b.psgc === pinnedPsgc || isSearchMatch;
+      })
+    : [];
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
@@ -593,12 +706,18 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
       <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+            <div
+              className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 shadow-2xs"
+              style={{ backgroundColor: activeMuniStyle.accentHex }}
+            >
               <Layers className="w-3.5 h-3.5" />
             </div>
             <h2 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight truncate">
               {resolvedLgu.name} Barangay Heat Map
             </h2>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+              {resolvedLgu.district}
+            </span>
             {mapData && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 font-mono-tabular">
                 {mapData.barangays.length} Barangays
@@ -611,13 +730,12 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
             )}
           </div>
           <p className="text-[11px] text-slate-500">
-            Current address distribution of PMO-certified couples across {resolvedLgu.name}. Use
-            pinch or zoom controls to inspect every barangay.
+            Seamless barangay map of {resolvedLgu.name} matching the Iloilo Login Map. Pinch,
+            double-tap, or use zoom controls to inspect every barangay.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* Yearly or Total Dropdown Selector */}
           <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-2.5 py-1.5">
             <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
             <select
@@ -638,7 +756,6 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
             </select>
           </div>
 
-          {/* Count Mode Toggle: Partners (Groom + Bride) vs Unique Couples */}
           <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
             <button
               type="button"
@@ -672,9 +789,31 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
           compact ? '' : 'lg:grid-cols-12'
         } divide-y ${compact ? '' : 'lg:divide-y-0 lg:divide-x'} divide-slate-200`}
       >
-        {/* Left / Primary: Interactive Zoomable Barangay SVG Choropleth Map */}
-        <div className={`${compact ? '' : 'lg:col-span-8'} flex flex-col bg-[#f3f8fc]`}>
-          <div className="relative flex-1 min-h-[340px] sm:min-h-[440px] lg:min-h-[500px] flex items-center justify-center p-2 sm:p-3 overflow-hidden">
+        {/* Left / Primary: Seamless Login-Style GPU-Composited Barangay Map */}
+        <div
+          className={`${compact ? '' : 'lg:col-span-8'} flex flex-col`}
+          style={{ backgroundColor: MAP_BG_HEX }}
+        >
+          <div
+            ref={viewportRef}
+            onWheel={handleWheelZoom}
+            onDoubleClick={handleDoubleClickZoom}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUpOrCancel}
+            onPointerCancel={handlePointerUpOrCancel}
+            className={`relative flex-1 min-h-[360px] sm:min-h-[450px] lg:min-h-[520px] flex items-center justify-center overflow-hidden ${
+              isZoomedIn
+                ? isDraggingMap
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : 'cursor-default'
+            }`}
+            style={{
+              contain: 'layout paint style',
+              touchAction: isZoomedIn ? 'none' : 'pinch-zoom pan-y',
+            }}
+          >
             {loadingMap ? (
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-teal-700" />
@@ -685,129 +824,279 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                 Barangay boundary map unavailable for {resolvedLgu.name}.
               </div>
             ) : (
-              <svg
-                ref={svgRef}
-                viewBox={effectiveViewBoxStr}
-                preserveAspectRatio="xMidYMid meet"
-                onWheel={handleWheelZoom}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUpOrCancel}
-                onPointerCancel={handlePointerUpOrCancel}
-                className={`w-full h-[360px] sm:h-[450px] lg:h-[510px] select-none block ${
-                  isZoomedIn
-                    ? isDraggingMap
-                      ? 'cursor-grabbing'
-                      : 'cursor-grab'
-                    : 'cursor-default'
-                }`}
-                style={{ touchAction: isZoomedIn ? 'none' : 'pinch-zoom pan-y' }}
-                role="img"
-                aria-label={`${resolvedLgu.name} Barangay Address Heat Map`}
+              <div
+                ref={stageRef}
+                className="w-full h-[360px] sm:h-[450px] lg:h-[520px]"
+                style={{
+                  transformOrigin: '0 0',
+                  backfaceVisibility: 'hidden',
+                }}
               >
-                {mapData.municipalPath && (
+                <svg
+                  ref={svgRef}
+                  viewBox={baseViewBoxStr}
+                  preserveAspectRatio="xMidYMid meet"
+                  shapeRendering="geometricPrecision"
+                  className="w-full h-full select-none block"
+                  style={{ overflow: 'visible' }}
+                  role="img"
+                  aria-label={`${resolvedLgu.name} Barangay Address Heat Map`}
+                >
                   <defs>
-                    <clipPath id={`brgy-card-clip-${mapData.psgc}`}>
-                      <path d={mapData.municipalPath} />
-                    </clipPath>
+                    {muniPerimeterPath && (
+                      <clipPath id={`brgy-card-clip-${mapData.psgc}`}>
+                        <path d={muniPerimeterPath} />
+                      </clipPath>
+                    )}
                     {mapData.hasForestReserve && (
                       <pattern
                         id={`brgy-card-forest-${mapData.psgc}`}
-                        width={strokeWidthBase * 7}
-                        height={strokeWidthBase * 7}
+                        width={forestPatternSize}
+                        height={forestPatternSize}
                         patternUnits="userSpaceOnUse"
                         patternTransform="rotate(45)"
                       >
                         <rect
-                          width={strokeWidthBase * 7}
-                          height={strokeWidthBase * 7}
+                          width={forestPatternSize}
+                          height={forestPatternSize}
                           fill="#dcfce7"
                         />
                         <line
                           x1="0"
                           y1="0"
                           x2="0"
-                          y2={strokeWidthBase * 7}
+                          y2={forestPatternSize}
                           stroke="#4ade80"
-                          strokeWidth={strokeWidthBase * 1.9}
+                          strokeWidth={forestPatternSize * 0.24}
                         />
                       </pattern>
                     )}
+                    <filter
+                      id={`brgy-muni-shadow-${mapData.psgc}`}
+                      x="-8%"
+                      y="-8%"
+                      width="116%"
+                      height="116%"
+                    >
+                      <feDropShadow
+                        dx="0"
+                        dy="0.4"
+                        stdDeviation="0.9"
+                        floodColor="#0f172a"
+                        floodOpacity="0.16"
+                      />
+                    </filter>
                   </defs>
-                )}
 
-                {/* 1:1 Municipal Base Silhouette (shows hatched Forest Reserve / Watershed in uncovered upland areas) */}
-                {mapData.municipalPath && (
-                  <path
-                    d={mapData.municipalPath}
-                    fill={
-                      mapData.hasForestReserve
-                        ? `url(#brgy-card-forest-${mapData.psgc})`
-                        : '#f8fafc'
-                    }
-                    stroke="none"
-                  >
-                    {mapData.hasForestReserve && (
-                      <title>{mapData.forestReserveLabel || 'Forest Reserve / Watershed'}</title>
-                    )}
-                  </path>
-                )}
-
-                <g
-                  clipPath={
-                    mapData.municipalPath ? `url(#brgy-card-clip-${mapData.psgc})` : undefined
-                  }
-                >
-                  {mapData.barangays.map((b) => {
-                    const stat = heatmap.byPsgc[b.psgc];
-                    const val = stat
-                      ? countMode === 'partners'
-                        ? stat.partners
-                        : stat.uniqueCouples
-                      : 0;
-                    const swatch = getCoolChoroplethSwatch(val, maxMetric);
-                    const isHovered = hoveredPsgc === b.psgc;
-                    const isPinned = pinnedPsgc === b.psgc;
-                    const isSearchMatch =
-                      Boolean(brgySearch.trim()) &&
-                      b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
-                    const isHighlighted = isHovered || isPinned || isSearchMatch;
-
-                    // Progressive label reveal: clean overview at 1x, reveal all labels as user zooms in
-                    const showLabel =
-                      isHighlighted ||
-                      zoomFactor >= 1.55 ||
-                      mapData.barangays.length <= 24 ||
-                      (mapData.barangays.length <= 42 && val > 0) ||
-                      topLabelPsgcSet.has(b.psgc);
-
-                    return (
-                      <g
-                        key={b.psgc}
-                        onMouseEnter={() => setHoveredPsgc(b.psgc)}
-                        onMouseLeave={() =>
-                          setHoveredPsgc((cur) => (cur === b.psgc ? null : cur))
-                        }
-                        onClick={() => {
-                          if (suppressNextClickRef.current) return;
-                          setPinnedPsgc((cur) => (cur === b.psgc ? null : b.psgc));
-                        }}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <title>
-                          {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
-                            stat?.grooms || 0
-                          } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
-                        </title>
+                  {/* Surrounding Iloilo Neighboring Municipalities (exact Login Map zoomed geographic context) */}
+                  {surroundingLgus.length > 0 && (
+                    <g className="pointer-events-none" aria-hidden="true">
+                      {/* Neighbor seamless bleed layer */}
+                      {surroundingLgus.map(({ lgu, fill }) => (
                         <path
-                          d={b.path}
-                          fill={isHighlighted ? swatch.hoverFill : swatch.fill}
-                          stroke={isHighlighted ? '#0f172a' : swatch.stroke}
-                          strokeWidth={isHighlighted ? strokeWidthBase * 2.2 : strokeWidthBase}
+                          key={`nbr-bleed-${lgu.psgc}`}
+                          d={lgu.path}
+                          fill={fill}
+                          stroke={fill}
+                          strokeWidth={neighborBleedWidth}
                           strokeLinejoin="round"
+                          strokeLinecap="round"
                         />
-                        {showLabel && (
+                      ))}
+                      {/* Neighbor crisp shared borders */}
+                      {surroundingLgus.map(({ lgu, fill, stroke }) => (
+                        <path
+                          key={`nbr-${lgu.psgc}`}
+                          d={lgu.path}
+                          fill={fill}
+                          stroke={stroke}
+                          strokeWidth={0.9}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ))}
+                      {/* Subtle neighbor town names */}
+                      {surroundingLgus.map(({ lgu, isSameDistrict }) => (
+                        <text
+                          key={`nbr-lbl-${lgu.psgc}`}
+                          x={lgu.labelX}
+                          y={lgu.labelY}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize={labelFontSize * 1.1}
+                          fontWeight={600}
+                          fill={isSameDistrict ? '#475569' : '#64748b'}
+                          fillOpacity={0.72}
+                          stroke="#ffffff"
+                          strokeOpacity={0.65}
+                          strokeWidth={labelFontSize * 0.24}
+                          paintOrder="stroke"
+                        >
+                          {lgu.name.replace(/^City of /, '')}
+                        </text>
+                      ))}
+                    </g>
+                  )}
+
+                  {/* 1:1 Login-Map Municipal Base Silhouette (subtle elevation shadow + Forest Reserve hatch when applicable) */}
+                  {muniPerimeterPath && (
+                    <path
+                      d={muniPerimeterPath}
+                      fill={
+                        mapData.hasForestReserve
+                          ? `url(#brgy-card-forest-${mapData.psgc})`
+                          : activeMuniStyle.zeroFill
+                      }
+                      stroke="none"
+                      filter={`url(#brgy-muni-shadow-${mapData.psgc})`}
+                    >
+                      {mapData.hasForestReserve && (
+                        <title>
+                          {mapData.forestReserveLabel || 'Forest Reserve / Watershed'}
+                        </title>
+                      )}
+                    </path>
+                  )}
+
+                  {/* Seamless 3-Layer Barangay Choropleth strictly clipped to 1:1 Login-Map Municipal Perimeter */}
+                  <g
+                    clipPath={
+                      muniPerimeterPath ? `url(#brgy-card-clip-${mapData.psgc})` : undefined
+                    }
+                  >
+                    {/* Layer 1: Seamless Fill-Bleed Underlay — eliminates 100% of sub-pixel gaps between barangays & perimeter slivers */}
+                    <g className="pointer-events-none" aria-hidden="true">
+                      {mapData.barangays.map((b) => {
+                        const stat = heatmap.byPsgc[b.psgc];
+                        const val = stat
+                          ? countMode === 'partners'
+                            ? stat.partners
+                            : stat.uniqueCouples
+                          : 0;
+                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                        const fill = val === 0 ? activeMuniStyle.zeroFill : swatch.fill;
+                        return (
+                          <path
+                            key={`bleed-${b.psgc}`}
+                            d={b.path}
+                            fill={fill}
+                            stroke={fill}
+                            strokeWidth={bleedStrokeWidth}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                        );
+                      })}
+                    </g>
+
+                    {/* Layer 2: Interactive Barangay Polygons with crisp non-scaling shared borders */}
+                    <g>
+                      {mapData.barangays.map((b) => {
+                        const stat = heatmap.byPsgc[b.psgc];
+                        const val = stat
+                          ? countMode === 'partners'
+                            ? stat.partners
+                            : stat.uniqueCouples
+                          : 0;
+                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                        const isHovered = hoveredPsgc === b.psgc;
+                        const isPinned = pinnedPsgc === b.psgc;
+                        const isSearchMatch =
+                          Boolean(brgySearch.trim()) &&
+                          b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
+                        const isHighlighted = isHovered || isPinned || isSearchMatch;
+
+                        const fill =
+                          val === 0
+                            ? isHighlighted
+                              ? activeMuniStyle.zeroHover
+                              : activeMuniStyle.zeroFill
+                            : isHighlighted
+                            ? swatch.hoverFill
+                            : swatch.fill;
+                        const stroke = val === 0 ? activeMuniStyle.zeroStroke : swatch.stroke;
+
+                        return (
+                          <path
+                            key={b.psgc}
+                            d={b.path}
+                            fill={fill}
+                            stroke={stroke}
+                            strokeWidth={0.9}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                            vectorEffect="non-scaling-stroke"
+                            onMouseEnter={() => setHoveredPsgc(b.psgc)}
+                            onMouseLeave={() =>
+                              setHoveredPsgc((cur) => (cur === b.psgc ? null : cur))
+                            }
+                            onClick={() => {
+                              if (suppressNextClickRef.current) return;
+                              setPinnedPsgc((cur) => (cur === b.psgc ? null : b.psgc));
+                            }}
+                            style={{
+                              cursor: 'pointer',
+                              transition: 'fill 150ms ease, stroke 150ms ease',
+                            }}
+                          >
+                            <title>
+                              {`Brgy. ${b.name}: ${stat?.partners || 0} partners (${
+                                stat?.grooms || 0
+                              } G, ${stat?.brides || 0} B) · ${stat?.uniqueCouples || 0} couples`}
+                            </title>
+                          </path>
+                        );
+                      })}
+                    </g>
+
+                    {/* Layer 2b: Highlighted / Hovered / Pinned Barangay Crisp Outline on top (never clipped by neighbors) */}
+                    {highlightedBarangayPolys.length > 0 && (
+                      <g className="pointer-events-none">
+                        {highlightedBarangayPolys.map((b) => (
+                          <path
+                            key={`hi-${b.psgc}`}
+                            d={b.path}
+                            fill="none"
+                            stroke="#0f172a"
+                            strokeWidth={1.9}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))}
+                      </g>
+                    )}
+
+                    {/* Layer 3: Crisp Zoom-Adaptive Barangay Labels */}
+                    <g className="pointer-events-none">
+                      {mapData.barangays.map((b) => {
+                        const stat = heatmap.byPsgc[b.psgc];
+                        const val = stat
+                          ? countMode === 'partners'
+                            ? stat.partners
+                            : stat.uniqueCouples
+                          : 0;
+                        const swatch = getCoolChoroplethSwatch(val, maxMetric);
+                        const isHovered = hoveredPsgc === b.psgc;
+                        const isPinned = pinnedPsgc === b.psgc;
+                        const isSearchMatch =
+                          Boolean(brgySearch.trim()) &&
+                          b.name.toLowerCase().includes(brgySearch.trim().toLowerCase());
+                        const isHighlighted = isHovered || isPinned || isSearchMatch;
+
+                        const showLabel =
+                          isHighlighted ||
+                          displayZoom >= 1.55 ||
+                          mapData.barangays.length <= 24 ||
+                          (mapData.barangays.length <= 42 && val > 0) ||
+                          topLabelPsgcSet.has(b.psgc);
+
+                        if (!showLabel) return null;
+
+                        return (
                           <text
+                            key={`lbl-${b.psgc}`}
                             x={b.labelX}
                             y={b.labelY}
                             textAnchor="middle"
@@ -816,30 +1105,31 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                             fontWeight={val > 0 || isHighlighted ? 700 : 500}
                             fill={swatch.tier >= 4 && !isHovered ? '#ffffff' : '#0f172a'}
                             stroke={swatch.tier >= 4 && !isHovered ? '#0f3a60' : '#ffffff'}
-                            strokeWidth={labelFontSize * 0.24}
+                            strokeWidth={labelFontSize * 0.25}
                             paintOrder="stroke"
-                            className="pointer-events-none"
                           >
                             {b.name}
                           </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </g>
+                        );
+                      })}
+                    </g>
+                  </g>
 
-                {/* Crisp 1:1 Municipal Outer Perimeter Outline */}
-                {mapData.municipalPath && (
-                  <path
-                    d={mapData.municipalPath}
-                    fill="none"
-                    stroke="#0f172a"
-                    strokeWidth={strokeWidthBase * 1.9}
-                    strokeLinejoin="round"
-                    className="pointer-events-none"
-                  />
-                )}
-              </svg>
+                  {/* Crisp 1:1 Login-Map Municipal Outer Perimeter Outline */}
+                  {muniPerimeterPath && (
+                    <path
+                      d={muniPerimeterPath}
+                      fill="none"
+                      stroke="#0f172a"
+                      strokeWidth={2.1}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                      className="pointer-events-none"
+                    />
+                  )}
+                </svg>
+              </div>
             )}
 
             {/* Floating Zoom / Pan Controls (Top-Right of Map Stage — touch-friendly) */}
@@ -848,8 +1138,8 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                 <div className="inline-flex items-center gap-1 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-xl p-1 shadow-sm">
                   <button
                     type="button"
-                    onClick={() => zoomAroundPoint(1.4)}
-                    disabled={zoomFactor >= MAX_ZOOM - 0.05}
+                    onClick={() => zoomAroundViewportPoint(1.45)}
+                    disabled={displayZoom >= MAX_ZOOM - 0.05}
                     className="w-8 h-8 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-slate-800 flex items-center justify-center cursor-pointer transition"
                     title="Zoom in"
                     aria-label="Zoom in barangay map"
@@ -858,7 +1148,7 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                   </button>
                   <button
                     type="button"
-                    onClick={() => zoomAroundPoint(1 / 1.4)}
+                    onClick={() => zoomAroundViewportPoint(1 / 1.45)}
                     disabled={!isZoomedIn}
                     className="w-8 h-8 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-slate-800 flex items-center justify-center cursor-pointer transition"
                     title="Zoom out"
@@ -868,14 +1158,14 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
                   </button>
                   <button
                     type="button"
-                    onClick={() => animateToRect(baseBox)}
+                    onClick={() => animateCameraTo({ scale: 1, tx: 0, ty: 0 })}
                     disabled={!isZoomedIn}
                     className="px-2 h-8 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-slate-700 text-[11px] font-mono-tabular font-bold inline-flex items-center gap-1 cursor-pointer transition"
                     title="Reset map zoom"
                     aria-label="Reset barangay map zoom"
                   >
                     <Maximize2 className="w-3.5 h-3.5" />
-                    <span>{zoomFactor.toFixed(1)}×</span>
+                    <span>{displayZoom.toFixed(1)}×</span>
                   </button>
                 </div>
                 {isZoomedIn && (
@@ -950,11 +1240,14 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
           <div className="px-4 py-2.5 bg-white/95 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-semibold text-slate-600 mr-1">Density:</span>
-              {COOL_CHOROPLETH_LEGEND.map((step) => (
+              {COOL_CHOROPLETH_LEGEND.map((step, idx) => (
                 <span key={step.label} className="inline-flex items-center gap-1 text-slate-600">
                   <span
                     className="w-3 h-3 rounded-xs border"
-                    style={{ backgroundColor: step.fill, borderColor: step.border }}
+                    style={{
+                      backgroundColor: idx === 0 ? activeMuniStyle.zeroFill : step.fill,
+                      borderColor: idx === 0 ? activeMuniStyle.zeroStroke : step.border,
+                    }}
                   />
                   <span>{step.label}</span>
                 </span>
@@ -1071,7 +1364,12 @@ export const MunicipalityBarangayHeatmapCard: React.FC<MunicipalityBarangayHeatm
               <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center space-y-1">
                 <Users className="w-5 h-5 text-slate-300 mx-auto" />
                 <p className="text-xs font-semibold text-slate-700">
-                  No PMO-certified couples {periodLabel ? `in ${periodLabel}` : selectedYear === 'all' ? 'yet' : `in ${selectedYear}`}
+                  No PMO-certified couples{' '}
+                  {periodLabel
+                    ? `in ${periodLabel}`
+                    : selectedYear === 'all'
+                    ? 'yet'
+                    : `in ${selectedYear}`}
                 </p>
                 <p className="text-[11px] text-slate-500">
                   Couples appear on the barangay map as soon as their PMO Certificate is issued.
