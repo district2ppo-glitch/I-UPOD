@@ -1,6 +1,6 @@
 import { CoupleRecord, FormQuestionField } from '../types';
 import { normalizeLguKey, StructuredAddressMeta } from '../data/phAddressData';
-import { isCouplePart2Completed, isMandatoryCounselingCouple } from './certificateLayout';
+import { getActivePmoCertificate, getPmoCertifiedDateIso } from './dashboardPrivacyUtils';
 import { getFieldStage } from './pmocUtils';
 
 export interface BarangayPolygon {
@@ -180,41 +180,26 @@ export function normalizeBarangayKey(raw?: string | null): string {
 export function getCoupleFinishedCertificateInfo(couple: CoupleRecord): {
   isFinished: boolean;
   completedYear: number | null;
+  completedMonth: string | null;
   latestPrintedAt: string | null;
 } {
-  if (!isCouplePart2Completed(couple)) {
-    return { isFinished: false, completedYear: null, latestPrintedAt: null };
+  // Match Dashboard strictly: include every confirmed couple with an active (non-revoked) PMO Certificate
+  const pmoCert = getActivePmoCertificate(couple);
+  if (!pmoCert) {
+    return { isFinished: false, completedYear: null, completedMonth: null, latestPrintedAt: null };
   }
 
-  const pmoRaw =
-    couple.orientationCertificate ||
-    (couple.certificate && couple.certificate.certificateType !== 'counseling'
-      ? couple.certificate
-      : undefined);
-  const pmoPrinted = Boolean(pmoRaw && !pmoRaw.revokedAt && pmoRaw.printedAt);
-  if (!pmoPrinted) {
-    return { isFinished: false, completedYear: null, latestPrintedAt: null };
-  }
-
-  const pmcRaw =
-    couple.counselingCertificate ||
-    (couple.certificate?.certificateType === 'counseling' ? couple.certificate : undefined);
-  const pmcPrinted = Boolean(pmcRaw && !pmcRaw.revokedAt && pmcRaw.printedAt);
-
-  if (isMandatoryCounselingCouple(couple) && !pmcPrinted) {
-    return { isFinished: false, completedYear: null, latestPrintedAt: null };
-  }
-
-  const pmoTime = pmoRaw!.printedAt!;
-  const latestPrintedAt =
-    pmcPrinted && pmcRaw!.printedAt! > pmoTime ? pmcRaw!.printedAt! : pmoTime;
-  const parsed = new Date(latestPrintedAt);
-  const completedYear = Number.isNaN(parsed.getTime()) ? null : parsed.getFullYear();
+  const refIso = getPmoCertifiedDateIso(couple) || pmoCert.printedAt || pmoCert.issuedAt || couple.createdAt;
+  const parsed = refIso ? new Date(refIso) : null;
+  const validDate = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+  const completedYear = validDate ? validDate.getFullYear() : null;
+  const completedMonth = validDate ? String(validDate.getMonth() + 1).padStart(2, '0') : null;
 
   return {
     isFinished: true,
     completedYear,
-    latestPrintedAt,
+    completedMonth,
+    latestPrintedAt: refIso || null,
   };
 }
 
@@ -298,9 +283,27 @@ function extractPartnerAddress(
     }
   }
 
-  // 2. Fallback: parse raw string current address (e.g., "Brgy. Poblacion, Leganes, Iloilo")
+  // 2. Fallback: parse raw string or object current address (e.g., "Brgy. Poblacion, Leganes, Iloilo")
   for (const fid of addressFieldIds) {
     const raw = answers[fid];
+    if (raw && typeof raw === 'object') {
+      const objMuni = typeof raw.municipality === 'string' ? raw.municipality.trim() : '';
+      const objBrgy = typeof raw.barangay === 'string' ? raw.barangay.trim() : '';
+      if (objMuni && normalizeLguKey(objMuni) === targetMuniKey) {
+        if (objBrgy) return { kind: 'local', barangay: objBrgy };
+        continue;
+      }
+      if (objMuni) {
+        return { kind: 'outside', label: objMuni };
+      }
+      if (typeof raw.province === 'string' && raw.province.trim()) {
+        return { kind: 'outside', label: raw.province.trim() };
+      }
+      if (typeof raw.country === 'string' && raw.country.trim()) {
+        return { kind: 'outside', label: raw.country.trim() };
+      }
+      continue;
+    }
     if (typeof raw !== 'string' || !raw.trim()) continue;
     const text = raw.trim();
     const parts = text
@@ -382,8 +385,17 @@ export function computeMunicipalityBarangayHeatmap(params: {
   municipalityName: string;
   barangays: BarangayPolygon[];
   selectedYear: 'all' | number;
+  selectedMonth?: 'all' | string;
 }): MunicipalityBarangayHeatmapResult {
-  const { couples, formFields, municipalityId, municipalityName, barangays, selectedYear } = params;
+  const {
+    couples,
+    formFields,
+    municipalityId,
+    municipalityName,
+    barangays,
+    selectedYear,
+    selectedMonth = 'all',
+  } = params;
   const targetMuniKey = normalizeLguKey(municipalityName);
   const addressFieldIds = getCurrentAddressFieldIds(formFields);
 
@@ -407,23 +419,32 @@ export function computeMunicipalityBarangayHeatmap(params: {
     };
   }
 
-  // Filter to this municipality's finished (Part 2 + printed certificate) couples
+  // Filter to this municipality's PMO-certified couples (matching Dashboard KPI totals 1:1)
   const yearSet = new Set<number>();
-  const eligibleCouples: Array<{ couple: CoupleRecord; year: number | null }> = [];
+  const eligibleCouples: Array<{
+    couple: CoupleRecord;
+    year: number | null;
+    month: string | null;
+  }> = [];
 
   for (const cp of couples) {
     if (municipalityId && cp.municipalityId !== municipalityId) continue;
     const info = getCoupleFinishedCertificateInfo(cp);
     if (!info.isFinished) continue;
     if (info.completedYear) yearSet.add(info.completedYear);
-    eligibleCouples.push({ couple: cp, year: info.completedYear });
+    eligibleCouples.push({
+      couple: cp,
+      year: info.completedYear,
+      month: info.completedMonth,
+    });
   }
 
   const availableYears = Array.from(yearSet).sort((a, b) => b - a);
-  const filteredCouples =
-    selectedYear === 'all'
-      ? eligibleCouples
-      : eligibleCouples.filter((item) => item.year === selectedYear);
+  const filteredCouples = eligibleCouples.filter((item) => {
+    if (selectedYear !== 'all' && item.year !== selectedYear) return false;
+    if (selectedMonth !== 'all' && item.month !== selectedMonth) return false;
+    return true;
+  });
 
   let totalLocalPartners = 0;
   let totalLocalUniqueCouples = 0;

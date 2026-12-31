@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useIUPOD } from '../context/IUPODContext';
 import {
   DISTRICT_PALETTES,
@@ -52,13 +52,16 @@ import {
   PieChart,
   Building2,
   RefreshCw,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   FileSpreadsheet,
   Presentation,
   Globe,
   Copy,
   Check,
   ExternalLink,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { OfficialPMOCReportModal } from './OfficialPMOCReportModal';
@@ -175,9 +178,40 @@ export const StatisticsDashboard: React.FC = () => {
   const [showPublicShareModal, setShowPublicShareModal] = useState<boolean>(false);
   const [publicShareBusy, setPublicShareBusy] = useState<boolean>(false);
   const [copiedPublicDashUrl, setCopiedPublicDashUrl] = useState<boolean>(false);
-  const [barangayHeatmapYear, setBarangayHeatmapYear] = useState<'all' | number>('all');
   const [barangayHeatmapCountMode, setBarangayHeatmapCountMode] =
     useState<BarangayHeatCountMode>('partners');
+
+  // Keep Barangay Heat Map year strictly synced with the Dashboard Period selector
+  const barangayHeatmapYear: 'all' | number =
+    selectedYear === 'all' ? 'all' : Number(selectedYear);
+  const handleSelectBarangayHeatmapYear = (yr: 'all' | number) => {
+    if (yr === 'all') {
+      setSelectedYear('all');
+      setSelectedMonth('all');
+    } else {
+      setSelectedYear(String(yr));
+    }
+  };
+
+  // Sticky frozen control bar detection (zero scroll-jank via IntersectionObserver)
+  const stickySentinelRef = useRef<HTMLDivElement | null>(null);
+  const [isControlBarStuck, setIsControlBarStuck] = useState<boolean>(false);
+  const [mobileFiltersExpanded, setMobileFiltersExpanded] = useState<boolean>(false);
+
+  useEffect(() => {
+    const sentinel = stickySentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < 80;
+        setIsControlBarStuck(stuck);
+        if (!stuck) setMobileFiltersExpanded(false);
+      },
+      { rootMargin: '-64px 0px 0px 0px', threshold: 0 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, []);
 
   // Strictly include ONLY confirmed couples who have been issued an active PMO certificate
   const pmoCertifiedCouples = useMemo(
@@ -1126,118 +1160,208 @@ export const StatisticsDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Dashboard Period Filter (Month or Whole Year) + Municipality Comparison Toggle Switch */}
+      {/* Invisible 1px sentinel to detect when the frozen control bar sticks */}
+      <div ref={stickySentinelRef} className="no-print h-px -mb-6 pointer-events-none" aria-hidden="true" />
+
+      {/* Frozen (Sticky) Dashboard Control Bar — Auto-shrinks on Mobile while scrolling */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="no-print bg-white border border-slate-200 rounded-2xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-2xs"
+        className={`no-print sticky top-[56px] md:top-[64px] z-30 rounded-2xl border transition-all duration-200 ${
+          isControlBarStuck
+            ? 'bg-white/95 backdrop-blur-md border-slate-300/90 shadow-md'
+            : 'bg-white border-slate-200 shadow-2xs'
+        }`}
       >
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
-            <CalendarDays className="w-4 h-4 text-sky-600 shrink-0" />
-            <span>Period:</span>
-          </span>
-
-          <select
-            aria-label="Filter dashboard by year"
-            value={selectedYear}
-            onChange={(e) => {
-              const nextYr = e.target.value;
-              setSelectedYear(nextYr);
-              if (nextYr === 'all') {
-                setSelectedMonth('all');
-              }
-            }}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
-          >
-            <option value="all">All Years</option>
-            {availableYears.map((yr) => (
-              <option key={yr} value={String(yr)}>
-                {yr}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter dashboard by month or whole year"
-            value={selectedMonth}
-            onChange={(e) => {
-              const nextMo = e.target.value;
-              setSelectedMonth(nextMo);
-              if (nextMo !== 'all' && selectedYear === 'all') {
-                setSelectedYear(String(availableYears[0]));
-              }
-            }}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
-          >
-            <option value="all">Whole Year (All Months)</option>
-            {MONTH_OPTIONS.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px]">
-            <span>Showing: {periodLabel}</span>
-            <span className="text-sky-700 font-mono-tabular">
-              ({scopedCouples.length} PMO-certified {scopedCouples.length === 1 ? 'couple' : 'couples'} · {summary.pmcCertifiedPeople} PMC people)
-            </span>
-          </span>
-
-          {(selectedYear !== 'all' || selectedMonth !== 'all') && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedYear('all');
-                setSelectedMonth('all');
-              }}
-              className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-            >
-              Reset Period
-            </button>
-          )}
-        </div>
-
-        {/* Toggle Switch for Municipality vs Municipality Comparison Area */}
-        {comparableMunicipalities.length >= 2 && (
-          <div className="flex items-center justify-between lg:justify-end gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200">
-            <div className="flex items-center gap-2 text-xs">
-              <GitCompare
-                className={`w-4 h-4 shrink-0 ${
-                  showMunicipalityComparison ? 'text-pink-600' : 'text-slate-500'
-                }`}
-              />
-              <span className="font-bold text-slate-800">
-                {canCompareDistrictsAndProvince
-                  ? 'Compare LGU / Districts / Province'
-                  : 'Compare Municipalities'}
-              </span>
-              <span className="text-[11px] text-slate-500 hidden sm:inline">
-                {canCompareDistrictsAndProvince
-                  ? '(Cross-LGU, Inter-District & Whole Province)'
-                  : '(e.g., Leganes vs any LGU)'}
+        {/* Compact 1-Row Mobile Sticky Strip (visible ONLY on <md when scrolled down) */}
+        {isControlBarStuck && (
+          <div className="md:hidden px-3 py-2 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <CalendarDays className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              <span className="font-bold text-slate-900 truncate">{periodLabel}</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 font-mono-tabular text-[10px] font-bold shrink-0">
+                {scopedCouples.length} PMO
               </span>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showMunicipalityComparison}
-              aria-label="Toggle Municipality vs Municipality Comparison Area"
-              onClick={() => setShowMunicipalityComparison((v) => !v)}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-1 ${
-                showMunicipalityComparison
-                  ? 'bg-gradient-to-r from-sky-500 to-pink-500'
-                  : 'bg-slate-300'
-              }`}
-            >
-              <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                  showMunicipalityComparison ? 'translate-x-[22px]' : 'translate-x-[3px]'
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowOfficialReportModal(true)}
+                className="p-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer"
+                title="Official Monthly Report & Export"
+                aria-label="Official Monthly Report and Export"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                title="Print Visual Graphs"
+                aria-label="Print Visual Graphs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersExpanded((v) => !v)}
+                aria-expanded={mobileFiltersExpanded}
+                className={`relative px-2.5 py-1.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition ${
+                  mobileFiltersExpanded
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-800'
                 }`}
-              />
-            </button>
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filters</span>
+                {(selectedYear !== 'all' || selectedMonth !== 'all' || showMunicipalityComparison) && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                )}
+                {mobileFiltersExpanded ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </button>
+            </div>
           </div>
         )}
+
+        {/* Full Control Bar (Always visible on md+ and at top on mobile; expandable on mobile when scrolled) */}
+        <div
+          className={`${
+            isControlBarStuck && !mobileFiltersExpanded ? 'hidden md:flex' : 'flex'
+          } ${
+            isControlBarStuck ? 'border-t border-slate-200/80 md:border-t-0' : ''
+          } px-3.5 sm:px-4 py-3 flex-col lg:flex-row lg:items-center justify-between gap-3`}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+              <CalendarDays className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>Period:</span>
+            </span>
+
+            <select
+              aria-label="Filter dashboard by year"
+              value={selectedYear}
+              onChange={(e) => {
+                const nextYr = e.target.value;
+                setSelectedYear(nextYr);
+                if (nextYr === 'all') {
+                  setSelectedMonth('all');
+                }
+              }}
+              className="px-2.5 sm:px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
+            >
+              <option value="all">All Years</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={String(yr)}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter dashboard by month or whole year"
+              value={selectedMonth}
+              onChange={(e) => {
+                const nextMo = e.target.value;
+                setSelectedMonth(nextMo);
+                if (nextMo !== 'all' && selectedYear === 'all') {
+                  setSelectedYear(String(availableYears[0]));
+                }
+              }}
+              className="px-2.5 sm:px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold cursor-pointer"
+            >
+              <option value="all">Whole Year (All Months)</option>
+              {MONTH_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px]">
+              <span>Showing: {periodLabel}</span>
+              <span className="text-sky-700 font-mono-tabular">
+                ({scopedCouples.length} PMO {scopedCouples.length === 1 ? 'couple' : 'couples'} · {summary.pmcCertifiedPeople} PMC)
+              </span>
+            </span>
+
+            {(selectedYear !== 'all' || selectedMonth !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedYear('all');
+                  setSelectedMonth('all');
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200">
+            {/* Toggle Switch for Municipality vs Municipality Comparison Area */}
+            {comparableMunicipalities.length >= 2 && (
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-1.5 text-xs">
+                  <GitCompare
+                    className={`w-4 h-4 shrink-0 ${
+                      showMunicipalityComparison ? 'text-pink-600' : 'text-slate-500'
+                    }`}
+                  />
+                  <span className="font-bold text-slate-800">
+                    {canCompareDistrictsAndProvince
+                      ? 'Compare'
+                      : 'Compare LGUs'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showMunicipalityComparison}
+                  aria-label="Toggle Municipality vs Municipality Comparison Area"
+                  onClick={() => setShowMunicipalityComparison((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-1 ${
+                    showMunicipalityComparison
+                      ? 'bg-gradient-to-r from-sky-500 to-pink-500'
+                      : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                      showMunicipalityComparison ? 'translate-x-[22px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
+            {/* Quick Report / Print actions surface right inside the frozen bar once scrolled on desktop */}
+            {isControlBarStuck && (
+              <div className="hidden md:inline-flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowOfficialReportModal(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Interactive Cross-Municipality, Inter-District & Whole Province Comparison Studio */}
@@ -1261,19 +1385,21 @@ export const StatisticsDashboard: React.FC = () => {
         />
       )}
 
-      {/* Main Grid: Map (or Dedicated Barangay Heat Map for Encoders/Assistants) + Active Scope KPI Summary & Age Donut */}
+      {/* Main Grid: Full-Width Barangay Heat Map Showcase (Individual Encoders/Assistants) OR Provincial Map + KPI Summary */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {isSingleMunicipalityLocked ? (
-          <div className="xl:col-span-7 chart-print-card">
+          <div className="xl:col-span-12 chart-print-card">
             <MunicipalityBarangayHeatmapCard
               municipality={lockedSingleMuni}
               couples={pmoCertifiedCouples}
               formFields={scopedActiveForm.fields}
               selectedYear={barangayHeatmapYear}
-              onSelectYear={setBarangayHeatmapYear}
+              onSelectYear={handleSelectBarangayHeatmapYear}
+              selectedMonth={selectedMonth}
+              periodLabel={periodLabel}
               countMode={barangayHeatmapCountMode}
               onSelectCountMode={setBarangayHeatmapCountMode}
-              compact={true}
+              compact={false}
             />
           </div>
         ) : (
@@ -1302,10 +1428,10 @@ export const StatisticsDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* Right Statistics Column */}
+        {/* Right Statistics Column (Spans full 12 columns below the full-width map for individual Encoders/Assistants) */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="xl:col-span-5 space-y-5"
+          className={`${isSingleMunicipalityLocked ? 'xl:col-span-12' : 'xl:col-span-5'} space-y-5`}
         >
           {/* Active Scope Card */}
           <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
@@ -1363,7 +1489,8 @@ export const StatisticsDashboard: React.FC = () => {
                     )}
                   </div>
                 ) : (
-                  <>
+                  <div className={isSingleMunicipalityLocked ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start' : 'space-y-4'}>
+                    <div className={isSingleMunicipalityLocked ? 'lg:col-span-5 space-y-3.5' : 'space-y-4'}>
                     {/* Confirmed PMO-Certified Couples & PMC-Certified People KPI Tiles */}
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-2.5 py-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -1426,10 +1553,20 @@ export const StatisticsDashboard: React.FC = () => {
                         )}
                       </div>
                     )}
+                    </div>
 
+                    {/* Applicant Legal Age Brackets & Urban/Rural Classification */}
+                    {(summary.ageRecordedCount > 0 || summary.urbanRuralRecordedCount > 0) && (
+                      <div
+                        className={
+                          isSingleMunicipalityLocked
+                            ? 'lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-5 pt-3.5 lg:pt-0 border-t lg:border-t-0 lg:border-l border-slate-200 lg:pl-6'
+                            : 'space-y-4'
+                        }
+                      >
                     {/* Applicant Legal Age Brackets — Rendered only when partner age/birthdate data is available */}
                     {summary.ageRecordedCount > 0 && (
-                      <div className="pt-3.5 border-t border-slate-200 space-y-3">
+                      <div className={isSingleMunicipalityLocked ? 'space-y-3' : 'pt-3.5 border-t border-slate-200 space-y-3'}>
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                             <PieChart className="w-3.5 h-3.5 text-teal-600" />
@@ -1449,7 +1586,7 @@ export const StatisticsDashboard: React.FC = () => {
 
                     {/* Automatic Urban vs. Rural Residence Classification (from Current Address) */}
                     {summary.urbanRuralRecordedCount > 0 && (
-                      <div className="pt-3.5 border-t border-slate-200 space-y-2.5">
+                      <div className={isSingleMunicipalityLocked ? 'space-y-2.5' : 'pt-3.5 border-t border-slate-200 space-y-2.5'}>
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                             <Building2 className="w-3.5 h-3.5 text-sky-600" />
@@ -1515,7 +1652,9 @@ export const StatisticsDashboard: React.FC = () => {
                         </div>
                       </div>
                     )}
-                  </>
+                      </div>
+                    )}
+                  </div>
                 )}
               </>
             )}
@@ -1533,7 +1672,9 @@ export const StatisticsDashboard: React.FC = () => {
             couples={pmoCertifiedCouples}
             formFields={scopedActiveForm.fields}
             selectedYear={barangayHeatmapYear}
-            onSelectYear={setBarangayHeatmapYear}
+            onSelectYear={handleSelectBarangayHeatmapYear}
+            selectedMonth={selectedMonth}
+            periodLabel={periodLabel}
             countMode={barangayHeatmapCountMode}
             onSelectCountMode={setBarangayHeatmapCountMode}
           />
