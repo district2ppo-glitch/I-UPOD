@@ -525,7 +525,10 @@ export function canUserManageCalendarNote(
   municipalities: Municipality[]
 ): boolean {
   if (!user) return false;
-  if (user.role === 'super_admin' || user.role === 'province_manager') return true;
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'province_manager') {
+    return note.kind !== 'rp_lecture' && note.kind !== 'ahyd_lecture';
+  }
   if (user.role === 'municipal_assistant') return false;
 
   if (user.role === 'district_supervisor') {

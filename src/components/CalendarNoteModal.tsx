@@ -43,6 +43,7 @@ interface CalendarNoteModalProps {
   editingNote: CalendarNoteRecord | null;
   canEdit: boolean;
   canCreateOfficialActivities: boolean;
+  isSuperAdmin?: boolean;
   isManagerOrAdmin: boolean;
   isSupervisorOnly: boolean;
   currentUserId?: string;
@@ -120,6 +121,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
   editingNote,
   canEdit,
   canCreateOfficialActivities,
+  isSuperAdmin = false,
   isManagerOrAdmin,
   isSupervisorOnly,
   currentUserId,
@@ -167,11 +169,11 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
   }, [allowedDistricts, encoderDistricts]);
 
   // Creatable kinds by role:
-  // - Managers / Super Admins: all 5 event types + LGU No-Work
-  // - District Supervisors: District Meeting, General Conference, Other Events, LGU No-Work (NO RP/AHYD — those are municipal-encoder events)
-  // - Encoders: RP Lecture, AHYD Lecture, Other Events (Municipal), LGU No-Work
+  // - Super Admin: all 5 event types + LGU No-Work
+  // - Province Manager & District Supervisor: District Meeting, General Conference, Other Events, LGU No-Work (NO RP/AHYD — those are municipal-encoder events)
+  // - Municipal Encoders: RP Lecture, AHYD Lecture, Other Events (Municipal), LGU No-Work
   const creatableKinds: CalendarNoteKind[] = useMemo(() => {
-    if (isManagerOrAdmin) {
+    if (isSuperAdmin) {
       return [
         'district_meeting',
         'general_conference',
@@ -181,7 +183,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
         'lgu_no_work',
       ];
     }
-    if (isSupervisorOnly || canCreateOfficialActivities) {
+    if (isManagerOrAdmin || isSupervisorOnly || canCreateOfficialActivities) {
       return [
         'district_meeting',
         'general_conference',
@@ -190,7 +192,7 @@ export const CalendarNoteModal: React.FC<CalendarNoteModalProps> = ({
       ];
     }
     return ['rp_lecture', 'ahyd_lecture', 'other_event', 'lgu_no_work'];
-  }, [isManagerOrAdmin, isSupervisorOnly, canCreateOfficialActivities]);
+  }, [isSuperAdmin, isManagerOrAdmin, isSupervisorOnly, canCreateOfficialActivities]);
 
   // Reset form/view state whenever modal opens for a new target
   useEffect(() => {

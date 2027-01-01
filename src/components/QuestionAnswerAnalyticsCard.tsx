@@ -278,6 +278,7 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
     Record<string, 'summary' | 'detailed'>
   >({});
   const [expandedMatrixReasons, setExpandedMatrixReasons] = useState<Record<string, boolean>>({});
+  const [part2LayoutOrder, setPart2LayoutOrder] = useState<'balanced' | 'form'>('balanced');
 
   // Build fast set of question IDs that actually have recorded answers among scoped couples
   const answeredFieldIds = useMemo(() => {
@@ -1016,6 +1017,157 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
     );
   }, [selectableQuestions, selectedQuestionId]);
 
+  const { part1DisplaySummaries, part2DisplaySummaries } = useMemo(() => {
+    const p1: QuestionSummary[] = [];
+    const p2Raw: QuestionSummary[] = [];
+    for (const item of filteredSummaries) {
+      if (item.field.stage === 'part2_office_exam') {
+        p2Raw.push(item);
+      } else {
+        p1.push(item);
+      }
+    }
+
+    if (part2LayoutOrder === 'form' || p2Raw.length <= 2) {
+      return { part1DisplaySummaries: p1, part2DisplaySummaries: p2Raw };
+    }
+
+    // Measure each Part 2 card's exact sub-question/option count + visual height weight
+    // so identical-count cards always pair side-by-side in the 2-column grid,
+    // and any leftover singletons pair with their closest-height neighbor.
+    type MeasuredPart2 = {
+      item: QuestionSummary;
+      groupKey: string;
+      visualWeight: number;
+      originalIdx: number;
+    };
+
+    const measured: MeasuredPart2[] = p2Raw.map((item, originalIdx) => {
+      const isMatrix = item.field.type === 'likert_matrix';
+      if (isMatrix) {
+        const stmtCount =
+          item.matrixStatementStats && item.matrixStatementStats.length > 0
+            ? item.matrixStatementStats.length
+            : getMatrixConfig(item.field).statements.length || 1;
+        const visualWeight = stmtCount === 1 ? 2.5 : 2 + stmtCount * 1.45;
+        return {
+          item,
+          groupKey: `matrix:${stmtCount}`,
+          visualWeight,
+          originalIdx,
+        };
+      }
+
+      const hasReportGrouping = Boolean(
+        item.field.reportGrouping?.enabled && item.reportGroupedOptionStats
+      );
+      const showingSummary =
+        hasReportGrouping &&
+        (reportViewOverrides[item.field.id] || globalReportMode) === 'summary';
+      const displayedOpts = showingSummary
+        ? item.reportGroupedOptionStats || []
+        : item.optionStats;
+      const optCount = displayedOpts.length;
+      const defaultMode = showingSummary
+        ? optCount >= 2 && optCount <= 5
+          ? 'donut'
+          : 'horizontal_bar'
+        : getDefaultChartMode(item.field, optCount);
+      const canToggle =
+        (showingSummary ||
+          (item.field.type !== 'scale_1_5' &&
+            item.field.type !== 'number' &&
+            item.field.type !== 'date')) &&
+        optCount >= 2 &&
+        optCount <= 8;
+      const activeMode =
+        canToggle && chartOverrides[item.field.id]
+          ? chartOverrides[item.field.id]
+          : defaultMode;
+
+      const visualWeight =
+        optCount === 0
+          ? item.numericAvg !== undefined
+            ? 2.2
+            : 1.8
+          : activeMode === 'donut'
+          ? 2.8 + Math.min(optCount, 6) * 0.25
+          : activeMode === 'vertical_bar'
+          ? 3.2
+          : 1.6 + optCount * 0.85;
+
+      const modeTag =
+        optCount === 0
+          ? item.numericAvg !== undefined
+            ? 'numeric'
+            : 'text'
+          : activeMode;
+
+      return {
+        item,
+        groupKey: `${modeTag}:${optCount}`,
+        visualWeight,
+        originalIdx,
+      };
+    });
+
+    // Step 1: Group by exact (kind/mode + item count) and emit full side-by-side pairs
+    const groups = new Map<string, MeasuredPart2[]>();
+    for (const m of measured) {
+      const list = groups.get(m.groupKey) || [];
+      list.push(m);
+      groups.set(m.groupKey, list);
+    }
+
+    const pairs: Array<{ items: MeasuredPart2[]; avgWeight: number; firstIdx: number }> = [];
+    const leftovers: MeasuredPart2[] = [];
+
+    for (const list of groups.values()) {
+      for (let i = 0; i + 1 < list.length; i += 2) {
+        const a = list[i];
+        const b = list[i + 1];
+        pairs.push({
+          items: [a, b],
+          avgWeight: (a.visualWeight + b.visualWeight) / 2,
+          firstIdx: Math.min(a.originalIdx, b.originalIdx),
+        });
+      }
+      if (list.length % 2 === 1) {
+        leftovers.push(list[list.length - 1]);
+      }
+    }
+
+    // Step 2: Pair any unpaired cards strictly with their closest-height neighbor
+    leftovers.sort(
+      (a, b) => a.visualWeight - b.visualWeight || a.originalIdx - b.originalIdx
+    );
+    let finalOdd: MeasuredPart2 | null = null;
+    for (let i = 0; i < leftovers.length; i += 2) {
+      if (i + 1 < leftovers.length) {
+        const a = leftovers[i];
+        const b = leftovers[i + 1];
+        pairs.push({
+          items: [a, b],
+          avgWeight: (a.visualWeight + b.visualWeight) / 2,
+          firstIdx: Math.min(a.originalIdx, b.originalIdx),
+        });
+      } else {
+        finalOdd = leftovers[i];
+      }
+    }
+
+    // Step 3: Order pairs from compact to taller so rows flow with balanced symmetry
+    pairs.sort((a, b) => a.avgWeight - b.avgWeight || a.firstIdx - b.firstIdx);
+
+    const balanced: QuestionSummary[] = [];
+    for (const pair of pairs) {
+      for (const m of pair.items) balanced.push(m.item);
+    }
+    if (finalOdd) balanced.push(finalOdd.item);
+
+    return { part1DisplaySummaries: p1, part2DisplaySummaries: balanced };
+  }, [filteredSummaries, part2LayoutOrder, reportViewOverrides, globalReportMode, chartOverrides]);
+
   const handleGenerateCsvReport = () => {
     const headers = [
       'Scope',
@@ -1346,6 +1498,39 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
             </select>
           )}
 
+          {part2DisplaySummaries.length >= 2 && (
+            <div
+              className="inline-flex items-center gap-0.5 p-0.5 bg-sky-50 border border-sky-200 rounded-lg"
+              role="group"
+              aria-label="Part 2 card layout order"
+            >
+              <button
+                type="button"
+                onClick={() => setPart2LayoutOrder('balanced')}
+                title="Pair Part 2 questions with the same number of statements/options side-by-side"
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                  part2LayoutOrder === 'balanced'
+                    ? 'bg-sky-700 text-white shadow-2xs'
+                    : 'text-sky-900 hover:bg-sky-100/70'
+                }`}
+              >
+                Part 2: Balanced Pairs
+              </button>
+              <button
+                type="button"
+                onClick={() => setPart2LayoutOrder('form')}
+                title="Display Part 2 questions in their original Form Builder order"
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                  part2LayoutOrder === 'form'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-sky-900 hover:bg-sky-100/70'
+                }`}
+              >
+                Form Order
+              </button>
+            </div>
+          )}
+
           {allQuestions.length > answeredCount && (
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 ml-auto cursor-pointer select-none">
               <input
@@ -1382,13 +1567,8 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
             </button>
           )}
         </div>
-      ) : (
-        <div
-          className={`grid grid-cols-1 ${
-            filteredSummaries.length > 1 ? 'lg:grid-cols-2' : ''
-          } gap-4`}
-        >
-          {filteredSummaries.map((item) => {
+      ) : (() => {
+        const renderQuestionCard = (item: QuestionSummary) => {
             const isPart2 = item.field.stage === 'part2_office_exam';
             const isAddressField = item.field.type === 'address_ph_foreign';
             const isOccupationField = item.field.type === 'occupation_sector';
@@ -1464,6 +1644,14 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
                           {displayedTotalResponses}{' '}
                           {displayedTotalResponses === 1 ? 'answer' : 'answers'}
                         </span>
+                        {item.field.type === 'likert_matrix' &&
+                          item.matrixStatementStats &&
+                          item.matrixStatementStats.length > 1 && (
+                            <span className="font-mono-tabular text-sky-700 font-semibold">
+                              {' '}
+                              · {item.matrixStatementStats.length} items
+                            </span>
+                          )}
                         {displayedTotalResponses > 0 && hasExclusiveChoices && !showingReportSummary && (
                           <span className="font-mono-tabular text-slate-600">
                             {' '}
@@ -2002,9 +2190,59 @@ export const QuestionAnswerAnalyticsCard: React.FC<QuestionAnswerAnalyticsCardPr
                 )}
               </div>
             );
-          })}
-        </div>
-      )}
+        };
+
+        const showBothStageSections =
+          part1DisplaySummaries.length > 0 && part2DisplaySummaries.length > 0;
+
+        return (
+          <div className="space-y-5">
+            {part1DisplaySummaries.length > 0 && (
+              <div className="space-y-3">
+                {showBothStageSections && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                      Part 1 · Pre-Intake Questions ({part1DisplaySummaries.length})
+                    </span>
+                    <span className="text-[11px] text-slate-400">Form Builder order</span>
+                  </div>
+                )}
+                <div
+                  className={`grid grid-cols-1 ${
+                    part1DisplaySummaries.length > 1 ? 'lg:grid-cols-2' : ''
+                  } gap-4`}
+                >
+                  {part1DisplaySummaries.map(renderQuestionCard)}
+                </div>
+              </div>
+            )}
+
+            {part2DisplaySummaries.length > 0 && (
+              <div className={showBothStageSections ? 'space-y-3 pt-4 border-t border-slate-200' : 'space-y-3'}>
+                {showBothStageSections && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-sky-800 uppercase tracking-wide">
+                      Part 2 · In-Office Questions ({part2DisplaySummaries.length})
+                    </span>
+                    <span className="text-[11px] text-sky-700 font-medium">
+                      {part2LayoutOrder === 'balanced'
+                        ? 'Paired side-by-side by item count'
+                        : 'Form Builder order'}
+                    </span>
+                  </div>
+                )}
+                <div
+                  className={`grid grid-cols-1 ${
+                    part2DisplaySummaries.length > 1 ? 'lg:grid-cols-2' : ''
+                  } gap-4`}
+                >
+                  {part2DisplaySummaries.map(renderQuestionCard)}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

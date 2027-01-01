@@ -789,6 +789,11 @@ export function normalizeBannerNoticesConfig(
 const VALID_CALENDAR_NOTE_KINDS = new Set<CalendarNoteKind>([
   'lgu_no_work',
   'official_activity',
+  'district_meeting',
+  'general_conference',
+  'rp_lecture',
+  'ahyd_lecture',
+  'other_event',
 ]);
 const VALID_CALENDAR_NOTE_SCOPES = new Set<CalendarNoteScopeType>([
   'all',
@@ -862,6 +867,36 @@ export function normalizeCalendarNotesConfig(
           const createdByRole: UserRole = VALID_USER_ROLES.has(n.createdByRole)
             ? n.createdByRole
             : 'municipal_encoder';
+          const attendees = Array.isArray(n.attendees)
+            ? n.attendees
+                .filter(
+                  (a: any) =>
+                    a &&
+                    typeof a === 'object' &&
+                    typeof a.userId === 'string' &&
+                    a.userId.trim().length > 0
+                )
+                .map((a: any) => ({
+                  userId: a.userId.trim(),
+                  userName:
+                    typeof a.userName === 'string' && a.userName.trim()
+                      ? a.userName.trim()
+                      : 'Staff',
+                  role: VALID_USER_ROLES.has(a.role) ? a.role : 'municipal_encoder',
+                  municipalityName:
+                    typeof a.municipalityName === 'string' && a.municipalityName.trim()
+                      ? a.municipalityName.trim()
+                      : undefined,
+                  district:
+                    typeof a.district === 'string' && a.district.trim()
+                      ? a.district.trim()
+                      : undefined,
+                  respondedAt:
+                    typeof a.respondedAt === 'string' && a.respondedAt
+                      ? a.respondedAt
+                      : new Date().toISOString(),
+                }))
+            : [];
 
           return {
             id: n.id,
@@ -881,6 +916,7 @@ export function normalizeCalendarNotesConfig(
             endTime:
               typeof n.endTime === 'string' && n.endTime.trim() ? n.endTime.trim() : undefined,
             venue: typeof n.venue === 'string' && n.venue.trim() ? n.venue.trim() : undefined,
+            attendees: attendees.length > 0 ? attendees : undefined,
             scopeType,
             targetDistricts,
             targetMunicipalityIds,

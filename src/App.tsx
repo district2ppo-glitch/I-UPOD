@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { AnimatePresence, usePresence, useReducedMotion } from 'motion/react';
+import { useReducedMotion } from 'motion/react';
 import { IUPODProvider, useIUPOD } from './context/IUPODContext';
 import { TopNav, AppTab, useVisibleNavItems } from './components/TopNav';
 import { LeftDockNav } from './components/LeftDockNav';
@@ -13,85 +13,138 @@ import {
 } from './components/LoginCardFlipTransition';
 import type { AdminSectionTab } from './components/SuperAdminConsole';
 
+const CHUNK_RELOAD_GUARD_KEY = 'iupod_chunk_reload_at';
+
+function isChunkLoadFailure(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? `${err.name}: ${err.message}`
+      : typeof err === 'string'
+      ? err
+      : '';
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Loading chunk .* failed|Unable to preload CSS/i.test(
+    msg
+  );
+}
+
+function tryGuardedChunkReload(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY) || '0');
+    const now = Date.now();
+    if (Number.isFinite(last) && now - last < 15000) {
+      return false;
+    }
+    window.sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(now));
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+  window.location.reload();
+  return true;
+}
+
+// Resilient React.lazy wrapper: retries once on transient hiccups and auto-recovers
+// cleanly when a newer deployment replaces older hashed chunk filenames.
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    try {
+      return await loader();
+    } catch (firstErr) {
+      await new Promise((r) => window.setTimeout(r, 350));
+      try {
+        return await loader();
+      } catch (secondErr) {
+        if (isChunkLoadFailure(secondErr) && tryGuardedChunkReload()) {
+          // Keep Suspense spinner visible while the browser reloads fresh assets
+          return new Promise<{ default: T }>(() => {});
+        }
+        throw secondErr;
+      }
+    }
+  });
+}
+
 // Route- & tab-level code splitting so public mobile Phone Intake & QR Certificate Verification
 // load quickly without downloading admin consoles, charts, or unrelated modules upfront.
-const AuthPortal = lazy(() =>
+const AuthPortal = lazyWithRetry(() =>
   import('./components/AuthPortal').then((m) => ({ default: m.AuthPortal }))
 );
-const MobilePhoneIntake = lazy(() =>
+const MobilePhoneIntake = lazyWithRetry(() =>
   import('./components/MobilePhoneIntake').then((m) => ({ default: m.MobilePhoneIntake }))
 );
-const CertificateVerificationPortal = lazy(() =>
+const CertificateVerificationPortal = lazyWithRetry(() =>
   import('./components/CertificateVerificationPortal').then((m) => ({
     default: m.CertificateVerificationPortal,
   }))
 );
-const PublicDashboardPortal = lazy(() =>
+const PublicDashboardPortal = lazyWithRetry(() =>
   import('./components/PublicDashboardPortal').then((m) => ({
     default: m.PublicDashboardPortal,
   }))
 );
-const StatisticsDashboard = lazy(() =>
+const StatisticsDashboard = lazyWithRetry(() =>
   import('./components/StatisticsDashboard').then((m) => ({ default: m.StatisticsDashboard }))
 );
-const CouplesAndResolver = lazy(() =>
+const CouplesAndResolver = lazyWithRetry(() =>
   import('./components/CouplesAndResolver').then((m) => ({ default: m.CouplesAndResolver }))
 );
-const PMOCHub = lazy(() =>
+const PMOCHub = lazyWithRetry(() =>
   import('./components/PMOCHub').then((m) => ({ default: m.PMOCHub }))
 );
-const CertificatesReleased = lazy(() =>
+const CertificatesReleased = lazyWithRetry(() =>
   import('./components/CertificatesReleased').then((m) => ({ default: m.CertificatesReleased }))
 );
-const CoupleQARecords = lazy(() =>
+const CoupleQARecords = lazyWithRetry(() =>
   import('./components/CoupleQARecords').then((m) => ({ default: m.CoupleQARecords }))
 );
-const ConsolidatedReportsTab = lazy(() =>
+const ConsolidatedReportsTab = lazyWithRetry(() =>
   import('./components/ConsolidatedReportsTab').then((m) => ({
     default: m.ConsolidatedReportsTab,
   }))
 );
-const MunicipalScheduler = lazy(() =>
+const MunicipalScheduler = lazyWithRetry(() =>
   import('./components/MunicipalScheduler').then((m) => ({ default: m.MunicipalScheduler }))
 );
-const MunicipalCounselors = lazy(() =>
+const MunicipalCounselors = lazyWithRetry(() =>
   import('./components/MunicipalCounselors').then((m) => ({ default: m.MunicipalCounselors }))
 );
-const CertificateStudio = lazy(() =>
+const CertificateStudio = lazyWithRetry(() =>
   import('./components/CertificateStudio').then((m) => ({ default: m.CertificateStudio }))
 );
-const SuperAdminConsole = lazy(() =>
+const SuperAdminConsole = lazyWithRetry(() =>
   import('./components/SuperAdminConsole').then((m) => ({ default: m.SuperAdminConsole }))
 );
-const SuperAdminAlmanacTab = lazy(() =>
+const SuperAdminAlmanacTab = lazyWithRetry(() =>
   import('./components/SuperAdminAlmanacTab').then((m) => ({ default: m.SuperAdminAlmanacTab }))
 );
-const SuperAdminMonitoringTab = lazy(() =>
+const SuperAdminMonitoringTab = lazyWithRetry(() =>
   import('./components/SuperAdminMonitoringTab').then((m) => ({
     default: m.SuperAdminMonitoringTab,
   }))
 );
-const MunicipalAssistantManager = lazy(() =>
+const MunicipalAssistantManager = lazyWithRetry(() =>
   import('./components/MunicipalAssistantManager').then((m) => ({
     default: m.MunicipalAssistantManager,
   }))
 );
-const StaffAssignmentsConsole = lazy(() =>
+const StaffAssignmentsConsole = lazyWithRetry(() =>
   import('./components/StaffAssignmentsConsole').then((m) => ({
     default: m.StaffAssignmentsConsole,
   }))
 );
-const StaffRemindersConsole = lazy(() =>
+const StaffRemindersConsole = lazyWithRetry(() =>
   import('./components/StaffRemindersConsole').then((m) => ({
     default: m.StaffRemindersConsole,
   }))
 );
-const MalthusianScreensaverOverlay = lazy(() =>
+const MalthusianScreensaverOverlay = lazyWithRetry(() =>
   import('./components/MalthusianScreensaverOverlay').then((m) => ({
     default: m.MalthusianScreensaverOverlay,
   }))
 );
-const PaperGlider3D = lazy(() =>
+const PaperGlider3D = lazyWithRetry(() =>
   import('./components/minigame/PaperGlider3D').then((m) => ({
     default: m.PaperGlider3D,
   }))
@@ -103,6 +156,104 @@ const LazyViewFallback: React.FC<{ label?: string }> = ({ label = 'Loading modul
     <span className="text-sm font-medium">{label}</span>
   </div>
 );
+
+interface TabErrorBoundaryProps {
+  resetKey: string;
+  onGoHome?: () => void;
+  fullScreen?: boolean;
+  children: React.ReactNode;
+}
+
+interface TabErrorBoundaryState {
+  error: Error | null;
+}
+
+class TabErrorBoundary extends React.Component<TabErrorBoundaryProps, TabErrorBoundaryState> {
+  constructor(props: TabErrorBoundaryProps) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error): TabErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: TabErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  componentDidCatch(error: Error) {
+    if (isChunkLoadFailure(error)) {
+      tryGuardedChunkReload();
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      const isChunkErr = isChunkLoadFailure(this.state.error);
+      return (
+        <div
+          className={`${
+            this.props.fullScreen ? 'min-h-screen' : 'min-h-[45vh]'
+          } flex items-center justify-center p-6`}
+        >
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-lg p-6 text-center space-y-4">
+            <div className="w-11 h-11 mx-auto rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 font-bold text-lg">
+              !
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-bold text-slate-900">
+                {isChunkErr ? 'App Update Available' : 'Unable to Display This Section'}
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {isChunkErr
+                  ? 'A newer version of i-UPOD was just published. Refresh once to load the updated screen cleanly.'
+                  : 'Something went wrong while loading this tab. You can retry immediately or reload the app.'}
+              </p>
+              {!isChunkErr && this.state.error.message && (
+                <p className="text-[11px] font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 break-words">
+                  {this.state.error.message}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => this.setState({ error: null })}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 cursor-pointer"
+              >
+                Retry
+              </button>
+              {this.props.onGoHome && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    this.setState({ error: null });
+                    this.props.onGoHome?.();
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-900 cursor-pointer"
+                >
+                  Back to Dashboard
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+              >
+                Reload App
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 import {
   formatAccreditationDate,
   getExpiringCounselorAlerts,
@@ -324,15 +475,14 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
   children,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const enterAnimsRef = useRef<Animation[]>([]);
   const skipMountEntranceRef = useRef(skipMountEntrance);
   skipMountEntranceRef.current = skipMountEntrance;
-  const [isPresent, safeToRemove] = usePresence();
 
-  // Silky liquid-elastic cascade on tab mount (harmonized with the Venom dock)
+  // Silky liquid-elastic cascade on tab mount (runs inside Suspense once the tab is mounted,
+  // with a strict safety timeout so no card can ever remain hidden at opacity: 0).
   useLayoutEffect(() => {
     const stage = stageRef.current;
-    if (!stage || skipMountEntranceRef.current) return;
+    if (!stage || skipMountEntranceRef.current || typeof stage.animate !== 'function') return;
 
     if (reducedMotion) {
       const anim = stage.animate([{ opacity: 0 }, { opacity: 1 }], {
@@ -347,22 +497,36 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
 
     let cancelled = false;
     const anims: Animation[] = [];
-    const flowY = direction >= 0 ? 22 : -22;
+    const flowY = direction >= 0 ? 18 : -18;
+
+    const cleanupAll = () => {
+      anims.forEach((a) => {
+        try {
+          a.cancel();
+        } catch {
+          // ignore
+        }
+      });
+      cards.forEach((card) => {
+        card.style.willChange = '';
+      });
+    };
 
     cards.forEach((card, idx) => {
+      if (typeof card.animate !== 'function') return;
       card.style.willChange = 'transform, opacity';
-      const delay = Math.min(idx * 20, 140);
-      const driftX = idx % 2 === 0 ? 10 : 6;
+      const delay = Math.min(idx * 18, 120);
+      const driftX = idx % 2 === 0 ? 8 : 5;
 
       const anim = card.animate(
         [
           {
             opacity: 0,
-            transform: `translate3d(${driftX}px, ${flowY}px, 0px) scale(0.975)`,
+            transform: `translate3d(${driftX}px, ${flowY}px, 0px) scale(0.98)`,
           },
           {
             opacity: 1,
-            transform: 'translate3d(0px, 0px, 0px) scale(1.004)',
+            transform: 'translate3d(0px, 0px, 0px) scale(1.003)',
             offset: 0.74,
           },
           {
@@ -371,10 +535,10 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
           },
         ],
         {
-          duration: 320,
+          duration: 280,
           delay,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'both',
+          fill: 'backwards',
         }
       );
 
@@ -386,99 +550,23 @@ const TransformerPage: React.FC<TransformerPageProps> = ({
           }
         })
         .catch(() => {
-          // cancelled on exit
+          // cancelled on unmount
         });
 
       anims.push(anim);
     });
 
-    enterAnimsRef.current = anims;
+    // Guarantee animations never stall cards invisible on throttled mobile/background tabs
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) cleanupAll();
+    }, 620);
 
     return () => {
       cancelled = true;
-      anims.forEach((a) => a.cancel());
-      cards.forEach((card) => {
-        card.style.willChange = '';
-      });
-      enterAnimsRef.current = [];
+      window.clearTimeout(safetyTimer);
+      cleanupAll();
     };
   }, [direction, reducedMotion]);
-
-  // Crisp directional liquid melt-out when leaving tab (minimal handoff lag)
-  useEffect(() => {
-    if (isPresent) return;
-
-    const stage = stageRef.current;
-    if (!stage) {
-      safeToRemove();
-      return;
-    }
-
-    enterAnimsRef.current.forEach((a) => a.cancel());
-    enterAnimsRef.current = [];
-
-    if (reducedMotion) {
-      const anim = stage.animate([{ opacity: 1 }, { opacity: 0 }], {
-        duration: 80,
-        fill: 'forwards',
-      });
-      const fallback = window.setTimeout(safeToRemove, 100);
-      anim.finished.finally(() => {
-        window.clearTimeout(fallback);
-        safeToRemove();
-      });
-      return () => window.clearTimeout(fallback);
-    }
-
-    const cards = collectFlipCards(stage);
-    if (cards.length === 0) {
-      safeToRemove();
-      return;
-    }
-
-    let removed = false;
-    const finishExit = () => {
-      if (!removed) {
-        removed = true;
-        safeToRemove();
-      }
-    };
-
-    const exitY = direction >= 0 ? -14 : 14;
-    const anims: Animation[] = cards.map((card, idx) => {
-      const delay = Math.min(idx * 12, 72);
-      card.style.willChange = 'transform, opacity';
-      return card.animate(
-        [
-          {
-            opacity: 1,
-            transform: 'translate3d(0px, 0px, 0px) scale(1)',
-          },
-          {
-            opacity: 0,
-            transform: `translate3d(-8px, ${exitY}px, 0px) scale(0.978)`,
-          },
-        ],
-        {
-          duration: 150,
-          delay,
-          easing: 'cubic-bezier(0.4, 0, 1, 1)',
-          fill: 'forwards',
-        }
-      );
-    });
-
-    const safetyTimeout = window.setTimeout(finishExit, 255);
-    Promise.allSettled(anims.map((a) => a.finished)).then(() => {
-      window.clearTimeout(safetyTimeout);
-      finishExit();
-    });
-
-    return () => {
-      window.clearTimeout(safetyTimeout);
-      anims.forEach((a) => a.cancel());
-    };
-  }, [isPresent, safeToRemove, direction, reducedMotion]);
 
   return <div ref={stageRef}>{children}</div>;
 };
@@ -951,19 +1039,20 @@ function MainShell() {
     if (nextTab === currentTab) return;
     const prevIdx = TAB_ORDER.indexOf(currentTab);
     const nextIdx = TAB_ORDER.indexOf(nextTab);
-    React.startTransition(() => {
-      setFlipDirection(nextIdx >= prevIdx ? 1 : -1);
-      setCurrentTab(nextTab);
-    });
+    setFlipDirection(nextIdx >= prevIdx ? 1 : -1);
+    setCurrentTab(nextTab);
   };
 
   // Warm up frequently visited heavy tab chunks during browser idle time after sign-in
-  // so first click on Certificates Released or Couple Q&A Records has zero download/parse stall
+  // so first click on PMOC Hub, Archive, Schedules, or Q&A has zero download/parse stall
   useEffect(() => {
     if (!currentUser?.id) return;
     const preload = () => {
-      void import('./components/CertificatesReleased');
-      void import('./components/CoupleQARecords');
+      import('./components/CouplesAndResolver').catch(() => {});
+      import('./components/PMOCHub').catch(() => {});
+      import('./components/CertificatesReleased').catch(() => {});
+      import('./components/CoupleQARecords').catch(() => {});
+      import('./components/MunicipalScheduler').catch(() => {});
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -1505,14 +1594,17 @@ function MainShell() {
               </div>
             )}
 
-          <AnimatePresence mode="wait">
-            <TransformerPage
-              key={currentTab}
-              direction={flipDirection}
-              reducedMotion={Boolean(prefersReduced)}
-              skipMountEntrance={Boolean(loginTransition)}
-            >
-              <Suspense fallback={<LazyViewFallback />}>
+          <TabErrorBoundary
+            resetKey={currentTab}
+            onGoHome={currentTab !== 'statistics' ? () => handleSelectTab('statistics') : undefined}
+          >
+            <Suspense fallback={<LazyViewFallback />}>
+              <TransformerPage
+                key={currentTab}
+                direction={flipDirection}
+                reducedMotion={Boolean(prefersReduced)}
+                skipMountEntrance={Boolean(loginTransition)}
+              >
                 {currentTab === 'statistics' && <StatisticsDashboard />}
 
                 {currentTab === 'couples' && (
@@ -1612,9 +1704,9 @@ function MainShell() {
                   ) : isProvinceManager || isEffectiveDistrictSupervisor ? (
                     <StaffAssignmentsConsole />
                   ) : null)}
-              </Suspense>
-            </TransformerPage>
-          </AnimatePresence>
+              </TransformerPage>
+            </Suspense>
+          </TabErrorBoundary>
         </main>
       </div>
 
@@ -1895,8 +1987,10 @@ function MainShell() {
 
 export default function App() {
   return (
-    <IUPODProvider>
-      <MainShell />
-    </IUPODProvider>
+    <TabErrorBoundary resetKey="root" fullScreen>
+      <IUPODProvider>
+        <MainShell />
+      </IUPODProvider>
+    </TabErrorBoundary>
   );
 }

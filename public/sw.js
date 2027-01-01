@@ -3,7 +3,7 @@
  * recognize full PWA installability while keeping all /api/, Supabase, and manifest traffic fresh.
  */
 
-const CACHE_VERSION = 'iupod-pwa-v4';
+const CACHE_VERSION = 'iupod-pwa-v5';
 const APP_SHELL_ASSETS = ['/'];
 
 self.addEventListener('install', (event) => {
@@ -78,6 +78,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Hashed Vite assets and barangay map JSONs: Cache-first with background refresh
+  // Never cache HTML fallback responses under /assets/ or /maps/ (prevents stale chunk poisoning)
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/maps/')
@@ -86,7 +87,13 @@ self.addEventListener('fetch', (event) => {
       caches.match(request).then((cached) => {
         const networkFetch = fetch(request)
           .then((response) => {
-            if (response && response.ok && response.type === 'basic') {
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (
+              response &&
+              response.ok &&
+              response.type === 'basic' &&
+              !contentType.includes('text/html')
+            ) {
               const copy = response.clone();
               caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
             }

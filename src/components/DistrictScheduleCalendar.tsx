@@ -184,6 +184,7 @@ interface DistrictScheduleCalendarProps {
   canConfirmTransfers: boolean;
   canCreateCalendarNotes?: boolean;
   canCreateOfficialActivities?: boolean;
+  isSuperAdmin?: boolean;
   isManagerOrAdmin?: boolean;
   isSupervisorOnly?: boolean;
   allowedNoteDistricts?: string[];
@@ -231,6 +232,7 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
   canConfirmTransfers,
   canCreateCalendarNotes = false,
   canCreateOfficialActivities = false,
+  isSuperAdmin = false,
   isManagerOrAdmin = false,
   isSupervisorOnly = false,
   allowedNoteDistricts = [],
@@ -2610,6 +2612,7 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
               : canCreateCalendarNotes
           }
           canCreateOfficialActivities={canCreateOfficialActivities}
+          isSuperAdmin={isSuperAdmin}
           isManagerOrAdmin={isManagerOrAdmin}
           isSupervisorOnly={isSupervisorOnly}
           currentUserId={currentUser?.id}

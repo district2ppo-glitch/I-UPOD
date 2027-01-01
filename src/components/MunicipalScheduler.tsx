@@ -1123,6 +1123,7 @@ export const MunicipalScheduler: React.FC = () => {
         canConfirmTransfers={canConfirmTransfers}
         canCreateCalendarNotes={canCreateCalendarNotes}
         canCreateOfficialActivities={canCreateOfficialActivities}
+        isSuperAdmin={isSuperAdmin}
         isManagerOrAdmin={isManagerOrAdmin}
         isSupervisorOnly={isSupervisorOnly}
         allowedNoteDistricts={allowedNoteDistricts}

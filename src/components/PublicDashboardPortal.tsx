@@ -65,6 +65,7 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
   const [district, setDistrict] = useState<string>('all');
   const [municipalityId, setMunicipalityId] = useState<string>('all');
   const [questionStage, setQuestionStage] = useState<'all' | 'part1_pre_intake' | 'part2_office_exam'>('all');
+  const [part2LayoutOrder, setPart2LayoutOrder] = useState<'balanced' | 'form'>('balanced');
 
   const [data, setData] = useState<PublicDashboardPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -167,12 +168,104 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
     );
   }, [selectedMuniName]);
 
-  const visibleQuestions = useMemo(() => {
-    if (!data) return [];
-    return data.questionStats.filter((q) =>
-      questionStage === 'all' ? true : q.stage === questionStage
-    );
-  }, [data, questionStage]);
+  const { visiblePart1Questions, visiblePart2Questions } = useMemo(() => {
+    if (!data) {
+      return {
+        visiblePart1Questions: [] as PublicDashboardPayload['questionStats'],
+        visiblePart2Questions: [] as PublicDashboardPayload['questionStats'],
+      };
+    }
+    const p1 =
+      questionStage === 'part2_office_exam'
+        ? []
+        : data.questionStats.filter((q) => q.stage !== 'part2_office_exam');
+    const p2Raw =
+      questionStage === 'part1_pre_intake'
+        ? []
+        : data.questionStats.filter((q) => q.stage === 'part2_office_exam');
+
+    if (part2LayoutOrder === 'form' || p2Raw.length <= 2) {
+      return { visiblePart1Questions: p1, visiblePart2Questions: p2Raw };
+    }
+
+    type MeasuredPublicPart2 = {
+      q: PublicDashboardPayload['questionStats'][number];
+      groupKey: string;
+      weight: number;
+      idx: number;
+    };
+
+    const measured: MeasuredPublicPart2[] = p2Raw.map((q, idx) => {
+      if (q.suppressedForPrivacy) {
+        return { q, groupKey: 'suppressed:0', weight: 1.5, idx };
+      }
+      if (q.totalRespondents === 0) {
+        return { q, groupKey: 'empty:0', weight: 1.0, idx };
+      }
+      if (q.type === 'likert_matrix' && q.matrixStatements && q.matrixStatements.length > 0) {
+        const stmtCount = q.matrixStatements.length;
+        return {
+          q,
+          groupKey: `matrix:${stmtCount}`,
+          weight: stmtCount === 1 ? 2.5 : 2 + stmtCount * 1.45,
+          idx,
+        };
+      }
+      const optCount = Math.min(q.options.length, 10);
+      return {
+        q,
+        groupKey: `opts:${optCount}`,
+        weight: 1.5 + optCount * 0.85,
+        idx,
+      };
+    });
+
+    const groups = new Map<string, MeasuredPublicPart2[]>();
+    for (const m of measured) {
+      const list = groups.get(m.groupKey) || [];
+      list.push(m);
+      groups.set(m.groupKey, list);
+    }
+
+    const pairs: Array<{ items: MeasuredPublicPart2[]; avgWeight: number; firstIdx: number }> = [];
+    const leftovers: MeasuredPublicPart2[] = [];
+
+    for (const list of groups.values()) {
+      for (let i = 0; i + 1 < list.length; i += 2) {
+        pairs.push({
+          items: [list[i], list[i + 1]],
+          avgWeight: (list[i].weight + list[i + 1].weight) / 2,
+          firstIdx: Math.min(list[i].idx, list[i + 1].idx),
+        });
+      }
+      if (list.length % 2 === 1) leftovers.push(list[list.length - 1]);
+    }
+
+    leftovers.sort((a, b) => a.weight - b.weight || a.idx - b.idx);
+    let finalOdd: MeasuredPublicPart2 | null = null;
+    for (let i = 0; i < leftovers.length; i += 2) {
+      if (i + 1 < leftovers.length) {
+        pairs.push({
+          items: [leftovers[i], leftovers[i + 1]],
+          avgWeight: (leftovers[i].weight + leftovers[i + 1].weight) / 2,
+          firstIdx: Math.min(leftovers[i].idx, leftovers[i + 1].idx),
+        });
+      } else {
+        finalOdd = leftovers[i];
+      }
+    }
+
+    pairs.sort((a, b) => a.avgWeight - b.avgWeight || a.firstIdx - b.firstIdx);
+    const balanced: PublicDashboardPayload['questionStats'] = [];
+    for (const pair of pairs) {
+      for (const m of pair.items) balanced.push(m.q);
+    }
+    if (finalOdd) balanced.push(finalOdd.q);
+
+    return { visiblePart1Questions: p1, visiblePart2Questions: balanced };
+  }, [data, questionStage, part2LayoutOrder]);
+
+  const visibleQuestionsCount = visiblePart1Questions.length + visiblePart2Questions.length;
 
   const part1Count = useMemo(
     () => (data ? data.questionStats.filter((q) => q.stage === 'part1_pre_intake').length : 0),
@@ -687,172 +780,249 @@ export const PublicDashboardPortal: React.FC<PublicDashboardPortalProps> = ({ on
                   </p>
                 </div>
 
-                <div className="inline-flex items-center gap-0.5 p-1 bg-slate-100 border border-slate-200 rounded-xl self-start sm:self-auto">
-                  {(
-                    [
-                      { id: 'all', label: `All (${part1Count + part2Count})` },
-                      { id: 'part1_pre_intake', label: `Part 1 (${part1Count})` },
-                      { id: 'part2_office_exam', label: `Part 2 (${part2Count})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setQuestionStage(tab.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                        questionStage === tab.id
-                          ? tab.id === 'part2_office_exam'
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  {visiblePart2Questions.length >= 2 && (
+                    <div className="inline-flex items-center gap-0.5 p-1 bg-sky-50 border border-sky-200 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => setPart2LayoutOrder('balanced')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                          part2LayoutOrder === 'balanced'
                             ? 'bg-sky-700 text-white shadow-2xs'
-                            : 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                            : 'text-sky-900 hover:bg-sky-100/70'
+                        }`}
+                      >
+                        Part 2: Balanced
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPart2LayoutOrder('form')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                          part2LayoutOrder === 'form'
+                            ? 'bg-slate-900 text-white shadow-2xs'
+                            : 'text-sky-900 hover:bg-sky-100/70'
+                        }`}
+                      >
+                        Form Order
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="inline-flex items-center gap-0.5 p-1 bg-slate-100 border border-slate-200 rounded-xl">
+                    {(
+                      [
+                        { id: 'all', label: `All (${part1Count + part2Count})` },
+                        { id: 'part1_pre_intake', label: `Part 1 (${part1Count})` },
+                        { id: 'part2_office_exam', label: `Part 2 (${part2Count})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setQuestionStage(tab.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          questionStage === tab.id
+                            ? tab.id === 'part2_office_exam'
+                              ? 'bg-sky-700 text-white shadow-2xs'
+                              : 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              {visibleQuestions.length === 0 ? (
+              {visibleQuestionsCount === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-500">
                   No dashboard-enabled questions in this section yet.
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {visibleQuestions.map((q) => {
-                    const isPart2 = q.stage === 'part2_office_exam';
-                    const maxOptTotal = Math.max(1, ...q.options.map((o) => o.total));
-                    return (
-                      <div
-                        key={q.id}
-                        className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  isPart2
-                                    ? 'bg-sky-100 text-sky-900 border border-sky-200'
-                                    : 'bg-teal-50 text-teal-900 border border-teal-200'
-                                }`}
-                              >
-                                {isPart2 ? 'Part 2 In-Office' : 'Part 1 Intake'}
-                              </span>
-                              <span className="text-[10px] font-semibold text-slate-500">
-                                {q.category}
-                              </span>
-                            </div>
-                            <h3 className="text-sm font-bold text-slate-900 leading-snug">
-                              {q.label}
-                            </h3>
+              ) : (() => {
+                const renderPublicCard = (q: PublicDashboardPayload['questionStats'][number]) => {
+                  const isPart2 = q.stage === 'part2_office_exam';
+                  const maxOptTotal = Math.max(1, ...q.options.map((o) => o.total));
+                  return (
+                    <div
+                      key={q.id}
+                      className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                isPart2
+                                  ? 'bg-sky-100 text-sky-900 border border-sky-200'
+                                  : 'bg-teal-50 text-teal-900 border border-teal-200'
+                              }`}
+                            >
+                              {isPart2 ? 'Part 2 In-Office' : 'Part 1 Intake'}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              {q.category}
+                            </span>
+                            {q.type === 'likert_matrix' &&
+                              q.matrixStatements &&
+                              q.matrixStatements.length > 1 && (
+                                <span className="text-[10px] font-mono-tabular font-semibold text-sky-700">
+                                  · {q.matrixStatements.length} items
+                                </span>
+                              )}
                           </div>
-                          <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 shrink-0">
-                            n = {q.totalRespondents}
+                          <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                            {q.label}
+                          </h3>
+                        </div>
+                        <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 shrink-0">
+                          n = {q.totalRespondents}
+                        </span>
+                      </div>
+
+                      {q.suppressedForPrivacy ? (
+                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2">
+                          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          <span>
+                            <strong>Privacy Shield Active:</strong> Fewer than{' '}
+                            {PUBLIC_PART2_MIN_RESPONDENTS} Part 2 respondents in the current filter. Widen the district, municipality, or date range to view aggregate percentages.
                           </span>
                         </div>
-
-                        {q.suppressedForPrivacy ? (
-                          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2">
-                            <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                            <span>
-                              <strong>Privacy Shield Active:</strong> Fewer than{' '}
-                              {PUBLIC_PART2_MIN_RESPONDENTS} Part 2 respondents in the current filter. Widen the district, municipality, or date range to view aggregate percentages.
-                            </span>
-                          </div>
-                        ) : q.totalRespondents === 0 ? (
-                          <p className="text-xs text-slate-400 py-2">
-                            No responses recorded for the selected period/scope yet.
-                          </p>
-                        ) : q.type === 'likert_matrix' && q.matrixStatements ? (
-                          <div className="space-y-3">
-                            {q.matrixStatements.map((st, idx) => (
-                              <div
-                                key={`${idx}_${st.statement}`}
-                                className="p-3 rounded-lg bg-white border border-slate-200/80 space-y-2"
-                              >
-                                <p className="text-xs font-semibold text-slate-800 leading-snug">
-                                  {idx + 1}. {st.statement}
-                                </p>
-                                <div className="space-y-1.5">
-                                  {st.ratings
-                                    .filter((r) => r.total > 0)
-                                    .map((r) => {
-                                      const pct =
-                                        st.totalResponses > 0
-                                          ? Math.round((r.total / st.totalResponses) * 100)
-                                          : 0;
-                                      return (
-                                        <div key={r.label} className="space-y-0.5 text-[11px]">
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="font-medium text-slate-700 truncate">
-                                              {r.label}
-                                            </span>
-                                            <span className="font-mono-tabular font-semibold text-slate-600 shrink-0">
-                                              {r.total} ({pct}%) · G:{r.groom} B:{r.bride}
-                                            </span>
-                                          </div>
-                                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                                            <div
-                                              className="h-full bg-sky-600 rounded-full"
-                                              style={{ width: `${pct}%` }}
-                                            />
-                                          </div>
+                      ) : q.totalRespondents === 0 ? (
+                        <p className="text-xs text-slate-400 py-2">
+                          No responses recorded for the selected period/scope yet.
+                        </p>
+                      ) : q.type === 'likert_matrix' && q.matrixStatements ? (
+                        <div className="space-y-3">
+                          {q.matrixStatements.map((st, idx) => (
+                            <div
+                              key={`${idx}_${st.statement}`}
+                              className="p-3 rounded-lg bg-white border border-slate-200/80 space-y-2"
+                            >
+                              <p className="text-xs font-semibold text-slate-800 leading-snug">
+                                {idx + 1}. {st.statement}
+                              </p>
+                              <div className="space-y-1.5">
+                                {st.ratings
+                                  .filter((r) => r.total > 0)
+                                  .map((r) => {
+                                    const pct =
+                                      st.totalResponses > 0
+                                        ? Math.round((r.total / st.totalResponses) * 100)
+                                        : 0;
+                                    return (
+                                      <div key={r.label} className="space-y-0.5 text-[11px]">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-medium text-slate-700 truncate">
+                                            {r.label}
+                                          </span>
+                                          <span className="font-mono-tabular font-semibold text-slate-600 shrink-0">
+                                            {r.total} ({pct}%) · G:{r.groom} B:{r.bride}
+                                          </span>
                                         </div>
-                                      );
-                                    })}
+                                        <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                                          <div
+                                            className="h-full bg-sky-600 rounded-full"
+                                            style={{ width: `${pct}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {q.options.slice(0, 10).map((opt) => {
+                            const sharePct =
+                              q.totalRespondents > 0
+                                ? Math.round((opt.total / q.totalRespondents) * 100)
+                                : 0;
+                            const barPct = Math.round((opt.total / maxOptTotal) * 100);
+                            return (
+                              <div key={opt.label} className="space-y-1 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-medium text-slate-800 truncate">
+                                    {opt.label}
+                                  </span>
+                                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-600 shrink-0">
+                                    {opt.total} ({sharePct}%) · G:{opt.groom} B:{opt.bride}
+                                  </span>
+                                </div>
+                                <div className="h-2.5 bg-slate-200/70 rounded-full overflow-hidden flex">
+                                  <div
+                                    className="h-full bg-sky-600"
+                                    style={{
+                                      width: `${Math.round((opt.groom / maxOptTotal) * 100)}%`,
+                                    }}
+                                  />
+                                  <div
+                                    className="h-full bg-rose-500"
+                                    style={{
+                                      width: `${Math.round((opt.bride / maxOptTotal) * 100)}%`,
+                                    }}
+                                  />
+                                  {opt.groom === 0 && opt.bride === 0 && (
+                                    <div
+                                      className="h-full bg-teal-600"
+                                      style={{ width: `${barPct}%` }}
+                                    />
+                                  )}
                                 </div>
                               </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            {q.options.slice(0, 10).map((opt) => {
-                              const sharePct =
-                                q.totalRespondents > 0
-                                  ? Math.round((opt.total / q.totalRespondents) * 100)
-                                  : 0;
-                              const barPct = Math.round((opt.total / maxOptTotal) * 100);
-                              return (
-                                <div key={opt.label} className="space-y-1 text-xs">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-medium text-slate-800 truncate">
-                                      {opt.label}
-                                    </span>
-                                    <span className="font-mono-tabular text-[11px] font-semibold text-slate-600 shrink-0">
-                                      {opt.total} ({sharePct}%) · G:{opt.groom} B:{opt.bride}
-                                    </span>
-                                  </div>
-                                  <div className="h-2.5 bg-slate-200/70 rounded-full overflow-hidden flex">
-                                    <div
-                                      className="h-full bg-sky-600"
-                                      style={{
-                                        width: `${Math.round((opt.groom / maxOptTotal) * 100)}%`,
-                                      }}
-                                    />
-                                    <div
-                                      className="h-full bg-rose-500"
-                                      style={{
-                                        width: `${Math.round((opt.bride / maxOptTotal) * 100)}%`,
-                                      }}
-                                    />
-                                    {opt.groom === 0 && opt.bride === 0 && (
-                                      <div
-                                        className="h-full bg-teal-600"
-                                        style={{ width: `${barPct}%` }}
-                                      />
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                const showBothSections =
+                  visiblePart1Questions.length > 0 && visiblePart2Questions.length > 0;
+
+                return (
+                  <div className="space-y-5">
+                    {visiblePart1Questions.length > 0 && (
+                      <div className="space-y-3">
+                        {showBothSections && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                              Part 1 · Pre-Intake ({visiblePart1Questions.length})
+                            </span>
+                            <span className="text-[11px] text-slate-400">Form order</span>
                           </div>
                         )}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {visiblePart1Questions.map(renderPublicCard)}
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    )}
+
+                    {visiblePart2Questions.length > 0 && (
+                      <div className={showBothSections ? 'space-y-3 pt-4 border-t border-slate-200' : 'space-y-3'}>
+                        {showBothSections && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-sky-800 uppercase tracking-wide">
+                              Part 2 · In-Office ({visiblePart2Questions.length})
+                            </span>
+                            <span className="text-[11px] text-sky-700 font-medium">
+                              {part2LayoutOrder === 'balanced'
+                                ? 'Paired side-by-side by item count'
+                                : 'Form order'}
+                            </span>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {visiblePart2Questions.map(renderPublicCard)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
 
             {/* Footer Attribution */}
