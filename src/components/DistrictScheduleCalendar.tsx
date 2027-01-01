@@ -864,6 +864,17 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
         </div>
       )}
 
+      {/* Full-width concise usage tip (scrolls naturally above frozen header so the sticky bar stays slim & uncluttered) */}
+      <div className="hidden sm:flex items-center justify-between gap-3 px-4 sm:px-5 py-1.5 bg-slate-50/60 border-b border-slate-100 text-[11px] text-slate-500">
+        <p className="leading-snug">
+          {isAssistantRole
+            ? 'Click + Add on any date to propose a PMOC schedule (requires Municipal Encoder approval), or drag an approved schedule to request a transfer.'
+            : canTransfer
+            ? 'Drag and drop your municipality’s schedule onto any date to transfer immediately. Surrounding LGUs appear as seal icons.'
+            : 'Surrounding municipalities in your district appear as seal icons on each date. Click any schedule or municipal icon to inspect details.'}
+        </p>
+      </div>
+
       {/* FROZEN STICKY HEADER: Month Title, Controls & Sun–Sat Day-of-Week Row */}
       <div
         className={`sticky top-[104px] md:top-[132px] z-20 bg-white/95 backdrop-blur-md shadow-xs border-b border-slate-200 ${
@@ -872,16 +883,16 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
             : ''
         }`}
       >
-        {/* Top Calendar Bar */}
-        <div className="px-4 sm:px-5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-sky-700" />
+        {/* Top Calendar Bar — Clean 2-Row Layout (no cramped side columns or overflow) */}
+        <div className="px-4 sm:px-5 py-2.5 space-y-2">
+          {/* Row 1: Title, Scope Badge, Month Count + Month Navigation & Primary Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+                <Calendar className="w-4 h-4 text-sky-700 shrink-0" />
                 <span>{isAssistantRole ? 'Municipal PMOC Calendar' : 'District PMOC Calendar'}</span>
               </h2>
-              <span className="text-xs text-slate-400">·</span>
-              <span className="text-xs font-semibold text-sky-800">
+              <span className="px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[11px] font-semibold text-sky-800 whitespace-nowrap">
                 {isAssistantRole
                   ? activeMuni
                     ? `Municipality of ${activeMuni.name}`
@@ -890,48 +901,152 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
                   ? 'All Districts'
                   : selectedDistrict}
               </span>
-              <span className="text-xs text-slate-400">·</span>
-              <span className="text-xs text-slate-600 font-mono-tabular">
+              <span className="text-xs text-slate-600 font-mono-tabular whitespace-nowrap">
                 {monthTotalSessions} plotted in {monthTitle.split(' ')[0]}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 hidden sm:block">
-              {isAssistantRole
-                ? 'Click + Add on any date to propose a PMOC schedule (requires Municipal Encoder approval), or drag an approved schedule onto another date to request a transfer.'
-                : canTransfer
-                ? 'Drag and drop your municipality’s schedule onto any date to transfer it immediately. Surrounding municipalities appear as seal icons on each date.'
-                : 'Surrounding municipalities in your district appear as seal icons on each date. Click any schedule or municipal icon to inspect details.'}
-            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  onDragOver={(e) => {
+                    if (!draggingSessionId) return;
+                    e.preventDefault();
+                    scheduleAutoFlipMonth(-1);
+                  }}
+                  onDragLeave={clearAutoFlipMonth}
+                  className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
+                    draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
+                  }`}
+                  title={
+                    draggingSessionId
+                      ? 'Hold dragged schedule here to switch to previous month'
+                      : 'Previous Month'
+                  }
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={jumpToToday}
+                  className="px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-50 border-x border-slate-200 cursor-pointer whitespace-nowrap min-w-[122px] text-center"
+                >
+                  {monthTitle}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  onDragOver={(e) => {
+                    if (!draggingSessionId) return;
+                    e.preventDefault();
+                    scheduleAutoFlipMonth(1);
+                  }}
+                  onDragLeave={clearAutoFlipMonth}
+                  className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
+                    draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
+                  }`}
+                  title={
+                    draggingSessionId
+                      ? 'Hold dragged schedule here to switch to next month'
+                      : 'Next Month'
+                  }
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={jumpToToday}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                Today
+              </button>
+
+              {canCreateCalendarNotes && (
+                <button
+                  type="button"
+                  onClick={() => openCreateNoteForDate(todayIso)}
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-950 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title="Schedule District Meeting, General Conference, RP/AHYD Lecture, Other Event, or LGU No-Work Note"
+                >
+                  <StickyNote className="w-3.5 h-3.5 text-violet-700" />
+                  <span>+ Event / Note</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowPrintPoster(true)}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title="Open landscape print-ready Monthly PMOC Schedule Poster"
+              >
+                <Printer className="w-3.5 h-3.5 text-sky-700" />
+                <span className="hidden sm:inline">Print Calendar</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Segmented View Mode Switcher: Month Grid | Large-Print Upcoming List */}
-            <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setViewMode('month')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
-                  viewMode === 'month'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <CalendarDays className="w-3.5 h-3.5" />
-                <span>Month</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('agenda')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
-                  viewMode === 'agenda'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Large-print chronological agenda list (ideal for phones & 50+ staff)"
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Upcoming List</span>
-              </button>
+          {/* Row 2: View Mode, Layer Filter & District / Municipality Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Segmented View Mode Switcher: Month Grid | Large-Print Upcoming List */}
+              <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('month')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                    viewMode === 'month'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>Month</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('agenda')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                    viewMode === 'agenda'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Large-print chronological agenda list (ideal for phones & 50+ staff)"
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>Upcoming List</span>
+                </button>
+              </div>
+
+              {/* Compact Layer Filter Toggle (Anti-Clutter: All | PMOC | Events & Lectures) */}
+              <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-semibold">
+                {(
+                  [
+                    { id: 'all' as const, label: 'All' },
+                    { id: 'pmoc' as const, label: 'PMOC' },
+                    {
+                      id: 'events' as const,
+                      label: monthEventCount > 0 ? `Events (${monthEventCount})` : 'Events',
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setCalendarLayerFilter(tab.id)}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition whitespace-nowrap ${
+                      calendarLayerFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {canSwitchDistrict && districts.length > 1 && (
@@ -974,113 +1089,6 @@ export const DistrictScheduleCalendar: React.FC<DistrictScheduleCalendarProps> =
                 </select>
               </div>
             )}
-
-            <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
-              <button
-                type="button"
-                onClick={() => shiftMonth(-1)}
-                onDragOver={(e) => {
-                  if (!draggingSessionId) return;
-                  e.preventDefault();
-                  scheduleAutoFlipMonth(-1);
-                }}
-                onDragLeave={clearAutoFlipMonth}
-                className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
-                  draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
-                }`}
-                title={
-                  draggingSessionId
-                    ? 'Hold dragged schedule here to switch to previous month'
-                    : 'Previous Month'
-                }
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={jumpToToday}
-                className="px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-50 border-x border-slate-200 cursor-pointer whitespace-nowrap min-w-[122px] text-center"
-              >
-                {monthTitle}
-              </button>
-              <button
-                type="button"
-                onClick={() => shiftMonth(1)}
-                onDragOver={(e) => {
-                  if (!draggingSessionId) return;
-                  e.preventDefault();
-                  scheduleAutoFlipMonth(1);
-                }}
-                onDragLeave={clearAutoFlipMonth}
-                className={`px-2 py-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer transition ${
-                  draggingSessionId ? 'bg-sky-50 text-sky-800' : ''
-                }`}
-                title={
-                  draggingSessionId
-                    ? 'Hold dragged schedule here to switch to next month'
-                    : 'Next Month'
-                }
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={jumpToToday}
-              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
-            >
-              Today
-            </button>
-
-            {/* Compact Layer Filter Toggle (Anti-Clutter: All | PMOC | Events & Lectures) */}
-            <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-semibold">
-              {(
-                [
-                  { id: 'all' as const, label: 'All' },
-                  { id: 'pmoc' as const, label: 'PMOC' },
-                  {
-                    id: 'events' as const,
-                    label: monthEventCount > 0 ? `Events (${monthEventCount})` : 'Events',
-                  },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setCalendarLayerFilter(tab.id)}
-                  className={`px-2 py-1 rounded-md cursor-pointer transition whitespace-nowrap ${
-                    calendarLayerFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {canCreateCalendarNotes && (
-              <button
-                type="button"
-                onClick={() => openCreateNoteForDate(todayIso)}
-                className="px-2.5 py-1.5 text-xs font-semibold border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-950 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Schedule District Meeting, General Conference, RP/AHYD Lecture, Other Event, or LGU No-Work Note"
-              >
-                <StickyNote className="w-3.5 h-3.5 text-violet-700" />
-                <span>+ Event / Note</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowPrintPoster(true)}
-              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              title="Open landscape print-ready Monthly PMOC Schedule Poster"
-            >
-              <Printer className="w-3.5 h-3.5 text-sky-700" />
-              <span className="hidden sm:inline">Print Calendar</span>
-            </button>
           </div>
         </div>
 
