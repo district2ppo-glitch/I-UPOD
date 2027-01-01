@@ -52,6 +52,10 @@ interface DashboardPresentationModalProps {
     totalRegistered: number;
     totalCertified: number;
     hasCertifiedData: boolean;
+    seriesALabel?: string;
+    seriesBLabel?: string;
+    seriesAShortLabel?: string;
+    seriesBShortLabel?: string;
   };
   ageBracketDonutData: DonutSliceDatum[];
   activeMunicipalityBarData: HorizontalBarDatum[];
@@ -341,19 +345,21 @@ export const DashboardPresentationModal: React.FC<DashboardPresentationModalProp
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-950 font-bold font-mono-tabular">
-                      PMO Certified Couples: {trendModel.totalRegistered}
+                      {trendModel.seriesALabel || 'PMO Certified Couples'}: {trendModel.totalRegistered}
                     </span>
                     {trendModel.hasCertifiedData && (
                       <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-bold font-mono-tabular">
-                        PMC Certified People: {trendModel.totalCertified}
+                        {trendModel.seriesBLabel || 'PMC Certified Couples'}: {trendModel.totalCertified}
                       </span>
                     )}
                   </div>
                   <div className="rounded-2xl border border-slate-200 p-5 bg-white">
                     <PunchyTrendLineChart
                       data={trendModel.points}
-                      seriesALabel="PMO Certified Couples"
-                      seriesBLabel="PMC Certified People"
+                      seriesALabel={trendModel.seriesALabel || 'PMO Certified Couples'}
+                      seriesBLabel={trendModel.seriesBLabel || 'PMC Certified Couples'}
+                      seriesAShortLabel={trendModel.seriesAShortLabel || 'PMO'}
+                      seriesBShortLabel={trendModel.seriesBShortLabel || 'PMC'}
                       seriesAColor="#0F766E"
                       seriesBColor="#D97706"
                       showSeriesB={trendModel.hasCertifiedData}

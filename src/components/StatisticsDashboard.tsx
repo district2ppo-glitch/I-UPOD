@@ -186,6 +186,7 @@ export const StatisticsDashboard: React.FC = () => {
   const [copiedPublicDashUrl, setCopiedPublicDashUrl] = useState<boolean>(false);
   const [barangayHeatmapCountMode, setBarangayHeatmapCountMode] =
     useState<BarangayHeatCountMode>('partners');
+  const [chartUnitMode, setChartUnitMode] = useState<'couples' | 'people'>('couples');
 
   // Keep Barangay Heat Map year strictly synced with the Dashboard Period selector
   const barangayHeatmapYear: 'all' | number =
@@ -511,6 +512,18 @@ export const StatisticsDashboard: React.FC = () => {
     let age18to20 = 0;
     let age21to25 = 0;
     let age26Plus = 0;
+    let ageUnder18G = 0;
+    let ageUnder18B = 0;
+    let age18to20G = 0;
+    let age18to20B = 0;
+    let age21to25G = 0;
+    let age21to25B = 0;
+    let age26PlusG = 0;
+    let age26PlusB = 0;
+    let groomAgeSum = 0;
+    let groomAgeCount = 0;
+    let brideAgeSum = 0;
+    let brideAgeCount = 0;
 
     let urbanMale = 0;
     let urbanFemale = 0;
@@ -552,17 +565,43 @@ export const StatisticsDashboard: React.FC = () => {
         return null;
       };
 
-      const resolvedAges = [
-        resolvePartnerAge(cp.groomAge, cp.intake.groomAnswers),
-        resolvePartnerAge(cp.brideAge, cp.intake.brideAnswers),
-      ];
+      const groomResolvedAge = resolvePartnerAge(cp.groomAge, cp.intake.groomAnswers);
+      const brideResolvedAge = resolvePartnerAge(cp.brideAge, cp.intake.brideAnswers);
 
-      for (const age of resolvedAges) {
-        if (age === null) continue;
-        if (age < 18) ageUnder18++;
-        else if (age <= 20) age18to20++;
-        else if (age <= 25) age21to25++;
-        else age26Plus++;
+      if (groomResolvedAge !== null) {
+        groomAgeSum += groomResolvedAge;
+        groomAgeCount++;
+        if (groomResolvedAge < 18) {
+          ageUnder18++;
+          ageUnder18G++;
+        } else if (groomResolvedAge <= 20) {
+          age18to20++;
+          age18to20G++;
+        } else if (groomResolvedAge <= 25) {
+          age21to25++;
+          age21to25G++;
+        } else {
+          age26Plus++;
+          age26PlusG++;
+        }
+      }
+
+      if (brideResolvedAge !== null) {
+        brideAgeSum += brideResolvedAge;
+        brideAgeCount++;
+        if (brideResolvedAge < 18) {
+          ageUnder18++;
+          ageUnder18B++;
+        } else if (brideResolvedAge <= 20) {
+          age18to20++;
+          age18to20B++;
+        } else if (brideResolvedAge <= 25) {
+          age21to25++;
+          age21to25B++;
+        } else {
+          age26Plus++;
+          age26PlusB++;
+        }
       }
 
       const addrFields = muniForm.fields.filter(
@@ -596,9 +635,14 @@ export const StatisticsDashboard: React.FC = () => {
     const pmoCertifiedPeople = totalCouples * 2;
     const pmcCertifiedCouples = scopedPmcCouples.length;
     const pmcCertifiedPeople = pmcCertifiedCouples * 2;
+    const pmoOnlyCouples = Math.max(0, totalCouples - pmcCertifiedCouples);
     const completionRate =
       totalCouples > 0 ? Math.round((pmcCertifiedCouples / totalCouples) * 100) : 0;
     const ageRecordedCount = ageUnder18 + age18to20 + age21to25 + age26Plus;
+    const avgGroomAge =
+      groomAgeCount > 0 ? Math.round((groomAgeSum / groomAgeCount) * 10) / 10 : null;
+    const avgBrideAge =
+      brideAgeCount > 0 ? Math.round((brideAgeSum / brideAgeCount) * 10) / 10 : null;
     const urbanTotal = urbanMale + urbanFemale;
     const ruralTotal = ruralMale + ruralFemale;
     const urbanRuralRecordedCount = urbanTotal + ruralTotal;
@@ -606,6 +650,7 @@ export const StatisticsDashboard: React.FC = () => {
     return {
       totalCouples,
       pmoCertifiedPeople,
+      pmoOnlyCouples,
       pmcCertifiedCouples,
       pmcCertifiedPeople,
       part1Complete,
@@ -618,6 +663,16 @@ export const StatisticsDashboard: React.FC = () => {
       age18to20,
       age21to25,
       age26Plus,
+      ageUnder18G,
+      ageUnder18B,
+      age18to20G,
+      age18to20B,
+      age21to25G,
+      age21to25B,
+      age26PlusG,
+      age26PlusB,
+      avgGroomAge,
+      avgBrideAge,
       ageRecordedCount,
       urbanMale,
       urbanFemale,
@@ -629,8 +684,17 @@ export const StatisticsDashboard: React.FC = () => {
     };
   }, [scopedCouples, scopedPmcCouples, forms, activeForm, municipalities]);
 
-  // Dynamic PMO & PMC Certification Trend (automatically adapts window & granularity to available records)
+  // Dynamic PMO & PMC Certification Trend (unit-matched so PMO & PMC share the exact same Y-axis scale)
   const trendChartModel = useMemo(() => {
+    const unitMult = chartUnitMode === 'people' ? 2 : 1;
+    const unitNoun = chartUnitMode === 'people' ? 'people' : 'couples';
+    const seriesALabel =
+      chartUnitMode === 'people' ? 'PMO Certified People' : 'PMO Certified Couples';
+    const seriesBLabel =
+      chartUnitMode === 'people' ? 'PMC Certified People' : 'PMC Certified Couples';
+    const seriesAShortLabel = 'PMO';
+    const seriesBShortLabel = 'PMC';
+
     const pmoDates: Date[] = [];
     const pmcDates: Date[] = [];
 
@@ -662,6 +726,11 @@ export const StatisticsDashboard: React.FC = () => {
         totalRegistered: 0,
         totalCertified: 0,
         hasCertifiedData: false,
+        seriesALabel,
+        seriesBLabel,
+        seriesAShortLabel,
+        seriesBShortLabel,
+        unitNoun,
       };
     }
 
@@ -711,12 +780,12 @@ export const StatisticsDashboard: React.FC = () => {
       for (const d of pmoDates) {
         const t = d.getTime();
         const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
-        if (bucket) bucket.seriesA += 1;
+        if (bucket) bucket.seriesA += unitMult;
       }
       for (const d of pmcDates) {
         const t = d.getTime();
         const bucket = buckets.find((b) => t >= b.startMs && t <= b.endMs);
-        if (bucket) bucket.seriesB += 2;
+        if (bucket) bucket.seriesB += unitMult;
       }
 
       const rangeText =
@@ -727,10 +796,15 @@ export const StatisticsDashboard: React.FC = () => {
       return {
         points: buckets.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
         title: stepDays === 1 ? 'Daily PMO & PMC Certification Trend' : 'PMO & PMC Certification Trend',
-        subtitle: `PMO-certified couples & PMC-certified people (${rangeText}).`,
-        totalRegistered: pmoDates.length,
-        totalCertified: pmcDates.length * 2,
+        subtitle: `PMO & PMC certified ${unitNoun} on the same scale (${rangeText}).`,
+        totalRegistered: pmoDates.length * unitMult,
+        totalCertified: pmcDates.length * unitMult,
         hasCertifiedData: pmcDates.length > 0,
+        seriesALabel,
+        seriesBLabel,
+        seriesAShortLabel,
+        seriesBShortLabel,
+        unitNoun,
       };
     }
 
@@ -759,19 +833,19 @@ export const StatisticsDashboard: React.FC = () => {
     }
 
     let countedPmo = 0;
-    let countedPmcPeople = 0;
+    let countedPmc = 0;
     for (const d of pmoDates) {
       const idx = lookup.get(getMonthKey(d));
       if (idx !== undefined) {
-        months[idx].seriesA += 1;
-        countedPmo += 1;
+        months[idx].seriesA += unitMult;
+        countedPmo += unitMult;
       }
     }
     for (const d of pmcDates) {
       const idx = lookup.get(getMonthKey(d));
       if (idx !== undefined) {
-        months[idx].seriesB += 2;
-        countedPmcPeople += 2;
+        months[idx].seriesB += unitMult;
+        countedPmc += unitMult;
       }
     }
 
@@ -781,48 +855,52 @@ export const StatisticsDashboard: React.FC = () => {
     return {
       points: months.map(({ label, seriesA, seriesB }) => ({ label, seriesA, seriesB })),
       title: 'Monthly PMO & PMC Certification Trend',
-      subtitle: `PMO-certified couples & PMC-certified people (${firstLabel} – ${lastLabel}).`,
+      subtitle: `PMO & PMC certified ${unitNoun} on the same scale (${firstLabel} – ${lastLabel}).`,
       totalRegistered: countedPmo,
-      totalCertified: countedPmcPeople,
-      hasCertifiedData: countedPmcPeople > 0,
+      totalCertified: countedPmc,
+      hasCertifiedData: countedPmc > 0,
+      seriesALabel,
+      seriesBLabel,
+      seriesAShortLabel,
+      seriesBShortLabel,
+      unitNoun,
     };
-  }, [scopedCouples, scopedPmcCouples]);
+  }, [scopedCouples, scopedPmcCouples, chartUnitMode]);
 
-  // PMOC Certification Breakdown Bar Chart Series (PMO Certified Couples & People + PMC Certified Couples & People)
+  // PMOC Certification Track Breakdown Bar Chart (consistent unit: Couples or People)
   const pipelineBarData = useMemo(() => {
     if (summary.totalCouples === 0 && summary.pmcCertifiedPeople === 0) return [];
+    const unitMult = chartUnitMode === 'people' ? 2 : 1;
+    const unitWord = chartUnitMode === 'people' ? 'People' : 'Couples';
+    const pmoOnlyPct =
+      summary.totalCouples > 0
+        ? Math.round((summary.pmoOnlyCouples / summary.totalCouples) * 100)
+        : 0;
     const allStages = [
       {
-        label: 'PMO Certified Couples',
-        shortLabel: 'PMO Couples',
-        value: summary.totalCouples,
+        label: `All PMO Certified (${unitWord})`,
+        shortLabel: 'All PMO',
+        value: summary.totalCouples * unitMult,
         color: 'var(--chart-c1, #0D9488)',
-        sublabel: 'Issued PMO Cert',
+        sublabel: '100% of certified',
       },
       {
-        label: 'PMO Certified People',
-        shortLabel: 'PMO People',
-        value: summary.pmoCertifiedPeople,
+        label: `PMO Only · 26+ (${unitWord})`,
+        shortLabel: 'PMO Only',
+        value: summary.pmoOnlyCouples * unitMult,
         color: 'var(--chart-c2, #2563EB)',
-        sublabel: '2 per couple',
+        sublabel: `${pmoOnlyPct}% of PMO`,
       },
       {
-        label: 'PMC Certified Couples',
-        shortLabel: 'PMC Couples',
-        value: summary.pmcCertifiedCouples,
-        color: 'var(--chart-c5, #7C3AED)',
-        sublabel: 'Issued PMC Cert',
-      },
-      {
-        label: 'PMC Certified People',
-        shortLabel: 'PMC People',
-        value: summary.pmcCertifiedPeople,
-        color: 'var(--chart-c6, #F59E0B)',
-        sublabel: '2 per couple',
+        label: `PMO + PMC Track (${unitWord})`,
+        shortLabel: 'PMO + PMC',
+        value: summary.pmcCertifiedCouples * unitMult,
+        color: 'var(--chart-c3, #F97316)',
+        sublabel: `${summary.completionRate}% of PMO`,
       },
     ];
     return allStages.filter((stage) => stage.value > 0);
-  }, [summary]);
+  }, [summary, chartUnitMode]);
 
   // Legal Age Bracket Donut Series (only chosen/recorded age brackets > 0 render)
   const ageBracketDonutData = useMemo(
@@ -831,25 +909,25 @@ export const StatisticsDashboard: React.FC = () => {
         label: '26+ (Standard)',
         value: summary.age26Plus,
         color: 'var(--chart-c1, #0D9488)',
-        sublabel: 'Regular legal age',
+        sublabel: `Regular legal age · ${summary.age26PlusG}G · ${summary.age26PlusB}B`,
       },
       {
         label: '21–25 (Art. 15 Advice)',
         value: summary.age21to25,
         color: 'var(--chart-c2, #2563EB)',
-        sublabel: 'Parental advice track',
+        sublabel: `Parental advice · ${summary.age21to25G}G · ${summary.age21to25B}B`,
       },
       {
         label: '18–20 (Art. 14 Consent)',
         value: summary.age18to20,
         color: 'var(--chart-c6, #F59E0B)',
-        sublabel: 'Parental consent required',
+        sublabel: `Parental consent · ${summary.age18to20G}G · ${summary.age18to20B}B`,
       },
       {
         label: 'Under 18 (RA 11596)',
         value: summary.ageUnder18,
         color: 'var(--chart-c4, #E11D48)',
-        sublabel: 'Legal prohibition flag',
+        sublabel: `Prohibition flag · ${summary.ageUnder18G}G · ${summary.ageUnder18B}B`,
       },
     ],
     [summary]
@@ -873,17 +951,22 @@ export const StatisticsDashboard: React.FC = () => {
 
     const total = rows.reduce((sum, r) => sum + r.couples, 0);
 
-    return rows.map((r, idx) => ({
-      label: `${r.name} (${r.district})`,
-      primaryValue: r.couples,
-      totalValue: r.couples,
-      pct: total > 0 ? Math.round((r.couples / total) * 100) : 0,
-      metaText:
-        r.pmcPeople > 0
-          ? `${r.couples} PMO couples · ${r.pmcPeople} PMC people`
-          : `${r.couples} PMO certified`,
-      color: PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length],
-    }));
+    return rows.map((r, idx) => {
+      const pmcCouples = Math.round(r.pmcPeople / 2);
+      const pmcRate = r.couples > 0 ? Math.round((pmcCouples / r.couples) * 100) : 0;
+      return {
+        muniName: r.name,
+        label: `${r.name} (${r.district})`,
+        primaryValue: r.couples,
+        totalValue: r.couples,
+        pct: total > 0 ? Math.round((r.couples / total) * 100) : 0,
+        metaText:
+          r.pmcPeople > 0
+            ? `${r.couples} PMO · ${r.pmcPeople} PMC people (${pmcRate}% PMC)`
+            : `${r.couples} PMO certified`,
+        color: PUNCHY_PALETTE[idx % PUNCHY_PALETTE.length],
+      };
+    });
   }, [scopedMunicipalities, statsByMuniId]);
 
   // Sorted Municipality Table Data + Dynamic Non-Empty Columns
@@ -1574,14 +1657,24 @@ export const StatisticsDashboard: React.FC = () => {
                     {/* Applicant Legal Age Brackets — Rendered only when partner age/birthdate data is available */}
                     {summary.ageRecordedCount > 0 && (
                       <div className={isSingleMunicipalityLocked ? 'space-y-3' : 'pt-3.5 border-t border-slate-200 space-y-3'}>
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                             <PieChart className="w-3.5 h-3.5 text-teal-600" />
                             <span>Applicant Legal Age Distribution</span>
                           </h3>
-                          <span className="text-[11px] text-slate-500 font-mono-tabular">
-                            {summary.ageRecordedCount} partners
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {(summary.avgGroomAge !== null || summary.avgBrideAge !== null) && (
+                              <span className="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[10px] font-bold font-mono-tabular text-teal-800">
+                                Avg:{' '}
+                                {summary.avgGroomAge !== null ? `${summary.avgGroomAge}G` : '—'}
+                                {' · '}
+                                {summary.avgBrideAge !== null ? `${summary.avgBrideAge}B` : '—'}
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-500 font-mono-tabular">
+                              {summary.ageRecordedCount} partners
+                            </span>
+                          </div>
                         </div>
                         <PunchyDonutChart
                           size={162}
@@ -1604,7 +1697,7 @@ export const StatisticsDashboard: React.FC = () => {
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-2.5 text-xs">
-                          <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                          <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200 space-y-1.5">
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-sky-900">Urban</span>
                               <span className="font-mono-tabular text-[11px] font-bold text-sky-700">
@@ -1614,14 +1707,41 @@ export const StatisticsDashboard: React.FC = () => {
                                 %
                               </span>
                             </div>
-                            <p className="text-lg font-extrabold font-mono-tabular text-sky-950 mt-0.5">
+                            <p className="text-lg font-extrabold font-mono-tabular text-sky-950 leading-none">
                               {summary.urbanTotal.toLocaleString()}
                             </p>
-                            <p className="text-[10px] text-sky-800 font-mono-tabular">
-                              M: {summary.urbanMale} · F: {summary.urbanFemale}
+                            {summary.urbanTotal > 0 && (
+                              <div className="h-1.5 w-full rounded-full overflow-hidden bg-rose-200 flex">
+                                <div
+                                  className="h-full bg-blue-600 transition-all duration-300"
+                                  style={{
+                                    width: `${Math.round(
+                                      (summary.urbanMale / summary.urbanTotal) * 100
+                                    )}%`,
+                                  }}
+                                />
+                                <div
+                                  className="h-full bg-rose-500 transition-all duration-300"
+                                  style={{
+                                    width: `${Math.round(
+                                      (summary.urbanFemale / summary.urbanTotal) * 100
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                            <p className="text-[10px] text-sky-800 font-mono-tabular flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+                                M: {summary.urbanMale}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                F: {summary.urbanFemale}
+                              </span>
                             </p>
                           </div>
-                          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-emerald-900">Rural</span>
                               <span className="font-mono-tabular text-[11px] font-bold text-emerald-700">
@@ -1631,31 +1751,68 @@ export const StatisticsDashboard: React.FC = () => {
                                 %
                               </span>
                             </div>
-                            <p className="text-lg font-extrabold font-mono-tabular text-emerald-950 mt-0.5">
+                            <p className="text-lg font-extrabold font-mono-tabular text-emerald-950 leading-none">
                               {summary.ruralTotal.toLocaleString()}
                             </p>
-                            <p className="text-[10px] text-emerald-800 font-mono-tabular">
-                              M: {summary.ruralMale} · F: {summary.ruralFemale}
+                            {summary.ruralTotal > 0 && (
+                              <div className="h-1.5 w-full rounded-full overflow-hidden bg-rose-200 flex">
+                                <div
+                                  className="h-full bg-blue-600 transition-all duration-300"
+                                  style={{
+                                    width: `${Math.round(
+                                      (summary.ruralMale / summary.ruralTotal) * 100
+                                    )}%`,
+                                  }}
+                                />
+                                <div
+                                  className="h-full bg-rose-500 transition-all duration-300"
+                                  style={{
+                                    width: `${Math.round(
+                                      (summary.ruralFemale / summary.ruralTotal) * 100
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                            <p className="text-[10px] text-emerald-800 font-mono-tabular flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+                                M: {summary.ruralMale}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                F: {summary.ruralFemale}
+                              </span>
                             </p>
                           </div>
                         </div>
-                        <div className="h-2.5 w-full rounded-full overflow-hidden bg-emerald-100 flex">
-                          <div
-                            className="h-full bg-sky-600 transition-all duration-300"
-                            style={{
-                              width: `${Math.round(
-                                (summary.urbanTotal / summary.urbanRuralRecordedCount) * 100
-                              )}%`,
-                            }}
-                          />
-                          <div
-                            className="h-full bg-emerald-600 transition-all duration-300"
-                            style={{
-                              width: `${Math.round(
-                                (summary.ruralTotal / summary.urbanRuralRecordedCount) * 100
-                              )}%`,
-                            }}
-                          />
+                        <div className="space-y-1">
+                          <div className="h-3 w-full rounded-full overflow-hidden bg-emerald-100 flex">
+                            <div
+                              className="h-full bg-sky-600 transition-all duration-300"
+                              style={{
+                                width: `${Math.round(
+                                  (summary.urbanTotal / summary.urbanRuralRecordedCount) * 100
+                                )}%`,
+                              }}
+                            />
+                            <div
+                              className="h-full bg-emerald-600 transition-all duration-300"
+                              style={{
+                                width: `${Math.round(
+                                  (summary.ruralTotal / summary.urbanRuralRecordedCount) * 100
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 font-mono-tabular">
+                            <span className="text-sky-700">
+                              Urban {Math.round((summary.urbanTotal / summary.urbanRuralRecordedCount) * 100)}%
+                            </span>
+                            <span className="text-emerald-700">
+                              Rural {Math.round((summary.ruralTotal / summary.urbanRuralRecordedCount) * 100)}%
+                            </span>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1883,32 +2040,59 @@ export const StatisticsDashboard: React.FC = () => {
                 : ''
             } gap-6`}
           >
-            {/* Certification Summary Bar Chart (PMO Certified Couples/People & PMC Certified Couples/People) */}
+            {/* Certification Summary Bar Chart (unit-consistent: Couples or People) */}
             {pipelineBarData.length > 0 && (
               <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <BarChart3 className="w-4 h-4 text-teal-600" />
-                      <span>PMO &amp; PMC Certificates Summary</span>
+                      <span>PMO &amp; PMC Track Breakdown</span>
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Confirmed PMO-certified couples &amp; PMC-certified individuals in {scopeTitle}.
+                      Certified {chartUnitMode === 'people' ? 'individuals' : 'couples'} by program track in {scopeTitle}.
                     </p>
                   </div>
-                  <span className="font-mono-tabular text-xs font-bold text-amber-800 shrink-0">
-                    {summary.pmcCertifiedPeople} PMC people
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      className="no-print inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+                      role="group"
+                      aria-label="Chart count unit"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setChartUnitMode('couples')}
+                        className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer ${
+                          chartUnitMode === 'couples'
+                            ? 'bg-teal-700 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Couples
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChartUnitMode('people')}
+                        className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer ${
+                          chartUnitMode === 'people'
+                            ? 'bg-teal-700 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        People
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <PunchyVerticalBarChart data={pipelineBarData} height={225} />
               </div>
             )}
 
-            {/* Dynamic-Range PMO & PMC Certification Trend Line Chart */}
+            {/* Dynamic-Range PMO & PMC Certification Trend Line Chart (unit-synced) */}
             {trendChartModel.points.length > 0 && (
               <div className="chart-print-card bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <TrendingUp className="w-4 h-4 text-teal-600" />
@@ -1917,17 +2101,19 @@ export const StatisticsDashboard: React.FC = () => {
                     <p className="text-xs text-slate-500 mt-0.5">{trendChartModel.subtitle}</p>
                   </div>
                   <span className="font-mono-tabular text-xs font-semibold text-slate-600 shrink-0">
-                    {trendChartModel.totalRegistered} PMO couples
+                    {trendChartModel.totalRegistered} PMO {trendChartModel.unitNoun}
                     {trendChartModel.hasCertifiedData
-                      ? ` · ${trendChartModel.totalCertified} PMC people`
+                      ? ` · ${trendChartModel.totalCertified} PMC ${trendChartModel.unitNoun}`
                       : ''}
                   </span>
                 </div>
 
                 <PunchyTrendLineChart
                   data={trendChartModel.points}
-                  seriesALabel="PMO Certified Couples"
-                  seriesBLabel="PMC Certified People"
+                  seriesALabel={trendChartModel.seriesALabel}
+                  seriesBLabel={trendChartModel.seriesBLabel}
+                  seriesAShortLabel={trendChartModel.seriesAShortLabel}
+                  seriesBShortLabel={trendChartModel.seriesBShortLabel}
                   seriesAColor="var(--chart-c1, #0D9488)"
                   seriesBColor="var(--chart-c3, #F97316)"
                   showSeriesB={trendChartModel.hasCertifiedData}
@@ -1951,7 +2137,7 @@ export const StatisticsDashboard: React.FC = () => {
                     <span>Active Municipality Case Volume</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Ranks only municipalities with recorded couples in {scopeTitle}.
+                    Ranks municipalities with certified couples in {scopeTitle}. Click any bar to inspect its barangays.
                   </p>
                 </div>
                 <span className="font-mono-tabular text-xs font-semibold text-slate-600">
@@ -1959,7 +2145,19 @@ export const StatisticsDashboard: React.FC = () => {
                 </span>
               </div>
 
-              <PunchyHorizontalBarChart data={activeMunicipalityBarData} />
+              <PunchyHorizontalBarChart
+                data={activeMunicipalityBarData}
+                onSelectRow={(rowIdx) => {
+                  const row = activeMunicipalityBarData[rowIdx];
+                  if (!row?.muniName) return;
+                  const matchingLgu = ILOILO_MAP_LGUS.find(
+                    (l) =>
+                      l.isProvinceLgu &&
+                      normalizeIloiloLguName(l.name) === normalizeIloiloLguName(row.muniName)
+                  );
+                  if (matchingLgu) setSelectedLgu(matchingLgu);
+                }}
+              />
             </div>
           )}
 
